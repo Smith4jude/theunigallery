@@ -1,0 +1,15 @@
+node_modules/
+**/node_modules/
+**/build/
+**/.gradle/
+**/dist/
+uploads/
+.env
+.env.*
+!.env.example
+gpc.db
+gpc.db-shm
+gpc.db-wal
+*.jks
+*.keystore
+/www/

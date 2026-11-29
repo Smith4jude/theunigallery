@@ -1,0 +1,571 @@
+:root {
+  font-family: 'Montserrat', Inter, system-ui, sans-serif;
+  color: #0a0a0a;
+  background: #050505;
+  --uni-card-background: linear-gradient(180deg, #fff 0%, #ededed 46%, #bdb8b3 68%, #ff6a00 100%);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root {
+  min-width: 320px;
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  min-height: 100vh;
+  min-height: 100svh;
+  overflow-x: hidden;
+  background: linear-gradient(to bottom, #000000 0%, #090806 58%, #ff6a00 100%);
+}
+
+button, input { font: inherit; }
+button, a { -webkit-tap-highlight-color: transparent; }
+
+.uni-screen {
+  position: relative;
+  display: grid;
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100svh;
+  place-items: center;
+  overflow: hidden;
+  color: #0b0b0b;
+  background: linear-gradient(to bottom, #000000 0%, #050505 55%, #ff6a00 100%);
+}
+
+.brand {
+  color: #0a0a0a;
+  font-size: clamp(12px, 2.5vw, 16px);
+  font-weight: 900;
+  letter-spacing: -0.04em;
+  text-align: center;
+}
+
+.brand--compact { margin-bottom: 18px; }
+
+.glass-card {
+  width: min(calc(100vw - 24px), 430px);
+  min-height: calc(100vh - 24px);
+  min-height: calc(100svh - 24px);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  border-radius: 30px;
+  background: var(--uni-card-background);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.34);
+}
+
+.uni-session-card {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 24px;
+  padding: 24px;
+}
+
+.uni-session-error {
+  display: grid;
+  width: 100%;
+  justify-items: center;
+  gap: 16px;
+  text-align: center;
+}
+
+.uni-session-error p {
+  max-width: 32ch;
+  margin: 0;
+  color: #111;
+  font-weight: 700;
+}
+
+.pill-button {
+  display: inline-grid;
+  width: min(100%, 300px);
+  min-height: 64px;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  background: #fff;
+  color: #050505;
+  font-size: clamp(18px, 5vw, 24px);
+  font-weight: 900;
+  letter-spacing: -0.04em;
+  cursor: pointer;
+}
+
+.pill-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.46;
+}
+
+.uni-splash {
+  align-content: start;
+  grid-template-rows: 86px 280px 1fr;
+  background: #000;
+}
+
+.uni-splash .brand {
+  align-self: center;
+  color: #fff;
+  text-transform: uppercase;
+}
+
+.uni-splash__preview {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding-inline: 12px;
+}
+
+.uni-splash__preview span {
+  height: 170px;
+  border-radius: 28px;
+  background: #fff;
+}
+
+.uni-splash__message {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  width: 100%;
+  min-height: calc(100vh - 366px);
+  min-height: calc(100svh - 366px);
+  padding: 18px 24px 28px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: linear-gradient(to bottom, #000 0%, #090909 52%, #ff6a00 100%);
+  color: #fff;
+  text-align: center;
+}
+
+.uni-splash__message h1 {
+  margin: 8px 0 6px;
+  font-size: clamp(32px, 9.5vw, 52px);
+  line-height: 0.96;
+  letter-spacing: -0.055em;
+  text-transform: uppercase;
+}
+
+.uni-splash__message p {
+  margin: 10px 0 24px;
+  font-size: clamp(12px, 3vw, 16px);
+  font-weight: 400;
+  letter-spacing: -0.02em;
+}
+
+.uni-auth {
+  min-height: 100vh;
+  min-height: 100svh;
+  overflow-y: auto;
+  padding:
+    max(12px, env(safe-area-inset-top))
+    max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom))
+    max(12px, env(safe-area-inset-left));
+  background: #050505;
+}
+
+.uni-auth__card {
+  display: grid;
+  grid-template-rows: auto 1fr auto auto;
+  justify-items: center;
+  width: min(100%, 430px);
+  min-height: min(780px, calc(100vh - 24px));
+  min-height: min(780px, calc(100svh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px));
+  padding: 24px clamp(18px, 6vw, 28px) 24px;
+  background: var(--uni-card-background);
+}
+
+.uni-auth .brand {
+  font-size: clamp(20px, 5.2vw, 26px);
+  letter-spacing: -0.035em;
+}
+
+.uni-auth__form {
+  display: grid;
+  align-self: center;
+  width: 100%;
+  margin: 24px 0;
+  gap: 12px;
+}
+
+.uni-auth__form h1 {
+  margin: 0 0 8px;
+  font-size: clamp(28px, 8vw, 42px);
+  font-weight: 900;
+  letter-spacing: -0.06em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.uni-auth__form label:not(.uni-auth__remember) {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.uni-auth__field {
+  display: grid;
+  gap: 5px;
+}
+
+.uni-input {
+  display: block;
+  width: 100%;
+  height: 52px;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.94);
+  padding-inline: 16px;
+  color: #111;
+}
+
+.uni-auth__password {
+  position: relative;
+  display: block;
+}
+
+.uni-auth__password .uni-input { padding-right: 76px; }
+
+.uni-auth__password-toggle {
+  position: absolute;
+  top: 50%;
+  right: 12px;
+  min-width: 64px;
+  min-height: 44px;
+  padding-inline: 12px;
+  transform: translateY(-50%);
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #333;
+  font-size: 10px;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.uni-auth__options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.uni-auth__remember {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 8px 8px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 999px;
+  background: transparent;
+  color: #111;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.uni-auth__remember:active { background: rgba(0, 0, 0, 0.08); }
+.uni-auth__remember input { accent-color: #111; }
+
+.uni-auth__forgot {
+  color: #171717;
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+.uni-auth__error {
+  min-height: 18px;
+  margin: 0;
+  color: #541900;
+  font-size: 12px;
+  text-align: center;
+}
+
+.uni-auth__error:empty,
+.uni-auth__notice:empty { display: none; }
+
+.uni-auth__notice {
+  min-height: 18px;
+  margin: 0;
+  color: #171717;
+  font-size: 12px;
+  text-align: center;
+}
+
+.uni-auth__form > .pill-button {
+  width: 100%;
+  max-width: none;
+}
+
+.uni-auth__register {
+  display: grid;
+  min-height: 44px;
+  place-items: center;
+  margin: 12px 0 16px;
+  padding: 8px;
+  color: #090909;
+  font-size: 13px;
+  font-weight: 900;
+  text-decoration: none;
+  text-align: center;
+}
+
+.uni-auth__register span {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+.uni-auth__social {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+}
+
+.uni-auth__social button {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  color: #111;
+  cursor: pointer;
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+
+.uni-auth__social button:active { transform: scale(0.94); }
+.uni-auth__social button:hover { box-shadow: 0 3px 12px rgba(0, 0, 0, 0.18); }
+.uni-auth__social svg { width: 24px; height: 24px; }
+.uni-auth__social button:focus-visible,
+.uni-auth__password-toggle:focus-visible,
+.uni-auth__forgot:focus-visible,
+.uni-auth__register:focus-visible {
+  outline: 3px solid #111;
+  outline-offset: 3px;
+}
+
+.uni-register {
+  background: linear-gradient(to bottom, #000 0%, #090806 58%, #ff6a00 100%);
+}
+
+.uni-register__card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 16px;
+}
+
+.uni-register__card > .brand { align-self: center; }
+
+.uni-register__form {
+  display: grid;
+  width: 100%;
+  gap: 12px;
+}
+
+.uni-register__form h1 {
+  margin: 0;
+  font-size: clamp(28px, 8vw, 40px);
+  font-weight: 900;
+  letter-spacing: -0.06em;
+  line-height: 1;
+  text-align: center;
+}
+
+.uni-register__intro {
+  margin: -4px 0 2px;
+  color: #333;
+  font-size: 13px;
+  text-align: center;
+}
+
+.uni-register__form > label {
+  display: grid;
+  gap: 5px;
+  color: #111;
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.uni-register__form > label[hidden] { display: none; }
+
+.uni-register__help {
+  color: #333;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-transform: none;
+}
+
+.uni-register__password {
+  position: relative;
+  display: block;
+}
+
+.uni-register__password .uni-input { padding-right: 76px; }
+
+.uni-register__roles {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.uni-register__roles legend {
+  margin-bottom: 8px;
+  color: #111;
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.uni-register__role-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.uni-register__role {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 96px;
+  place-items: center;
+  border: 2px solid rgba(0, 0, 0, 0.16);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.5);
+  color: #111;
+  cursor: pointer;
+  text-align: center;
+}
+
+.uni-register__role.is-selected {
+  border-color: #111;
+  background: rgba(255, 255, 255, 0.92);
+}
+
+.uni-register__role input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.uni-register__role input:focus-visible + .uni-register__role-copy {
+  outline: 3px solid #111;
+  outline-offset: 5px;
+}
+
+.uni-register__role-copy {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+
+.uni-register__role-copy > span {
+  font-size: 25px;
+  line-height: 1;
+}
+
+.uni-register__role-copy strong {
+  font-size: clamp(10px, 3vw, 13px);
+  font-weight: 900;
+  line-height: 1.2;
+}
+
+.uni-register__form > .pill-button {
+  width: 100%;
+  max-width: none;
+}
+
+.uni-register__login {
+  display: grid;
+  min-height: 44px;
+  place-items: center;
+  margin-top: auto;
+  padding: 8px;
+  color: #090909;
+  font-size: 13px;
+  font-weight: 800;
+  text-align: center;
+  text-decoration: none;
+}
+
+.uni-register__login span {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.uni-register__login:focus-visible {
+  outline: 3px solid #111;
+  outline-offset: 3px;
+}
+
+@media (max-width: 480px) {
+  .uni-auth__form { align-self: end; margin: auto 0 8px; }
+  .uni-auth__card { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+}
+
+.uni-home { padding: 12px; }
+.uni-home .glass-card {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+}
+
+.uni-home__error {
+  min-height: 1.4em;
+  margin: 0;
+  color: #a11;
+  font-size: 13px;
+}
+
+.uni-home__logout {
+  width: min(100%, 220px);
+  min-height: 52px;
+  margin-top: 8px;
+  background: #111;
+  color: #fff;
+  font-size: 16px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.status-text { color: #fff; }
+
+@media (min-width: 600px) {
+  .uni-screen { padding-block: 20px; }
+  .glass-card {
+    min-height: min(780px, calc(100vh - 40px));
+    min-height: min(780px, calc(100svh - 40px));
+  }
+  .uni-auth { padding-block: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-bottom)); }
+  .uni-splash { padding: 0; }
+  .uni-splash__preview { max-width: 600px; }
+  .uni-splash__message {
+    min-height: calc(100vh - 366px);
+    min-height: calc(100svh - 366px);
+  }
+}

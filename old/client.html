@@ -1,0 +1,2344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111111">
+<title>GPC — Client</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='14' font-size='14'%3E%F0%9F%93%B7%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+.gallery-modal {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+.gallery-modal::backdrop { background: rgba(0, 0, 0, .86); }
+.gallery-modal__inner { width: min(100%, 760px); min-height: 100%; margin: 0 auto; padding: 18px; }
+.gallery-modal__head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0 16px; background: var(--bg); }
+.gallery-modal__title { margin: 0; font-size: 20px; }
+.gallery-modal__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#findMyPhotosButton[hidden] { display: none !important; }
+.gallery-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; padding-bottom: 24px; }
+.gallery-photo { overflow: hidden; padding: 0; border: 0; border-radius: 3px; background: #1c1c1c; }
+.gallery-photo__image-wrap { position: relative; overflow: hidden; aspect-ratio: 1; background: var(--bg); cursor: pointer; }
+.gallery-photo__image-wrap:focus-visible { outline: 2px solid #3498db; outline-offset: -2px; }
+.gallery-photo img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.gallery-photo__image--locked { filter: blur(15px); transform: scale(1.05); }
+.gallery-photo__watermark {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 8px;
+  padding: 20px;
+  background: rgba(0, 0, 0, .48);
+  color: var(--text);
+  text-align: center;
+  text-shadow: 0 2px 6px #000;
+  pointer-events: none;
+}
+.gallery-photo__watermark-icon { font-size: clamp(30px, 8vw, 48px); }
+.gallery-photo__watermark-text { display: none; }
+.gallery-photo__caption,
+.gallery-photo__download,
+.gallery-photo__lock { display: none; }
+.photo-viewer {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  padding: 16px;
+  border: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+.photo-viewer::backdrop { background: #000; }
+.photo-viewer__inner {
+  display: grid;
+  width: min(100%, 900px);
+  height: 100%;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  margin: 0 auto;
+}
+.photo-viewer__head { display: flex; justify-content: flex-end; }
+.photo-viewer__image-wrap { position: relative; display: grid; min-height: 0; place-items: center; }
+.photo-viewer__image { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
+.photo-viewer__lock {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, .34);
+}
+.photo-viewer__lock[hidden] { display: none; }
+.photo-viewer__lock-button {
+  display: inline-flex;
+  width: auto;
+  min-width: 128px;
+  min-height: 48px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid rgba(255,255,255,.55);
+  border-radius: 999px;
+  background: rgba(0,0,0,.62);
+  color: white;
+  font-size: 16px;
+}
+.photo-viewer__foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.photo-viewer__foot a[hidden] { display: none; }
+.photo-viewer__caption { color: #aaa; font-size: 13px; }
+.qr-scanner { width: min(100%, 480px); margin: 0 auto; }
+.qr-scanner-modal { width: min(92vw, 560px); padding: 18px; border: 1px solid var(--line-strong); border-radius: 16px; background: var(--surface); color: var(--text); }
+.qr-scanner-modal::backdrop { background: rgba(0, 0, 0, .8); }
+.live-radar-marker { filter: drop-shadow(0 0 7px rgba(46, 204, 113, .9)); animation: radarPulse 2s ease-in-out infinite; }
+@keyframes radarPulse { 50% { opacity: .58; } }
+@media (prefers-reduced-motion: reduce) { .live-radar-marker { animation: none; } }
+</style>
+</head>
+<body>
+<main class="app client-app">
+  <header class="app-header client-app-header">
+    <a class="brand" href="/" aria-label="GPC home">
+      <span class="brand__mark" aria-hidden="true">📍</span>
+      <span class="brand__text">
+        <span class="brand__name">GPC Client</span>
+        <span class="brand__sub">Campus Photographer Network</span>
+      </span>
+    </a>
+    <div class="client-app-header__actions">
+      <span class="client-live-pill"><span aria-hidden="true"></span>Live</span>
+      <div class="auth-bar">
+        <span id="signedInAs" class="auth-bar__identity"></span>
+        <button class="auth-bar__logout" id="logoutButton" type="button">Log out</button>
+      </div>
+    </div>
+  </header>
+
+  <section class="client-screen client-screen--home" id="clientHomeScreen" aria-labelledby="clientHomeTitle">
+    <div class="page-head client-screen__sr-heading">
+      <p class="eyebrow">DISCOVER NEARBY</p>
+      <h1 id="clientHomeTitle">Find a Photographer</h1>
+      <p class="page-head__lead">See campus photographers around you and follow their live location.</p>
+    </div>
+
+    <section class="client-map-stage" aria-label="Photographer map">
+      <div id="map" class="map" aria-label="Map centered on Accra"></div>
+      <div class="client-map__location" aria-label="Selected search area">
+        <span aria-hidden="true">📍</span><span>Selected search area</span>
+      </div>
+      <div class="client-map__tools">
+        <button class="map-tool" id="gpsBtn" type="button" aria-label="Find photographers near me">
+          <span aria-hidden="true">⌖</span><span>Near me</span>
+        </button>
+        <button class="map-tool" id="scanQrBtn" type="button" aria-label="Scan event check-in QR code">
+          <span aria-hidden="true">▦</span><span>Scan QR</span>
+        </button>
+      </div>
+      <button class="btn btn--primary map-search-button" id="findBtn" type="button">Find Photographers Around</button>
+      <div class="client-map__status">
+        <div class="status-text" id="liveRadarStatus" role="status" aria-live="polite">Live radar is starting…</div>
+        <div class="live-radar-activity" id="liveRadarActivity" role="status" aria-live="polite" hidden></div>
+      </div>
+    </section>
+    <div id="results-container" class="client-results-container" aria-label="Photographer search results">
+      <div class="client-results-container__head">
+        <div>
+          <p class="eyebrow">DISCOVER NEARBY</p>
+          <h2>Photographers</h2>
+        </div>
+        <p class="client-results-container__hint">Tap the map to choose an area.</p>
+      </div>
+      <p class="status-text location-search-hint">Or tap anywhere on the map to search a specific location.</p>
+      <div class="status-text" id="locationStatus" role="status" aria-live="polite"></div>
+      <section class="photographer-list" id="results" aria-live="polite" aria-label="Photographer search results">
+        <div class="empty"><span class="empty__title">No search yet</span><span class="empty__body">Use the map to find photographers near a location.</span></div>
+      </section>
+    </div>
+    <div class="field-grid" hidden>
+      <div class="field">
+        <label class="field__label" for="lat">Latitude</label>
+        <input class="input" id="lat" type="number" step="any" value="5.5906">
+      </div>
+      <div class="field">
+        <label class="field__label" for="lng">Longitude</label>
+        <input class="input" id="lng" type="number" step="any" value="-0.1821">
+      </div>
+    </div>
+  </section>
+
+  <section class="client-screen client-screen--inbox" id="clientInboxScreen" aria-labelledby="clientInboxTitle" hidden>
+    <div class="page-head">
+      <p class="eyebrow">YOUR CONVERSATIONS</p>
+      <h1 id="clientInboxTitle">Inbox</h1>
+    </div>
+    <div class="client-inbox">
+      <div class="chat-list client-conversation-list" id="clientConversationList" aria-label="Photographer conversations" aria-live="polite">
+        <div class="empty"><span class="empty__title">Your messages will appear here</span><span class="empty__body">Start a conversation from a photographer’s profile.</span></div>
+      </div>
+      <div class="status-text" id="clientInboxStatus" role="status" aria-live="polite"></div>
+      <section class="client-conversation" id="clientConversation" aria-label="Conversation" hidden>
+        <header class="client-conversation__header">
+          <button class="btn btn--ghost client-conversation__back" id="backToClientInbox" type="button">‹ Inbox</button>
+          <span class="avatar avatar--initial" id="clientConversationAvatar" aria-hidden="true">P</span>
+          <div class="client-conversation__identity">
+            <h2 id="clientConversationTitle">Conversation</h2>
+            <span id="clientConversationSubtitle">Photographer</span>
+          </div>
+          <button class="btn btn--ghost" id="clientChatProfileButton" type="button">Profile</button>
+        </header>
+        <div class="chat-box client-chat__messages" id="clientMessageList" aria-live="polite">
+          <div class="status-text">Choose a conversation to view messages.</div>
+        </div>
+        <div class="client-chat__composer">
+          <div class="status-text" id="clientChatError" role="status" aria-live="polite"></div>
+          <div class="chat-row">
+            <button class="btn btn--ghost chat-attachment-button" id="clientChatPhotoButton"
+              type="button" aria-label="Attach a photo" title="Attach a photo">📎 Attach</button>
+            <input type="file" id="clientChatPhotoInput" accept="image/jpeg" hidden>
+            <input class="input" id="clientMessageInput" type="text" maxlength="1000"
+              placeholder="Message…" aria-label="Write a message">
+            <button class="btn btn--primary client-send-button" id="clientSendButton"
+              type="button" aria-label="Send message"><span aria-hidden="true">➤</span><span>Send</span></button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <section class="client-screen client-screen--profile" id="clientProfileScreen" aria-labelledby="clientProfileTitle" hidden>
+    <div class="page-head">
+      <p class="eyebrow">YOUR ACCOUNT</p>
+      <h1 id="clientProfileTitle">Profile & photos</h1>
+      <p class="page-head__lead">Manage your details, visual search, and photo matches.</p>
+    </div>
+    <section class="card">
+      <div class="card__head"><h2 class="card__title">Your client profile</h2></div>
+      <div class="field">
+        <label class="field__label" for="clientName">Your Name</label>
+        <input class="input" id="clientName" type="text" maxlength="120" autocomplete="name" placeholder="e.g. Kofi">
+      </div>
+      <div class="field">
+        <label class="field__label" for="clientPhone">Phone Number</label>
+        <input class="input" id="clientPhone" type="tel" maxlength="40" autocomplete="tel" placeholder="e.g. 0241234567">
+      </div>
+      <button class="btn btn--ghost" id="saveProfile" type="button">Save Profile</button>
+      <div class="status-text" id="profileStatus" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="card" aria-labelledby="referenceImageTitle">
+      <div class="card__head">
+        <h2 class="card__title" id="referenceImageTitle">Setup Visual Search (Face, Pet, or Item)</h2>
+      </div>
+      <p class="status-text">Upload a clear photo of the person, pet, or object you are looking for. Gemini AI will scan the photographer's gallery to find it.</p>
+      <p class="status-text">
+        Your reference image is stored on this server. Photographers who enable Gemini matching can
+        have new uploads checked against it. Confirmed matches arrive in your chat as locked previews.
+        You can remove your reference image at any time.
+      </p>
+      <div class="field">
+        <label class="field__label" for="referenceImageInput">Reference image</label>
+        <input class="input" id="referenceImageInput" type="file" accept="image/*" hidden>
+        <label for="referenceImageInput" class="custom-upload-zone" id="referenceImageDropzone"
+          tabindex="0" role="button" aria-controls="referenceImagePreview">
+          <span class="upload-icon" aria-hidden="true">📸</span>
+          <span class="upload-text">Upload Selfie for AI Search</span>
+          <span class="upload-hint">Take a clear photo of your face</span>
+        </label>
+        <img class="reference-image-preview" id="referenceImagePreview" alt="Selected reference image preview" hidden>
+      </div>
+      <label class="field__label reference-image-consent" for="referenceImageConsent">
+        <input type="checkbox" id="referenceImageConsent">
+        <span>I consent to my reference image being stored on the GPC server and sent to Google Gemini for automatic visual matching.</span>
+      </label>
+      <div class="btn-row">
+        <button class="btn btn--primary" id="saveReferenceImage" type="button">Save Reference Image</button>
+        <button class="btn btn--ghost" id="removeReferenceImage" type="button" hidden>Remove Reference Image</button>
+      </div>
+      <div class="status-text" id="referenceImageStatus" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="card" id="aiMatchesCard" aria-labelledby="aiMatchesTitle" hidden>
+      <div class="card__head"><h2 class="card__title" id="aiMatchesTitle">🤖 Visual matches found by Gemini</h2></div>
+      <div class="status-text" id="aiMatchesStatus" role="status" aria-live="polite"></div>
+      <div class="gallery-list" id="aiMatchesList"></div>
+    </section>
+  </section>
+
+  <section class="card tracker-card photographer-sheet" id="trackerCard" aria-labelledby="trackerTitle" hidden>
+    <div class="card__head">
+      <div>
+        <p class="eyebrow">PHOTOGRAPHER</p>
+        <h2 class="card__title" id="trackerTitle">Live location</h2>
+      </div>
+      <button class="sheet-close" id="closeTracker" type="button" aria-label="Close photographer details">× Close</button>
+    </div>
+    <div class="tracker-card__identity">
+      <span class="avatar avatar--initial" id="trackerAvatar" aria-hidden="true">P</span>
+      <div>
+        <p class="tracker-card__name" id="trackerName">Photographer</p>
+        <span class="pill pill--accent" id="trackerLiveBadge">LOCATING</span>
+      </div>
+    </div>
+    <p class="tracker-card__distance" id="trackerDistance">Waiting for location…</p>
+    <p class="tracker-card__eta" id="trackerEta">ETA unavailable</p>
+    <progress class="tracker-progress" id="trackerProgress" max="100" value="0"
+      aria-label="Distance progress to photographer" aria-valuetext="Waiting for live location"></progress>
+    <p class="tracker-card__scale">Progress is based on a 5 km range.</p>
+    <p class="tracker-card__status status-text" id="trackerStatus" role="status" aria-live="polite">
+      Waiting for a live location update.
+    </p>
+    <div class="photographer-sheet__actions">
+      <button class="btn btn--primary" id="sheetMessageButton" type="button">💬 Message</button>
+      <button class="btn btn--ghost" id="sheetProfileButton" type="button">View Profile</button>
+      <button class="btn btn--ghost" id="sheetBookButton" type="button">📅 Book Now</button>
+    </div>
+  </section>
+
+  <nav class="bottom-nav client-bottom-nav" aria-label="Client navigation">
+    <div class="bottom-nav__inner">
+      <button class="bottom-nav__button is-active" id="clientHomeTab" type="button"
+        aria-controls="clientHomeScreen" aria-current="page"><span class="bottom-nav__icon" aria-hidden="true">⌂</span><span>Home</span></button>
+      <button class="bottom-nav__button" id="clientSearchTab" type="button"
+        aria-controls="clientSearchScreen"><span class="bottom-nav__icon" aria-hidden="true">⌕</span><span>Search</span></button>
+      <button class="bottom-nav__button" id="clientInboxTab" type="button"
+        aria-controls="clientInboxScreen"><span class="bottom-nav__icon-wrap"><span class="bottom-nav__icon" aria-hidden="true">✉</span><span class="badge" id="clientMessageBadge" hidden>0</span></span><span>Inbox</span></button>
+      <button class="bottom-nav__button" id="clientProfileTab" type="button"
+        aria-controls="clientProfileScreen"><span class="bottom-nav__icon" aria-hidden="true">○</span><span>Profile</span></button>
+    </div>
+  </nav>
+</main>
+
+<dialog class="profile-modal client-profile-modal" id="photographerProfileModal" aria-labelledby="profileModalName">
+  <header class="profile-modal__head">
+    <img class="profile-modal__photo" id="profileModalPhoto" alt="" hidden>
+    <div class="profile-modal__photo-fallback" id="profileModalPhotoFallback" aria-hidden="true">📷</div>
+    <div class="profile-modal__identity">
+      <h2 id="profileModalName">Photographer profile</h2>
+      <div class="profile-modal__badges">
+        <span class="verified-badge" id="profileModalVerified" hidden>✅ Verified University Team</span>
+      </div>
+    </div>
+    <button class="btn btn--ghost" id="closeProfileModal" type="button">Close</button>
+  </header>
+  <p class="profile-modal__bio" id="profileModalBio"></p>
+  <p class="profile-modal__rate" id="profileModalRate"></p>
+  <h3 class="profile-modal__subtitle">Recent photos</h3>
+  <div class="profile-modal__photos" id="profileModalPhotos"></div>
+  <p class="profile-modal__empty" id="profileModalPhotosStatus" role="status" aria-live="polite"></p>
+  <div class="profile-modal__form" id="profileBookingSection" hidden>
+    <button class="btn btn--primary btn--block" id="profileBookButton" type="button">📅 Book Photographer</button>
+    <form id="bookingForm" hidden>
+      <div class="field">
+        <label class="field__label" for="bookingDate">Event date</label>
+        <input class="input" id="bookingDate" type="date" required>
+      </div>
+      <div class="field">
+        <label class="field__label" for="bookingTime">Event time</label>
+        <input class="input" id="bookingTime" type="time" required>
+      </div>
+      <div class="field">
+        <label class="field__label" for="bookingDetails">Event details</label>
+        <textarea class="input" id="bookingDetails" maxlength="1000" minlength="3"
+          rows="3" placeholder="e.g. Graduation shoot" required></textarea>
+      </div>
+      <button class="btn btn--primary btn--block" id="submitBooking" type="submit">Send Booking Request</button>
+    </form>
+  </div>
+  <p class="status-text" id="profileBookingStatus" role="status" aria-live="polite"></p>
+</dialog>
+
+<dialog class="gallery-modal client-gallery-modal" id="galleryModal" aria-labelledby="galleryTitle">
+  <div class="gallery-modal__inner">
+    <header class="gallery-modal__head">
+      <h2 class="gallery-modal__title" id="galleryTitle">Photographer Gallery</h2>
+      <div class="gallery-modal__actions">
+        <button class="btn btn--primary" id="findMyPhotosButton" type="button">🔎 Search Gallery (Photo)</button>
+        <button class="btn btn--ghost" id="closeGallery" type="button">Close</button>
+      </div>
+    </header>
+    <div class="status-text" id="galleryStatus" role="status" aria-live="polite"></div>
+    <div class="status-text" id="photoMatchUnavailable" hidden>
+      Find My Photos is unavailable because this photographer has not enabled Gemini matching.
+    </div>
+    <div class="gallery-list" id="galleryList"></div>
+  </div>
+</dialog>
+
+<dialog class="photo-viewer" id="photoViewer" aria-label="Photo viewer">
+  <div class="photo-viewer__inner">
+    <header class="photo-viewer__head">
+      <button class="btn btn--ghost" id="closePhotoViewer" type="button">Close</button>
+    </header>
+    <div class="photo-viewer__image-wrap">
+      <img class="photo-viewer__image" id="photoViewerImage" alt="">
+      <div class="photo-viewer__lock" id="photoViewerLock" hidden>
+        <button class="photo-viewer__lock-button" id="photoViewerUnlock" type="button" aria-label="Unlock photo">🔒 Unlock</button>
+      </div>
+    </div>
+    <footer class="photo-viewer__foot">
+      <span class="photo-viewer__caption" id="photoViewerCaption"></span>
+      <a class="btn btn--primary" id="photoViewerDownload" hidden>Download</a>
+    </footer>
+  </div>
+</dialog>
+
+<dialog class="qr-scanner-modal" id="faceMatchConsentDialog" aria-labelledby="faceMatchConsentTitle">
+  <h2 class="gallery-modal__title" id="faceMatchConsentTitle">Find your photos</h2>
+  <p class="status-text">
+    The selected reference image and this photographer's gallery photos will be sent to the GPC server and
+    Google's Gemini API for visual matching. This search image is processed in memory and is not
+    saved in this browser. If you saved a reference image, that stored image is reused for automatic
+    matching until you remove it. Gemini matching can be wrong or miss photos.
+    A search scans at most 40 of this photographer's latest photos.
+    Review Google's <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noopener noreferrer">Gemini API terms</a>
+    and <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a> before continuing.
+  </p>
+  <label class="field__label checkbox-consent">
+    <input type="checkbox" id="faceMatchConsent">
+    I understand and consent to sending these images to Google Gemini for this search.
+  </label>
+  <div class="btn-row">
+    <button class="btn btn--ghost" id="cancelFaceMatch" type="button">Cancel</button>
+    <button class="btn btn--primary" id="chooseSelfieButton" type="button" disabled>Choose Selfie</button>
+  </div>
+</dialog>
+<input type="file" id="referenceSearchInput" accept="image/*" hidden>
+
+<dialog class="qr-scanner-modal" id="qrScannerModal" aria-labelledby="qrScannerTitle">
+  <h2 class="gallery-modal__title" id="qrScannerTitle">Scan Event Check-in QR</h2>
+  <div class="status-text" id="qrScannerStatus" role="status" aria-live="polite">Allow camera access to scan a photographer's code.</div>
+  <div class="qr-scanner" id="qrReader"></div>
+  <button class="btn btn--ghost btn--block" id="closeQrScanner" type="button" style="margin-top: 14px;">Close Scanner</button>
+</dialog>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+async function initializeClient() {
+'use strict';
+
+const authResponse = await fetch('/api/me');
+const authData = await authResponse.json();
+if (!authResponse.ok || !authData.authenticated ||
+    !authData.user || authData.user.role !== 'client') {
+  window.location.replace('/login');
+  return;
+}
+const sessionUser = authData.user;
+
+const latInput = document.getElementById('lat');
+const lngInput = document.getElementById('lng');
+const resultsEl = document.getElementById('results');
+const findButton = document.getElementById('findBtn');
+const galleryModal = document.getElementById('galleryModal');
+const photographerProfileModal = document.getElementById('photographerProfileModal');
+const profileModalName = document.getElementById('profileModalName');
+const profileModalPhoto = document.getElementById('profileModalPhoto');
+const profileModalPhotoFallback = document.getElementById('profileModalPhotoFallback');
+const profileModalVerified = document.getElementById('profileModalVerified');
+const profileModalBio = document.getElementById('profileModalBio');
+const profileModalRate = document.getElementById('profileModalRate');
+const profileModalPhotos = document.getElementById('profileModalPhotos');
+const profileModalPhotosStatus = document.getElementById('profileModalPhotosStatus');
+const profileBookingSection = document.getElementById('profileBookingSection');
+const profileBookButton = document.getElementById('profileBookButton');
+const sheetBookButton = document.getElementById('sheetBookButton');
+const bookingForm = document.getElementById('bookingForm');
+const bookingDateInput = document.getElementById('bookingDate');
+const bookingTimeInput = document.getElementById('bookingTime');
+const bookingDetailsInput = document.getElementById('bookingDetails');
+const profileBookingStatus = document.getElementById('profileBookingStatus');
+const galleryList = document.getElementById('galleryList');
+const galleryStatus = document.getElementById('galleryStatus');
+const clientNameInput = document.getElementById('clientName');
+const clientPhoneInput = document.getElementById('clientPhone');
+const profileStatus = document.getElementById('profileStatus');
+const qrScannerModal = document.getElementById('qrScannerModal');
+const qrScannerStatus = document.getElementById('qrScannerStatus');
+const faceMatchConsentDialog = document.getElementById('faceMatchConsentDialog');
+const faceMatchConsent = document.getElementById('faceMatchConsent');
+const referenceSearchInput = document.getElementById('referenceSearchInput');
+const referenceImageInput = document.getElementById('referenceImageInput');
+const referenceImageDropzone = document.getElementById('referenceImageDropzone');
+const referenceImagePreview = document.getElementById('referenceImagePreview');
+const referenceImageConsent = document.getElementById('referenceImageConsent');
+const saveReferenceImageButton = document.getElementById('saveReferenceImage');
+const removeReferenceImageButton = document.getElementById('removeReferenceImage');
+const referenceImageStatus = document.getElementById('referenceImageStatus');
+const aiMatchesCard = document.getElementById('aiMatchesCard');
+const aiMatchesList = document.getElementById('aiMatchesList');
+const aiMatchesStatus = document.getElementById('aiMatchesStatus');
+const clientConversationList = document.getElementById('clientConversationList');
+const clientConversation = document.getElementById('clientConversation');
+const clientMessageList = document.getElementById('clientMessageList');
+const clientChatError = document.getElementById('clientChatError');
+const clientMessageInput = document.getElementById('clientMessageInput');
+const clientChatPhotoInput = document.getElementById('clientChatPhotoInput');
+const clientChatPhotoButton = document.getElementById('clientChatPhotoButton');
+const clientMessageBadge = document.getElementById('clientMessageBadge');
+const photoViewer = document.getElementById('photoViewer');
+const photoViewerImage = document.getElementById('photoViewerImage');
+const photoViewerLock = document.getElementById('photoViewerLock');
+const photoViewerDownload = document.getElementById('photoViewerDownload');
+const saveProfileButton = document.getElementById('saveProfile');
+
+let currentLat = 5.5906;
+let currentLng = -0.1821;
+const myClientId = sessionUser.id;
+let selectedPhotographerId = null;
+let clientInboxConversations = [];
+let clientInboxRequestPending = false;
+let activeGalleryPhoto = null;
+let profileSaveTimer = null;
+const liveRadarMarkers = new Map();
+let trackedPhotographerId = null;
+let trackedPhotographerFallback = null;
+let trackedPhotographerWasLive = false;
+let trackerIsOpen = false;
+let liveRadarAvailable = false;
+let liveRadarRequestPending = false;
+let searchMarkers = [];
+const searchMarkersByPhotographer = new Map();
+let searchCircle = null;
+let circleTimer = null;
+let searchGeneration = 0;
+let conversationIds = [];
+const conversationNames = new Map();
+const conversationVerified = new Map();
+const messageRequests = new Map();
+let activeGalleryPhotographerId = null;
+let activeProfilePhotographerId = null;
+let profileLoadGeneration = 0;
+let hasReferenceImage = sessionUser.hasReferenceImage === true || sessionUser.hasFaceId === true;
+let aiMatchesRequestPending = false;
+let aiMatchesSignature = null;
+let referenceImagePreviewUrl = null;
+let qrScanner = null;
+let qrScanHandled = false;
+let locationLookupId = 0;
+let geocodeQueue = Promise.resolve();
+let lastGeocodeAt = 0;
+localStorage.removeItem('gpc_client_selfie');
+
+clientNameInput.value = sessionUser.spot || sessionUser.username;
+clientPhoneInput.value = sessionUser.phone || '';
+document.getElementById('signedInAs').textContent = `Signed in as ${sessionUser.username}`;
+
+document.getElementById('logoutButton').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  setButtonLoading(button, 'Logging out…');
+  try {
+    const response = await fetch('/logout', { method: 'POST' });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Could not log out.');
+    window.location.assign(data.redirect || '/');
+  } catch (error) {
+    profileStatus.textContent = `Logout failed: ${error.message}`;
+    resetButtonLoading(button);
+  }
+});
+
+const map = L.map('map').setView([currentLat, currentLng], 14);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19,
+  attribution: '© OpenStreetMap contributors'
+}).addTo(map);
+const liveRadarLayer = L.layerGroup().addTo(map);
+const clientMarker = L.marker([currentLat, currentLng]).addTo(map).bindPopup('Your location');
+
+async function updateLiveRadar() {
+  if (liveRadarRequestPending) return;
+  liveRadarRequestPending = true;
+  const status = document.getElementById('liveRadarStatus');
+  const activity = document.getElementById('liveRadarActivity');
+  try {
+    const response = await fetch('/active-photographers');
+    const photographers = await response.json();
+    if (!response.ok) {
+      throw new Error(Array.isArray(photographers) ? 'Could not load active photographers.' : photographers.error || 'Could not load active photographers.');
+    }
+    if (!Array.isArray(photographers)) {
+      throw new Error('The active photographers response was invalid.');
+    }
+    liveRadarAvailable = true;
+
+    const activeIds = new Set();
+    const now = Date.now();
+    photographers.forEach((photographer) => {
+      const id = Number(photographer.id);
+      const lat = Number(photographer.lat);
+      const lng = Number(photographer.lng);
+      const accuracy = typeof photographer.accuracy === 'number' &&
+        Number.isFinite(photographer.accuracy) && photographer.accuracy >= 0
+        ? Math.max(10, photographer.accuracy)
+        : 25;
+      if (!Number.isSafeInteger(id) || id <= 0 ||
+          !Number.isFinite(lat) || lat < -90 || lat > 90 ||
+          !Number.isFinite(lng) || lng < -180 || lng > 180) return;
+      activeIds.add(id);
+      const spot = typeof photographer.spot === 'string' && photographer.spot.trim()
+        ? photographer.spot.trim()
+        : 'Photographer';
+      let entry = liveRadarMarkers.get(id);
+      if (!entry) {
+        const accuracyCircle = L.circle([lat, lng], {
+          radius: accuracy,
+          color: '#2ecc71',
+          weight: 1,
+          opacity: 0.45,
+          fillColor: '#2ecc71',
+          fillOpacity: 0.08,
+          interactive: false,
+          className: 'live-radar-accuracy'
+        }).addTo(liveRadarLayer);
+        const marker = L.circleMarker([lat, lng], {
+          radius: 9,
+          color: '#ffffff',
+          weight: 2,
+          opacity: 0.95,
+          fillColor: '#2ecc71',
+          fillOpacity: 0.9,
+          interactive: true,
+          bubblingMouseEvents: false,
+          className: 'live-radar-marker'
+        }).addTo(liveRadarLayer);
+        const popup = makeElement('span', '', '');
+        entry = {
+          marker,
+          accuracyCircle,
+          popup,
+          spot: '',
+          acceptBookings: false,
+          lat,
+          lng,
+          lastMovedAt: 0
+        };
+        liveRadarMarkers.set(id, entry);
+        marker.bindPopup(popup);
+        marker.on('click', (event) => {
+          L.DomEvent.stopPropagation(event);
+          const current = liveRadarMarkers.get(id);
+          if (current) selectTrackedPhotographer(id, current.spot, current.lat, current.lng);
+        });
+      } else {
+        const movedMeters = map.distance([entry.lat, entry.lng], [lat, lng]);
+        if (movedMeters >= 8) entry.lastMovedAt = now;
+        if (entry.lat !== lat || entry.lng !== lng) {
+          entry.marker.setLatLng([lat, lng]);
+          entry.accuracyCircle.setLatLng([lat, lng]);
+          entry.lat = lat;
+          entry.lng = lng;
+        }
+        if (entry.accuracyCircle.getRadius() !== accuracy) {
+          entry.accuracyCircle.setRadius(accuracy);
+        }
+      }
+      entry.spot = spot;
+      entry.acceptBookings = photographer.acceptBookings === true;
+      updateRadarPopup(entry);
+      const searchMarker = searchMarkersByPhotographer.get(id);
+      if (searchMarker) {
+        const markerPosition = searchMarker.getLatLng();
+        if (markerPosition.lat !== lat || markerPosition.lng !== lng) {
+          searchMarker.setLatLng([lat, lng]);
+        }
+        const popupText = `📸 ${spot} is ${formatDistanceAndEta(
+          map.distance([currentLat, currentLng], [lat, lng])
+        )}`;
+        if (searchMarker.getPopup()?.getContent() !== popupText) {
+          searchMarker.setPopupContent(popupText);
+        }
+      }
+    });
+
+    if (trackedPhotographerId !== null && !activeIds.has(trackedPhotographerId)) {
+      trackerIsOpen = false;
+      trackedPhotographerId = null;
+      trackedPhotographerFallback = null;
+      trackedPhotographerWasLive = false;
+      document.getElementById('trackerCard').hidden = true;
+      document.querySelector('.client-map-stage').classList.remove('is-tracking');
+      document.getElementById('locationStatus').textContent = 'Photographer went offline.';
+    }
+
+    liveRadarMarkers.forEach((entry, id) => {
+      if (!activeIds.has(id)) {
+        liveRadarLayer.removeLayer(entry.marker);
+        liveRadarLayer.removeLayer(entry.accuracyCircle);
+        liveRadarMarkers.delete(id);
+      }
+    });
+    status.textContent = `Live radar: ${liveRadarMarkers.size} photographer${liveRadarMarkers.size === 1 ? '' : 's'} online.`;
+    const movingPhotographer = [...liveRadarMarkers.values()]
+      .filter((entry) => now - entry.lastMovedAt < 15000)
+      .map((entry) => ({
+        spot: entry.spot,
+        distance: map.distance(
+          [currentLat, currentLng],
+          [entry.lat, entry.lng]
+        )
+      }))
+      .sort((left, right) => left.distance - right.distance)[0];
+    if (movingPhotographer) {
+      activity.textContent =
+        `📸 ${movingPhotographer.spot} is ${formatDistanceAndEta(movingPhotographer.distance)}.`;
+      activity.hidden = false;
+    } else {
+      activity.textContent = '';
+      activity.hidden = true;
+    }
+    updateTrackerCard();
+  } catch (error) {
+    liveRadarAvailable = false;
+    status.textContent = `Live radar unavailable: ${error.message}`;
+    activity.hidden = true;
+    updateTrackerCard();
+  } finally {
+    liveRadarRequestPending = false;
+  }
+}
+
+function estimateEtaMinutes(distanceMeters) {
+  return Math.round(distanceMeters / 80);
+}
+
+function formatDistanceAndEta(distanceMeters) {
+  if (distanceMeters < 100) return '📍 Right next to you';
+  if (distanceMeters < 500) return '📍 Nearby';
+  if (distanceMeters <= 1000) return `${Math.round(distanceMeters)}m away`;
+  const minutes = estimateEtaMinutes(distanceMeters);
+  return `${formatDistance(distanceMeters)} · ETA: ${minutes} ${minutes === 1 ? 'min' : 'mins'}`;
+}
+
+function updateRadarPopup(entry) {
+  const distance = map.distance(
+    [currentLat, currentLng],
+    [entry.lat, entry.lng]
+  );
+  const popupText = `📸 ${entry.spot} is ${formatDistanceAndEta(distance)}.`;
+  if (entry.popup.textContent !== popupText) entry.popup.textContent = popupText;
+}
+
+function selectTrackedPhotographer(id, spot, lat, lng, acceptsBookings) {
+  trackedPhotographerId = id;
+  trackedPhotographerFallback = { spot, lat, lng };
+  trackedPhotographerWasLive = liveRadarMarkers.has(id);
+  trackerIsOpen = true;
+  document.querySelector('.client-map-stage').classList.add('is-tracking');
+  const trackerName = document.getElementById('trackerName');
+  trackerName.textContent = spot || conversationNames.get(id) || 'Photographer';
+  document.getElementById('trackerAvatar').textContent =
+    (trackerName.textContent.trim().charAt(0) || 'P').toUpperCase();
+  document.getElementById('trackerCard').hidden = false;
+  sheetBookButton.hidden = acceptsBookings === undefined
+    ? liveRadarMarkers.get(id)?.acceptBookings !== true
+    : acceptsBookings !== true;
+  updateTrackerCard();
+}
+
+function updateTrackerCard() {
+  if (trackedPhotographerId === null) return;
+  const name = document.getElementById('trackerName');
+  const distanceText = document.getElementById('trackerDistance');
+  const etaText = document.getElementById('trackerEta');
+  const progress = document.getElementById('trackerProgress');
+  const trackerStatus = document.getElementById('trackerStatus');
+  const liveBadge = document.getElementById('trackerLiveBadge');
+  const entry = liveRadarMarkers.get(trackedPhotographerId);
+  const target = entry || trackedPhotographerFallback;
+  name.textContent = entry?.spot || target?.spot || 'Photographer';
+  if (!target || (!entry && trackedPhotographerWasLive)) {
+    liveBadge.textContent = 'OFFLINE';
+    distanceText.textContent = 'Distance unavailable';
+    etaText.textContent = 'ETA unavailable';
+    etaText.hidden = false;
+    progress.value = 0;
+    progress.setAttribute('aria-valuetext', 'Live location unavailable');
+    trackerStatus.textContent = 'Live location unavailable. The photographer may be offline.';
+    return;
+  }
+  if (entry) trackedPhotographerWasLive = true;
+  liveBadge.textContent = entry ? (liveRadarAvailable ? 'LIVE' : 'STALE') : 'LOCATING';
+  const distance = map.distance(
+    [currentLat, currentLng],
+    [target.lat, target.lng]
+  );
+  const percent = Math.max(0, Math.min(100, (1 - distance / 5000) * 100));
+  const minutes = estimateEtaMinutes(distance);
+  distanceText.textContent = formatDistance(distance);
+  etaText.hidden = distance <= 1000;
+  etaText.textContent = distance > 1000
+    ? `Arriving in ${minutes} ${minutes === 1 ? 'min' : 'mins'}`
+    : '';
+  progress.hidden = distance < 500;
+  progress.value = percent;
+  progress.setAttribute('aria-valuetext',
+    `${Math.round(percent)}% closer, ${formatDistanceAndEta(distance)}`);
+  trackerStatus.textContent = entry
+    ? liveRadarAvailable
+      ? 'Updating from the photographer’s live location.'
+      : 'Live radar connection unavailable. Showing the last known location.'
+    : 'Showing the last known location while waiting for live tracking.';
+}
+
+function setLocation(lat, lng, zoom = 15) {
+  currentLat = lat;
+  currentLng = lng;
+  latInput.value = lat.toFixed(6);
+  lngInput.value = lng.toFixed(6);
+  clientMarker.setLatLng([lat, lng]);
+  map.setView([lat, lng], zoom);
+}
+
+async function getAddress(lat, lng) {
+  const lookup = geocodeQueue.then(async () => {
+    const wait = Math.max(0, 1100 - (Date.now() - lastGeocodeAt));
+    if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+    lastGeocodeAt = Date.now();
+    const params = new URLSearchParams({
+      format: 'json',
+      lat: String(lat),
+      lon: String(lng)
+    });
+    const response = await fetch(`https://nominatim.openstreetmap.org/reverse?${params}`, {
+      headers: { 'Accept-Language': navigator.language || 'en' }
+    });
+    if (!response.ok) throw new Error(`Address lookup failed (${response.status}).`);
+    const data = await response.json();
+    if (typeof data.display_name !== 'string' || !data.display_name.trim()) {
+      throw new Error('No address was returned for this location.');
+    }
+    return data.display_name;
+  });
+  geocodeQueue = lookup.catch(() => {});
+  return lookup;
+}
+
+async function showLocationAddress(lat, lng, accuracy) {
+  const lookupId = ++locationLookupId;
+  const status = document.getElementById('locationStatus');
+  status.textContent = 'Finding address…';
+  try {
+    const address = await getAddress(lat, lng);
+    if (lookupId === locationLookupId) {
+      status.textContent = `📍 ${address}${Number.isFinite(accuracy) ? ` · GPS ±${Math.round(accuracy)}m` : ''}`;
+    }
+  } catch {
+    if (lookupId === locationLookupId) status.textContent = 'Address unavailable; GPS location updated.';
+  }
+}
+
+function readCoordinates() {
+  const lat = Number(latInput.value);
+  const lng = Number(lngInput.value);
+  if (!Number.isFinite(lat) || lat < -90 || lat > 90 ||
+      !Number.isFinite(lng) || lng < -180 || lng > 180) {
+    throw new Error('Enter a valid latitude and longitude.');
+  }
+  if (lat === 0 && lng === 0) {
+    throw new Error('Please select a real location on the map.');
+  }
+  return { lat, lng };
+}
+
+function clearSearchLayers() {
+  if (circleTimer) clearInterval(circleTimer);
+  circleTimer = null;
+  searchMarkers.forEach((marker) => map.removeLayer(marker));
+  searchMarkers = [];
+  searchMarkersByPhotographer.clear();
+  if (searchCircle) map.removeLayer(searchCircle);
+  searchCircle = null;
+}
+
+function makeElement(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+
+function setButtonLoading(button, label) {
+  button.dataset.originalContent = button.innerHTML;
+  button.dataset.hadAriaLabel = String(button.hasAttribute('aria-label'));
+  button.dataset.originalAriaLabel = button.getAttribute('aria-label') || '';
+  button.dataset.hadAriaLabelledby = String(button.hasAttribute('aria-labelledby'));
+  button.dataset.originalAriaLabelledby = button.getAttribute('aria-labelledby') || '';
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  button.removeAttribute('aria-labelledby');
+  button.setAttribute('aria-label', label);
+  button.innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${label}</span>`;
+}
+
+function resetButtonLoading(button, disabled = false) {
+  if (button.dataset.originalContent !== undefined) {
+    button.innerHTML = button.dataset.originalContent;
+    delete button.dataset.originalContent;
+  }
+  if (button.dataset.hadAriaLabel !== undefined) {
+    if (button.dataset.hadAriaLabel === 'true') {
+      button.setAttribute('aria-label', button.dataset.originalAriaLabel);
+    } else {
+      button.removeAttribute('aria-label');
+    }
+    delete button.dataset.hadAriaLabel;
+    delete button.dataset.originalAriaLabel;
+  }
+  if (button.dataset.hadAriaLabelledby !== undefined) {
+    if (button.dataset.hadAriaLabelledby === 'true') {
+      button.setAttribute('aria-labelledby', button.dataset.originalAriaLabelledby);
+    } else {
+      button.removeAttribute('aria-labelledby');
+    }
+    delete button.dataset.hadAriaLabelledby;
+    delete button.dataset.originalAriaLabelledby;
+  }
+  button.removeAttribute('aria-busy');
+  button.disabled = disabled;
+}
+
+function formatDistance(meters) {
+  if (meters < 100) return '📍 Right next to you';
+  if (meters < 500) return '📍 Nearby';
+  return meters <= 1000 ? `${Math.round(meters)}m away` : `${(meters / 1000).toFixed(1)} km away`;
+}
+
+async function registerClient(showLoadingStatus = true) {
+  const clientName = clientNameInput.value.trim();
+  const clientPhone = clientPhoneInput.value.trim();
+  if (showLoadingStatus) profileStatus.textContent = 'Saving your client profile…';
+  try {
+    const response = await fetch('/device', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        spot: clientName || sessionUser.username,
+        phone: clientPhone,
+        online: false
+      })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Could not save your profile.');
+    profileStatus.textContent = `Profile saved as ${clientName || sessionUser.username}.`;
+    return true;
+  } catch (error) {
+    profileStatus.textContent = 'Profile error: ' + error.message;
+    return false;
+  }
+}
+
+function scheduleProfileSave() {
+  if (profileSaveTimer) clearTimeout(profileSaveTimer);
+  profileSaveTimer = setTimeout(registerClient, 350);
+}
+
+clientNameInput.addEventListener('input', scheduleProfileSave);
+clientPhoneInput.addEventListener('input', scheduleProfileSave);
+saveProfileButton.addEventListener('click', async () => {
+  setButtonLoading(saveProfileButton, 'Saving…');
+  await registerClient(false);
+  resetButtonLoading(saveProfileButton);
+});
+
+registerClient();
+
+function renderReferenceImageState() {
+  removeReferenceImageButton.hidden = !hasReferenceImage;
+  saveReferenceImageButton.textContent = hasReferenceImage
+    ? 'Update Reference Image'
+    : 'Save Reference Image';
+  referenceImageStatus.textContent = hasReferenceImage
+    ? '✅ Reference image saved. New uploads are checked when the photographer has enabled Gemini matching.'
+    : 'No reference image saved yet.';
+}
+
+function clearReferenceImagePreview() {
+  if (referenceImagePreviewUrl) URL.revokeObjectURL(referenceImagePreviewUrl);
+  referenceImagePreviewUrl = null;
+  referenceImagePreview.hidden = true;
+  referenceImagePreview.removeAttribute('src');
+  referenceImageDropzone.style.display = 'flex';
+}
+
+referenceImageDropzone.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    referenceImageInput.click();
+  }
+});
+
+referenceImageInput.addEventListener('change', () => {
+  clearReferenceImagePreview();
+  const file = referenceImageInput.files && referenceImageInput.files[0];
+  referenceImageDropzone.style.display = file ? 'none' : 'flex';
+  if (!file) return;
+  referenceImagePreviewUrl = URL.createObjectURL(file);
+  referenceImagePreview.src = referenceImagePreviewUrl;
+  referenceImagePreview.hidden = false;
+  referenceImageStatus.textContent = 'Reference image selected. Save it to turn on automatic matching.';
+});
+
+saveReferenceImageButton.addEventListener('click', async () => {
+  const file = referenceImageInput.files && referenceImageInput.files[0];
+  if (!file) {
+    referenceImageStatus.textContent = 'Choose a reference image first.';
+    return;
+  }
+  if (!referenceImageConsent.checked) {
+    referenceImageStatus.textContent = 'Tick the consent box to save your reference image.';
+    return;
+  }
+  setButtonLoading(saveReferenceImageButton, 'Saving…');
+  try {
+    const referenceImage = await compressReferenceImage(file);
+    const response = await fetch('/save-face', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ referenceImage, consent: true })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      throw new Error(data.error || 'Could not save your reference image.');
+    }
+    hasReferenceImage = data.hasReferenceImage === true || data.hasFaceId === true;
+    referenceImageInput.value = '';
+    clearReferenceImagePreview();
+    renderReferenceImageState();
+    refreshAiMatches();
+  } catch (error) {
+    referenceImageStatus.textContent = 'Reference image error: ' + error.message;
+  } finally {
+    resetButtonLoading(saveReferenceImageButton);
+  }
+});
+
+removeReferenceImageButton.addEventListener('click', async () => {
+  setButtonLoading(removeReferenceImageButton, 'Removing…');
+  try {
+    const response = await fetch('/remove-face', { method: 'POST' });
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      throw new Error(data.error || 'Could not remove your reference image.');
+    }
+    hasReferenceImage = false;
+    referenceImageConsent.checked = false;
+    renderReferenceImageState();
+  } catch (error) {
+    referenceImageStatus.textContent = 'Reference image error: ' + error.message;
+  } finally {
+    resetButtonLoading(removeReferenceImageButton);
+  }
+});
+
+function aiMatchFileName(match) {
+  const imageMatch = typeof match.imageUrl === 'string'
+    ? match.imageUrl.match(/^\/uploads\/(photo_[0-9]+\.jpg)$/)
+    : null;
+  return imageMatch ? imageMatch[1] : null;
+}
+
+function createAiMatchCard(match) {
+  const fileName = aiMatchFileName(match);
+  if (!fileName) return null;
+  const locked = match.locked === true;
+  const card = makeElement('article', 'gallery-photo');
+  const imageWrap = makeElement('div', 'gallery-photo__image-wrap');
+  const image = makeElement('img', 'gallery-photo__image');
+  image.src = '/uploads/' + encodeURIComponent(fileName);
+  image.alt = locked ? 'Locked visual match found by Gemini' : 'Visual match found by Gemini';
+  image.loading = 'lazy';
+  if (locked) image.classList.add('gallery-photo__image--locked');
+  imageWrap.appendChild(image);
+  if (locked) {
+    const overlay = makeElement('div', 'watermark-overlay');
+    overlay.setAttribute('aria-hidden', 'true');
+    overlay.append(
+      makeElement('span', 'gallery-photo__watermark-icon', '🔒'),
+      makeElement('span', 'gallery-photo__watermark-text', 'GPC PREVIEW - UNLOCK TO DOWNLOAD')
+    );
+    imageWrap.appendChild(overlay);
+  }
+  card.appendChild(imageWrap);
+
+  const footer = makeElement('div', 'gallery-photo__lock');
+  if (locked) {
+    const unlockButton = makeElement('button', 'btn', '🔒 Unlock Photo (10 GHS)');
+    unlockButton.type = 'button';
+    unlockButton.addEventListener('click', () => unlockAiMatch(match, unlockButton));
+    footer.appendChild(unlockButton);
+  } else {
+    const download = makeElement('a', 'btn btn--primary', '⬇️ Download Photo');
+    download.href = '/uploads/' + encodeURIComponent(fileName);
+    download.download = fileName;
+    footer.appendChild(download);
+  }
+  card.appendChild(footer);
+
+  const time = new Date(match.time);
+  card.appendChild(makeElement('div', 'gallery-photo__caption',
+    `${match.photographerName || 'Photographer'} · ${Number.isNaN(time.getTime()) ? '' : time.toLocaleString()}`));
+  return card;
+}
+
+async function unlockAiMatch(match, button) {
+  setButtonLoading(button, 'Unlocking…');
+  try {
+    const response = await fetch('/unlock-photo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageUrl: match.imageUrl })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Could not unlock this photo.');
+    await refreshAiMatches();
+    conversationIds.forEach(loadMessages);
+  } catch (error) {
+    aiMatchesStatus.textContent = 'Unlock failed: ' + error.message;
+    resetButtonLoading(button);
+  }
+}
+
+async function refreshAiMatches() {
+  if (aiMatchesRequestPending) return;
+  aiMatchesRequestPending = true;
+  try {
+    const response = await fetch('/ai-matches');
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Could not load AI matches.');
+    const matches = Array.isArray(data.matches) ? data.matches : [];
+    const signature = matches.map((match) => `${match.id}:${match.locked}`).join(',');
+    if (signature === aiMatchesSignature) return;
+    aiMatchesSignature = signature;
+    const cards = matches.slice().reverse().map(createAiMatchCard).filter(Boolean);
+    aiMatchesCard.hidden = cards.length === 0;
+    aiMatchesList.replaceChildren(...cards);
+    if (cards.length === 0) {
+      aiMatchesStatus.textContent = '';
+      return;
+    }
+    const lockedCount = matches.filter((match) => match.locked === true).length;
+    aiMatchesStatus.textContent = `${cards.length} visual match${cards.length === 1 ? '' : 'es'} found` +
+      (lockedCount > 0 ? ` · ${lockedCount} locked` : '') + '. Gemini can make mistakes.';
+  } catch (error) {
+    aiMatchesStatus.textContent = 'AI matches unavailable: ' + error.message;
+  } finally {
+    aiMatchesRequestPending = false;
+  }
+}
+
+renderReferenceImageState();
+refreshAiMatches();
+
+function drawSearchCircle(lat, lng, radius) {
+  if (searchCircle) map.removeLayer(searchCircle);
+  searchCircle = L.circle([lat, lng], {
+    radius,
+    color: '#3498db',
+    fillColor: '#3498db',
+    fillOpacity: 0.14
+  }).addTo(map);
+}
+
+document.getElementById('gpsBtn').addEventListener('click', async (event) => {
+  const status = document.getElementById('locationStatus');
+  const gpsButton = event.currentTarget;
+  if (!window.isSecureContext) {
+    status.textContent = 'GPS requires HTTPS on your phone. Open this site using a secure URL.';
+    return;
+  }
+  if (!navigator.geolocation) {
+    status.textContent = 'Geolocation is not supported by this browser.';
+    return;
+  }
+  setButtonLoading(gpsButton, 'Getting location…');
+  try {
+    const position = await new Promise((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(
+        resolve,
+        reject,
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+      );
+    });
+    setLocation(position.coords.latitude, position.coords.longitude);
+    if (myClientId !== null) registerClient();
+    findButton.click();
+    await showLocationAddress(
+      position.coords.latitude,
+      position.coords.longitude,
+      position.coords.accuracy
+    );
+  } catch (error) {
+    status.textContent = 'GPS error: ' + error.message;
+  } finally {
+    resetButtonLoading(gpsButton);
+  }
+});
+
+map.on('click', (event) => {
+  setLocation(event.latlng.lat, event.latlng.lng, map.getZoom());
+  searchGeneration += 1;
+  clearSearchLayers();
+  trackerIsOpen = false;
+  trackedPhotographerId = null;
+  trackedPhotographerFallback = null;
+  trackedPhotographerWasLive = false;
+  document.getElementById('trackerCard').hidden = true;
+  document.querySelector('.client-map-stage').classList.remove('is-tracking');
+  conversationIds = [];
+  conversationNames.clear();
+  conversationVerified.clear();
+  resultsEl.replaceChildren(
+    makeElement('div', 'empty', 'Location selected. Search this area to see nearby photographers.')
+  );
+  document.getElementById('locationStatus').textContent = 'Search location selected on map.';
+});
+
+document.getElementById('findBtn').addEventListener('click', async () => {
+  let coordinates;
+  try {
+    coordinates = readCoordinates();
+  } catch (error) {
+    document.getElementById('locationStatus').textContent = error.message;
+    return;
+  }
+
+  setLocation(coordinates.lat, coordinates.lng);
+  const requestGeneration = ++searchGeneration;
+  clearSearchLayers();
+  trackerIsOpen = false;
+  trackedPhotographerId = null;
+  trackedPhotographerFallback = null;
+  trackedPhotographerWasLive = false;
+  document.getElementById('trackerCard').hidden = true;
+  document.querySelector('.client-map-stage').classList.remove('is-tracking');
+  conversationIds = [];
+  conversationNames.clear();
+  conversationVerified.clear();
+  findButton.disabled = true;
+  findButton.setAttribute('aria-busy', 'true');
+  findButton.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>Searching...</span>';
+
+  let radius = 50;
+  circleTimer = setInterval(() => {
+    drawSearchCircle(coordinates.lat, coordinates.lng, radius);
+    radius = Math.min(radius * 2, 15000);
+  }, 250);
+
+  try {
+    const params = new URLSearchParams({
+      lat: String(coordinates.lat),
+      lng: String(coordinates.lng),
+      start: '50',
+      max: '15000'
+    });
+    resultsEl.replaceChildren();
+    const searchStatusText = document.createElement('div');
+    searchStatusText.id = 'searchStatusText';
+    searchStatusText.className = 'status-text';
+    searchStatusText.style.padding = '16px';
+    searchStatusText.textContent = 'Searching...';
+    resultsEl.appendChild(searchStatusText);
+
+    const response = await fetch(`/find-expanding?${params}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Search failed.');
+    if (requestGeneration !== searchGeneration) return;
+
+    if (Array.isArray(data.attempts)) {
+      for (const attempt of data.attempts) {
+        const statusLine = document.createElement('div');
+        statusLine.append(document.createTextNode(`Searching ${attempt.radius}m... `));
+        const result = document.createElement('span');
+        if (attempt.count === 0) {
+          result.style.color = 'red';
+          result.textContent = '✗ none';
+        } else if (attempt.count > 0) {
+          result.style.color = '#2ecc71';
+          result.textContent = '✓ FOUND';
+        }
+        statusLine.appendChild(result);
+        searchStatusText.appendChild(statusLine);
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        if (requestGeneration !== searchGeneration) {
+          searchStatusText.hidden = true;
+          return;
+        }
+      }
+    }
+    searchStatusText.hidden = true;
+    resultsEl.replaceChildren();
+
+    if (!data.found || !Array.isArray(data.photographers) || data.photographers.length === 0) {
+      setClientScreen('clientSearchScreen');
+      resultsEl.appendChild(makeElement('div', 'empty', 'No photographers found within 15 km.'));
+      return;
+    }
+
+    data.photographers.forEach((photographer) => {
+      const id = Number(photographer.id);
+      if (!Number.isSafeInteger(id) || id <= 0 ||
+          !Number.isFinite(photographer.lat) || !Number.isFinite(photographer.lng)) return;
+      conversationIds.push(id);
+      conversationNames.set(id, photographer.spot || 'Photographer');
+      conversationVerified.set(id, photographer.verified === true);
+
+      const markerLabel = makeElement('span', '', `📷 ${photographer.spot || 'Photographer'}`);
+      const searchMarker = L.marker([photographer.lat, photographer.lng])
+        .addTo(map)
+        .bindPopup(markerLabel);
+      searchMarker.on('click', () =>
+        selectTrackedPhotographer(id, photographer.spot || 'Photographer',
+          Number(photographer.lat), Number(photographer.lng)));
+      searchMarkers.push(searchMarker);
+      searchMarkersByPhotographer.set(id, searchMarker);
+      resultsEl.appendChild(createPhotographerCard(photographer));
+    });
+
+    if (!conversationIds.length) {
+      setClientScreen('clientSearchScreen');
+      resultsEl.appendChild(makeElement('div', 'empty', 'The search returned no valid photographer locations.'));
+      return;
+    }
+    const bounds = L.featureGroup([clientMarker, ...searchMarkers]);
+    map.fitBounds(bounds.getBounds().pad(0.2));
+    setClientScreen('clientSearchScreen');
+  } catch (error) {
+    if (requestGeneration === searchGeneration) {
+      setClientScreen('clientSearchScreen');
+      resultsEl.replaceChildren(makeElement('div', 'empty', 'Search error: ' + error.message));
+    }
+  } finally {
+    if (circleTimer) clearInterval(circleTimer);
+    circleTimer = null;
+    findButton.textContent = 'Find Photographers Around';
+    findButton.removeAttribute('aria-busy');
+    findButton.disabled = false;
+  }
+});
+
+function createPhotographerCard(photographer) {
+  const id = Number(photographer.id);
+  const card = makeElement('article', 'card result photographer-card fade-in-up');
+  const top = makeElement('div', 'result__top');
+  const avatar = makeElement('div', 'photographer-card__avatar');
+  const fallback = makeElement('span', 'photographer-card__avatar-fallback', '📷');
+  fallback.setAttribute('aria-hidden', 'true');
+  avatar.appendChild(fallback);
+  if (photographer.hasProfilePhoto === true) {
+    const image = makeElement('img', 'photographer-card__photo');
+    image.src = `/photographer/${encodeURIComponent(id)}/photo`;
+    image.alt = `${photographer.spot || 'Photographer'} profile photo`;
+    image.onload = () => { fallback.hidden = true; };
+    image.onerror = () => image.remove();
+    avatar.appendChild(image);
+  }
+  const body = makeElement('div', 'result__body');
+  const heading = makeElement('div', 'photographer-card__heading');
+  const name = makeElement('h2', 'result__name', photographer.spot || 'Photographer');
+  if (photographer.verified === true) {
+    const badge = makeElement('span', 'verified-badge', '✅');
+    badge.setAttribute('aria-label', 'Verified University Team');
+    badge.title = 'Verified University Team';
+    name.appendChild(badge);
+  }
+  heading.appendChild(name);
+  const hourlyRate = Number(photographer.hourlyRate);
+  heading.appendChild(makeElement('span', 'photographer-card__rate',
+    Number.isFinite(hourlyRate) && hourlyRate > 0
+      ? `GHS ${hourlyRate.toLocaleString()} / hr`
+      : 'Rate not provided'));
+  if (typeof photographer.bio === 'string' && photographer.bio.trim()) {
+    body.appendChild(makeElement('p', 'result__bio', photographer.bio.trim()));
+  }
+  const meta = makeElement('div', 'result__meta');
+  if (Number.isFinite(photographer.distance)) {
+    meta.appendChild(makeElement('span', 'distance', formatDistance(photographer.distance)));
+  } else {
+    meta.appendChild(makeElement('span', 'pill', 'QR check-in'));
+  }
+  meta.appendChild(makeElement('span', 'pill', '● Online'));
+  body.prepend(heading);
+  body.appendChild(meta);
+  top.append(avatar, body);
+
+  const actions = makeElement('div', 'btn-row photographer-card__actions');
+  const profileButton = makeElement('button', 'btn btn--ghost', 'Profile');
+  profileButton.type = 'button';
+  profileButton.addEventListener('click', () => viewPhotographerProfile(id));
+  const galleryButton = makeElement('button', 'btn btn--ghost', 'Gallery');
+  galleryButton.type = 'button';
+  galleryButton.addEventListener('click', () =>
+    openGallery(id, photographer.spot, photographer.allowGeminiPhotoMatching === true));
+  const messageButton = makeElement('button', 'btn btn--primary photographer-card__message', 'Message');
+  messageButton.type = 'button';
+  messageButton.addEventListener('click', () => openClientConversation(id));
+  actions.append(profileButton, galleryButton, messageButton);
+
+  card.append(top, actions);
+  return card;
+}
+
+function formatLocalDate(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+async function viewPhotographerProfile(photographerId, autoOpenBooking = false) {
+  if (!Number.isSafeInteger(photographerId) || photographerId <= 0) return;
+  const requestGeneration = ++profileLoadGeneration;
+  activeProfilePhotographerId = photographerId;
+  profileModalName.textContent = 'Loading photographer profile…';
+  profileModalPhoto.onerror = null;
+  profileModalPhoto.hidden = true;
+  profileModalPhoto.removeAttribute('src');
+  profileModalPhotoFallback.hidden = false;
+  profileModalVerified.hidden = true;
+  profileModalBio.textContent = '';
+  profileModalRate.textContent = '';
+  profileModalPhotos.replaceChildren();
+  profileModalPhotosStatus.textContent = 'Loading recent photos…';
+  profileBookingSection.hidden = true;
+  bookingForm.hidden = true;
+  profileBookButton.hidden = false;
+  profileBookButton.disabled = false;
+  profileBookButton.textContent = '📅 Book Photographer';
+  document.getElementById('submitBooking').disabled = false;
+  profileBookingStatus.textContent = '';
+  bookingForm.reset();
+  bookingDateInput.min = formatLocalDate(new Date());
+  if (!photographerProfileModal.open) photographerProfileModal.showModal();
+
+  try {
+    const [profileResponse, photosResponse] = await Promise.all([
+      fetch(`/photographer/${encodeURIComponent(photographerId)}/profile`),
+      fetch('/photos')
+    ]);
+    const profileData = await profileResponse.json();
+    if (!profileResponse.ok || !profileData.photographer) {
+      throw new Error(profileData.error || 'Could not load this photographer profile.');
+    }
+    if (requestGeneration !== profileLoadGeneration) return;
+
+    const photographer = profileData.photographer;
+    if (Number(photographer.id) !== photographerId) {
+      throw new Error('The server returned a different photographer profile.');
+    }
+    profileModalName.textContent = photographer.spot || photographer.username || 'Photographer';
+    profileModalVerified.hidden = photographer.verified !== true;
+    profileModalBio.textContent = photographer.bio || 'No bio has been added yet.';
+    const rate = Number(photographer.hourlyRate);
+    profileModalRate.textContent = Number.isFinite(rate) && rate > 0
+      ? `GHS ${rate.toLocaleString()} / hour`
+      : 'Hourly rate not provided';
+    if (photographer.hasProfilePhoto === true) {
+      profileModalPhoto.alt = `${profileModalName.textContent} profile photo`;
+      profileModalPhoto.onerror = () => {
+        if (requestGeneration !== profileLoadGeneration) return;
+        profileModalPhoto.hidden = true;
+        profileModalPhoto.removeAttribute('src');
+        profileModalPhotoFallback.hidden = false;
+      };
+      profileModalPhoto.hidden = false;
+      profileModalPhotoFallback.hidden = true;
+      profileModalPhoto.src = `/photographer/${encodeURIComponent(photographerId)}/photo`;
+    }
+    profileBookingSection.hidden = photographer.acceptBookings !== true;
+    if (autoOpenBooking && photographer.acceptBookings === true) {
+      profileBookButton.hidden = true;
+      bookingForm.hidden = false;
+    }
+
+    try {
+      const photosData = await photosResponse.json();
+      if (!photosResponse.ok || !Array.isArray(photosData.photos)) {
+        throw new Error(photosData.error || 'Could not load recent photos.');
+      }
+      if (requestGeneration !== profileLoadGeneration) return;
+      const recentPhotos = photosData.photos
+        .filter((photo) => Number(photo.photographerId) === photographerId &&
+          typeof photo.fileName === 'string' && /^photo_[0-9]+\.jpg$/.test(photo.fileName))
+        .sort((a, b) => Number(b.time) - Number(a.time))
+        .slice(0, 3);
+      recentPhotos.forEach((photo) => {
+        const image = makeElement('img', photo.locked === true ? 'is-locked' : '');
+        image.src = `/uploads/${encodeURIComponent(photo.fileName)}`;
+        image.alt = photo.locked === true
+          ? 'Locked recent photographer photo preview'
+          : `Recent photo from ${profileModalName.textContent}`;
+        image.loading = 'lazy';
+        profileModalPhotos.appendChild(image);
+      });
+      profileModalPhotosStatus.textContent = recentPhotos.length > 0
+        ? ''
+        : 'No recent photos available.';
+    } catch (error) {
+      profileModalPhotosStatus.textContent = `Recent photos unavailable: ${error.message}`;
+    }
+    if (autoOpenBooking && photographer.acceptBookings === true &&
+        requestGeneration === profileLoadGeneration) {
+      bookingForm.scrollIntoView({ block: 'nearest' });
+      bookingDateInput.focus({ preventScroll: true });
+    }
+  } catch (error) {
+    if (requestGeneration === profileLoadGeneration) {
+      profileModalName.textContent = 'Photographer profile unavailable';
+      profileModalPhotosStatus.textContent = error.message;
+    }
+  }
+}
+
+async function viewPhotographerGallery(photographerId) {
+  const locationStatus = document.getElementById('locationStatus');
+  locationStatus.textContent = 'Looking up the checked-in photographer…';
+  clearSearchLayers();
+  conversationIds = [];
+  conversationVerified.clear();
+  resultsEl.replaceChildren(makeElement('div', 'status-text', 'Loading photographer profile…'));
+
+  try {
+    const response = await fetch(`/photographer/${encodeURIComponent(photographerId)}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Could not find this photographer.');
+    const photographer = data.photographer;
+    const id = Number(photographer && photographer.id);
+    const lat = Number(photographer && photographer.lat);
+    const lng = Number(photographer && photographer.lng);
+    if (!Number.isSafeInteger(id) || id !== photographerId ||
+        !Number.isFinite(lat) || lat < -90 || lat > 90 ||
+        !Number.isFinite(lng) || lng < -180 || lng > 180) {
+      throw new Error('The server returned an invalid photographer profile.');
+    }
+
+    conversationIds.push(id);
+    conversationNames.set(id, photographer.spot || 'Photographer');
+    conversationVerified.set(id, photographer.verified === true);
+    const markerLabel = makeElement('span', '', `📷 ${photographer.spot || 'Photographer'}`);
+    const marker = L.marker([lat, lng]).addTo(map).bindPopup(markerLabel);
+    marker.on('click', () =>
+      selectTrackedPhotographer(id, photographer.spot || 'Photographer', lat, lng));
+    searchMarkers.push(marker);
+    searchMarkersByPhotographer.set(id, marker);
+    resultsEl.replaceChildren(createPhotographerCard({ ...photographer, id, lat, lng }));
+    map.setView([lat, lng], 16);
+    locationStatus.textContent = `Checked in with ${photographer.spot || 'Photographer'} by QR code.`;
+    loadMessages(id);
+    await openGallery(id, photographer.spot, photographer.allowGeminiPhotoMatching === true);
+  } catch (error) {
+    resultsEl.replaceChildren(makeElement('div', 'empty', 'QR check-in error: ' + error.message));
+    locationStatus.textContent = 'Could not open this photographer.';
+  }
+}
+
+async function stopQrScanner() {
+  const scanner = qrScanner;
+  qrScanner = null;
+  if (!scanner) return;
+  if (scanner.isScanning) await scanner.stop();
+  scanner.clear();
+}
+
+async function handleScannedQr(decodedText) {
+  if (qrScanHandled) return;
+  let scannedUrl;
+  try {
+    scannedUrl = new URL(decodedText);
+  } catch {
+    qrScannerStatus.textContent = 'This is not a valid GPC check-in link. Try another QR code.';
+    return;
+  }
+
+  const photographerId = Number(scannedUrl.searchParams.get('photographerId'));
+  if (scannedUrl.origin !== window.location.origin ||
+      scannedUrl.pathname !== '/client' ||
+      !Number.isSafeInteger(photographerId) || photographerId <= 0) {
+    qrScannerStatus.textContent = 'This QR code is not a valid check-in link for this app.';
+    return;
+  }
+
+  qrScanHandled = true;
+  qrScannerStatus.textContent = 'Photographer found. Opening their profile…';
+  try {
+    await stopQrScanner();
+  } catch (error) {
+    qrScannerStatus.textContent = 'Could not stop the camera: ' + error.message;
+    qrScanHandled = false;
+    return;
+  }
+  qrScannerModal.close();
+  await viewPhotographerGallery(photographerId);
+}
+
+async function startQrScanner() {
+  const scanButton = document.getElementById('scanQrBtn');
+  if (!window.isSecureContext) {
+    qrScannerStatus.textContent = 'Camera scanning requires HTTPS on your device.';
+    qrScannerModal.showModal();
+    return;
+  }
+  if (typeof Html5Qrcode !== 'function') {
+    qrScannerStatus.textContent = 'QR scanner library could not be loaded. Check your internet connection.';
+    qrScannerModal.showModal();
+    return;
+  }
+  setButtonLoading(scanButton, 'Starting camera…');
+  qrScannerStatus.textContent = '';
+  qrScanHandled = false;
+  try {
+    qrScannerModal.showModal();
+    qrScanner = new Html5Qrcode('qrReader');
+    await qrScanner.start(
+      { facingMode: 'environment' },
+      { fps: 10, qrbox: { width: 250, height: 250 } },
+      handleScannedQr,
+      () => {}
+    );
+    resetButtonLoading(scanButton);
+    qrScannerStatus.textContent = 'Point your camera at the photographer’s check-in QR code.';
+  } catch (error) {
+    resetButtonLoading(scanButton);
+    qrScannerStatus.textContent = 'Could not start the camera: ' + error.message;
+    await stopQrScanner().catch((stopError) => {
+      console.error('Could not clean up QR scanner:', stopError);
+    });
+  }
+}
+
+document.getElementById('scanQrBtn').addEventListener('click', startQrScanner);
+document.getElementById('closeQrScanner').addEventListener('click', async () => {
+  try {
+    await stopQrScanner();
+  } catch (error) {
+    qrScannerStatus.textContent = 'Could not stop the camera: ' + error.message;
+  }
+  qrScannerModal.close();
+});
+qrScannerModal.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  document.getElementById('closeQrScanner').click();
+});
+
+const linkedPhotographerId = new URLSearchParams(window.location.search).get('photographerId');
+if (linkedPhotographerId !== null && /^[1-9][0-9]*$/.test(linkedPhotographerId)) {
+  viewPhotographerGallery(Number(linkedPhotographerId));
+}
+
+function setClientScreen(screenId) {
+  const tabs = {
+    clientHomeScreen: document.getElementById('clientHomeTab'),
+    clientSearchScreen: document.getElementById('clientSearchTab'),
+    clientInboxScreen: document.getElementById('clientInboxTab'),
+    clientProfileScreen: document.getElementById('clientProfileTab')
+  };
+  if (!Object.hasOwn(tabs, screenId)) throw new Error(`Unknown client screen: ${screenId}`);
+  const showMapAndResults = screenId === 'clientHomeScreen' || screenId === 'clientSearchScreen';
+  document.getElementById('clientHomeScreen').hidden = !showMapAndResults;
+  document.getElementById('clientInboxScreen').hidden = screenId !== 'clientInboxScreen';
+  document.getElementById('clientProfileScreen').hidden = screenId !== 'clientProfileScreen';
+  Object.entries(tabs).forEach(([id, tab]) => {
+    const active = id === screenId;
+    tab.classList.toggle('is-active', active);
+    if (active) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  });
+  document.getElementById('trackerCard').hidden = !showMapAndResults || !trackerIsOpen;
+  if (showMapAndResults) {
+    requestAnimationFrame(() => map.invalidateSize());
+  }
+  if (screenId === 'clientInboxScreen') void loadClientInbox();
+}
+
+function getClientInitial(name) {
+  return (String(name || 'P').trim().charAt(0) || 'P').toUpperCase();
+}
+
+function renderClientInbox() {
+  const existing = new Map(
+    Array.from(clientConversationList.querySelectorAll('[data-conversation-id]'))
+      .map((button) => [Number(button.dataset.conversationId), button])
+  );
+  const seenIds = new Set();
+  let unreadCount = 0;
+
+  clientInboxConversations.forEach((conversation) => {
+    const photographerId = Number(conversation.photographerId);
+    if (!Number.isSafeInteger(photographerId) || photographerId <= 0) return;
+    seenIds.add(photographerId);
+    const name = conversation.photographerName || 'Photographer';
+    const lastMessage = conversation.lastMessage || {};
+    const lastMessageId = Number(lastMessage.id) || 0;
+    const seenKey = `gpc_client_seen_${myClientId}_${photographerId}`;
+    const previouslySeen = Number(localStorage.getItem(seenKey)) || 0;
+    const unread = photographerId !== selectedPhotographerId &&
+      Number(lastMessage.fromId) !== myClientId && lastMessageId > previouslySeen;
+    if (unread) unreadCount += 1;
+    conversationNames.set(photographerId, name);
+
+    let button = existing.get(photographerId);
+    if (!button) {
+      button = makeElement('button', 'chat-list__item client-conversation-item');
+      button.type = 'button';
+      button.dataset.conversationId = String(photographerId);
+      button.addEventListener('click', () => openClientConversation(photographerId));
+    }
+    button.classList.toggle('is-selected', photographerId === selectedPhotographerId);
+    button.setAttribute('aria-pressed', String(photographerId === selectedPhotographerId));
+    button.setAttribute('aria-label', `${name}${unread ? ', unread message' : ''}`);
+    const avatar = makeElement('span', 'chat-avatar', getClientInitial(name));
+    avatar.setAttribute('aria-hidden', 'true');
+    const copy = makeElement('span', 'client-conversation-item__copy');
+    copy.appendChild(makeElement('span', 'client-conversation-item__name', name));
+    const preview = lastMessage.imageUrl ? '📷 Photo' : (lastMessage.text || 'Start a conversation');
+    copy.appendChild(makeElement('span', 'client-conversation-item__preview', preview));
+    button.replaceChildren(avatar, copy);
+    if (unread) {
+      const badge = makeElement('span', 'badge', '•');
+      badge.setAttribute('aria-label', 'Unread');
+      button.appendChild(badge);
+    }
+    clientConversationList.appendChild(button);
+    existing.delete(photographerId);
+  });
+
+  existing.forEach((button) => button.remove());
+  if (clientInboxConversations.length === 0) {
+    clientConversationList.replaceChildren(
+      makeElement('div', 'empty', 'No conversations yet. Message a photographer to start one.')
+    );
+  } else {
+    clientConversationList.querySelector(':scope > .empty')?.remove();
+  }
+  clientMessageBadge.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
+  clientMessageBadge.hidden = unreadCount === 0;
+  document.getElementById('clientInboxTab').setAttribute(
+    'aria-label',
+    unreadCount ? `Inbox, ${unreadCount} unread` : 'Inbox'
+  );
+}
+
+async function loadClientInbox() {
+  if (clientInboxRequestPending) return;
+  clientInboxRequestPending = true;
+  const status = document.getElementById('clientInboxStatus');
+  try {
+    const response = await fetch('/messages');
+    const data = await response.json();
+    if (!response.ok || !Array.isArray(data.conversations)) {
+      throw new Error(data.error || 'Could not load conversations.');
+    }
+    clientInboxConversations = data.conversations;
+    clientInboxConversations.forEach((conversation) => {
+      const id = Number(conversation.photographerId);
+      if (Number.isSafeInteger(id) && id > 0 && !conversationIds.includes(id)) {
+        conversationIds.push(id);
+      }
+    });
+    status.textContent = '';
+    renderClientInbox();
+  } catch (error) {
+    status.textContent = `Inbox error: ${error.message}`;
+  } finally {
+    clientInboxRequestPending = false;
+  }
+}
+
+function openClientConversation(photographerId) {
+  const conversation = clientInboxConversations.find(
+    (item) => Number(item.photographerId) === photographerId
+  );
+  const name = conversation?.photographerName || conversationNames.get(photographerId) || 'Photographer';
+  selectedPhotographerId = photographerId;
+  if (!conversationIds.includes(photographerId)) conversationIds.push(photographerId);
+  conversationNames.set(photographerId, name);
+  document.getElementById('clientConversationTitle').textContent = name;
+  document.getElementById('clientConversationSubtitle').textContent = 'Photographer';
+  document.getElementById('clientConversationAvatar').textContent = getClientInitial(name);
+  clientConversation.hidden = false;
+  document.getElementById('clientChatPhotoButton').disabled = false;
+  document.getElementById('clientSendButton').disabled = false;
+  localStorage.setItem(
+    `gpc_client_seen_${myClientId}_${photographerId}`,
+    String(Number(conversation?.lastMessage?.id) || 0)
+  );
+  setClientScreen('clientInboxScreen');
+  renderClientInbox();
+  clientChatError.textContent = '';
+  void loadMessages(photographerId);
+}
+
+async function sendMessage() {
+  const photographerId = selectedPhotographerId;
+  const text = clientMessageInput.value.trim();
+  if (!photographerId || !text) return;
+  const sendButton = document.getElementById('clientSendButton');
+  clientChatError.textContent = '';
+  setButtonLoading(sendButton, 'Sending…');
+  try {
+    const response = await fetch('/send-message', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ toId: photographerId, text })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Could not send message.');
+    clientMessageInput.value = '';
+    await loadMessages(photographerId, true);
+    await loadClientInbox();
+  } catch (error) {
+    clientChatError.textContent = `Message failed: ${error.message}`;
+  } finally {
+    resetButtonLoading(sendButton, selectedPhotographerId === null);
+  }
+}
+
+async function loadMessages(photographerId, refreshAfterPending = false) {
+  if (myClientId === null) return;
+  const pendingRequest = messageRequests.get(photographerId);
+  if (pendingRequest) {
+    if (refreshAfterPending) {
+      await pendingRequest;
+      return loadMessages(photographerId);
+    }
+    return pendingRequest;
+  }
+  if (selectedPhotographerId !== photographerId || !conversationIds.includes(photographerId)) return;
+  const box = clientMessageList;
+  const errorEl = clientChatError;
+  const request = (async () => {
+    try {
+      const params = new URLSearchParams({ theirId: String(photographerId) });
+      const response = await fetch(`/messages?${params}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not load messages.');
+      reconcileChatMessages(box, photographerId, data.messages || []);
+      const newestId = (data.messages || []).reduce(
+        (latest, message) => Math.max(latest, Number(message.id) || 0),
+        0
+      );
+      localStorage.setItem(
+        `gpc_client_seen_${myClientId}_${photographerId}`,
+        String(newestId)
+      );
+      errorEl.textContent = '';
+    } catch (error) {
+      errorEl.textContent = 'Chat error: ' + error.message;
+    }
+  })();
+  messageRequests.set(photographerId, request);
+  try {
+    await request;
+  } finally {
+    if (messageRequests.get(photographerId) === request) {
+      messageRequests.delete(photographerId);
+    }
+  }
+}
+
+function reconcileChatMessages(box, photographerId, messages) {
+  const validMessages = messages.filter((message) =>
+    Number.isSafeInteger(Number(message.id)) && Number(message.id) > 0);
+  if (validMessages.length === 0) {
+    if (!box.querySelector('.status-text')) {
+      box.appendChild(makeElement('div', 'status-text', 'No messages yet. Send a message to start the conversation.'));
+    }
+    return;
+  }
+  box.querySelector('.status-text')?.remove();
+  const activeIds = new Set(validMessages.map((message) => String(message.id)));
+  const wasAtBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+  const newestMessage = validMessages.reduce((newest, message) =>
+    Number(message.id) > Number(newest.id) ? message : newest);
+  const newestFromClient = Number(newestMessage.fromId) === myClientId;
+  let changed = false;
+
+  Array.from(box.querySelectorAll('[data-message-id]')).forEach((bubble) => {
+    if (!activeIds.has(bubble.dataset.messageId)) {
+      bubble.remove();
+      changed = true;
+    }
+  });
+
+  validMessages.forEach((message) => {
+    const messageId = String(message.id);
+    const existing = box.querySelector(`[data-message-id="${messageId}"]`);
+    const locked = message.locked === true;
+    if (existing && existing.dataset.locked === String(locked)) return;
+
+    const fromClient = Number(message.fromId) === myClientId;
+    const bubble = makeElement('div', `bubble fade-in-up ${fromClient ? 'bubble--client' : 'bubble--photographer'}`);
+    bubble.dataset.messageId = messageId;
+    bubble.dataset.locked = String(locked);
+    const who = makeElement('span', 'bubble__who', fromClient ? 'You' :
+      (conversationNames.get(photographerId) || message.senderName || message.fromName || 'Photographer'));
+    if (!fromClient && conversationVerified.get(photographerId) === true) {
+      const badge = makeElement('span', 'verified-badge', '✅');
+      badge.setAttribute('aria-label', 'Verified University Team');
+      badge.title = 'Verified University Team';
+      who.appendChild(badge);
+    }
+    bubble.appendChild(who);
+    if (message.text) bubble.appendChild(makeElement('span', '', message.text));
+    const imageMatch = typeof message.imageUrl === 'string'
+      ? message.imageUrl.match(/^\/uploads\/(photo_[0-9]+\.jpg)$/)
+      : null;
+    if (imageMatch) {
+      const photo = makeElement('div', 'chat-photo');
+      const imageWrap = makeElement('div', 'chat-photo__image-wrap');
+      const image = makeElement('img', 'chat-photo__image');
+      image.src = `/uploads/${encodeURIComponent(imageMatch[1])}`;
+      image.alt = locked ? 'Locked photo preview' : 'Photo shared in chat';
+      image.loading = 'lazy';
+      if (locked) {
+        image.classList.add('chat-photo__image--locked');
+        const overlay = makeElement('div', 'watermark-overlay');
+        const unlockButton = makeElement('button', 'btn btn--accent chat-photo__lock-button', '🔒 Unlock');
+        unlockButton.type = 'button';
+        unlockButton.setAttribute('aria-label', 'Unlock photo (10 GHS)');
+        unlockButton.title = 'Unlock photo (10 GHS)';
+        unlockButton.addEventListener('click', () =>
+          unlockChatPhoto(photographerId, message.imageUrl, unlockButton));
+        overlay.appendChild(unlockButton);
+        imageWrap.append(image, overlay);
+        photo.appendChild(imageWrap);
+      } else {
+        imageWrap.appendChild(image);
+        const download = makeElement('a', 'btn btn--ghost chat-photo__download', '⬇️ Download');
+        download.href = `/uploads/${encodeURIComponent(imageMatch[1])}`;
+        download.download = imageMatch[1];
+        photo.append(imageWrap, download);
+      }
+      bubble.appendChild(photo);
+    }
+
+    if (existing) existing.replaceWith(bubble);
+    else box.appendChild(bubble);
+    changed = true;
+  });
+
+  if (changed && (wasAtBottom || newestFromClient)) box.scrollTop = box.scrollHeight;
+}
+
+async function unlockChatPhoto(photographerId, imageUrl, button) {
+  const errorEl = clientChatError;
+  setButtonLoading(button, 'Unlocking…');
+  errorEl.textContent = '';
+  try {
+    const response = await fetch('/unlock-photo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageUrl })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Could not unlock this photo.');
+    await loadMessages(photographerId, true);
+  } catch (error) {
+    errorEl.textContent = 'Photo unlock failed: ' + error.message;
+  } finally {
+    if (button.isConnected) resetButtonLoading(button);
+  }
+}
+
+async function openGallery(photographerId, spot, allowGeminiPhotoMatching = false) {
+  if (!Number.isSafeInteger(photographerId) || photographerId <= 0) return;
+  activeGalleryPhotographerId = photographerId;
+  document.getElementById('galleryTitle').textContent = `${spot || 'Photographer'} Gallery`;
+  document.getElementById('findMyPhotosButton').hidden = !allowGeminiPhotoMatching;
+  document.getElementById('photoMatchUnavailable').hidden = allowGeminiPhotoMatching;
+  galleryList.replaceChildren();
+  if (!galleryModal.open) galleryModal.showModal();
+  await loadGallery();
+}
+
+async function loadGallery(matchedFileNames = null, showLoadingStatus = true) {
+  const photographerId = activeGalleryPhotographerId;
+  if (photographerId === null) return;
+  if (showLoadingStatus) galleryStatus.textContent = 'Loading gallery…';
+  galleryList.replaceChildren();
+  try {
+    const response = await fetch('/photos');
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Could not load photos.');
+    const photographerPhotos = (data.photos || [])
+      .filter((photo) => Number(photo.photographerId) === photographerId);
+    const visiblePhotos = matchedFileNames === null
+      ? photographerPhotos
+      : photographerPhotos.filter((photo) => matchedFileNames.has(photo.fileName));
+    if (visiblePhotos.length === 0) {
+      if (matchedFileNames !== null) {
+        galleryStatus.textContent = 'No likely matches found in this photographer’s gallery.';
+        return;
+      }
+      galleryStatus.textContent = 'No photos uploaded by this photographer yet.';
+      return;
+    }
+    galleryStatus.textContent = matchedFileNames === null
+      ? ''
+      : `Showing ${visiblePhotos.length} possible match${visiblePhotos.length === 1 ? '' : 'es'}. Gemini can make mistakes.`;
+    visiblePhotos.slice().reverse().forEach((photo) => galleryList.appendChild(createGalleryPhoto(photo)));
+  } catch (error) {
+    galleryStatus.textContent = 'Gallery error: ' + error.message;
+  }
+}
+
+async function compressReferenceImage(file) {
+  let drawable;
+  let imageUrl = null;
+  try {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        drawable = await createImageBitmap(file);
+      } catch {
+        drawable = null;
+      }
+    }
+    if (!drawable) {
+      const image = new Image();
+      imageUrl = URL.createObjectURL(file);
+      drawable = await new Promise((resolve, reject) => {
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('Could not read the image file.'));
+        image.src = imageUrl;
+      });
+    }
+
+    const width = drawable instanceof HTMLImageElement ? drawable.naturalWidth : drawable.width;
+    const height = drawable instanceof HTMLImageElement ? drawable.naturalHeight : drawable.height;
+    if (!width || !height) throw new Error('Could not read the image dimensions.');
+    const scale = Math.min(1, 1024 / Math.max(width, height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('This browser cannot prepare the reference image.');
+    context.drawImage(drawable, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+    if (dataUrl.length > 4 * 1024 * 1024) {
+      throw new Error('The reference image is too large to process. Please choose another image.');
+    }
+    return dataUrl;
+  } finally {
+    if (drawable && typeof drawable.close === 'function') drawable.close();
+    if (imageUrl) URL.revokeObjectURL(imageUrl);
+  }
+}
+
+async function findMatchingPhotos(file) {
+  const photographerId = activeGalleryPhotographerId;
+  if (photographerId === null) return;
+  const matchButton = document.getElementById('findMyPhotosButton');
+  setButtonLoading(matchButton, 'Searching…');
+  try {
+    if (!(await registerClient())) {
+      throw new Error('Save your client profile before searching for photos.');
+    }
+    const referenceImage = await compressReferenceImage(file);
+    const response = await fetch('/match-photo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        photographerId,
+        referenceImage,
+        consent: true
+      })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Photo matching failed.');
+    if (activeGalleryPhotographerId === photographerId) {
+      await loadGallery(new Set(data.matches), false);
+      if (data.scannedCount > 0) {
+        galleryStatus.textContent += ` (${data.scannedCount} gallery photos scanned.)`;
+      }
+    }
+  } catch (error) {
+    galleryStatus.textContent = 'Visual search failed: ' + error.message;
+  } finally {
+    referenceSearchInput.value = '';
+    resetButtonLoading(matchButton);
+  }
+}
+
+async function unlockPhoto(photo, button) {
+  setButtonLoading(button, 'Unlocking…');
+  try {
+    const response = await fetch('/unlock-photo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName: photo.fileName })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Could not unlock photo.');
+    photo.locked = false;
+    const card = button.closest('.gallery-photo');
+    if (card) card.replaceWith(createGalleryPhoto(photo));
+    if (activeGalleryPhoto?.fileName === photo.fileName) {
+      photoViewerImage.classList.remove('gallery-photo__image--locked');
+      photoViewerImage.src = `/uploads/${encodeURIComponent(photo.fileName)}?unlocked=${Date.now()}`;
+      photoViewerLock.hidden = true;
+      photoViewerDownload.href = `/uploads/${encodeURIComponent(photo.fileName)}`;
+      photoViewerDownload.download = photo.fileName;
+      photoViewerDownload.hidden = false;
+    }
+    galleryStatus.textContent = '';
+  } catch (error) {
+    galleryStatus.textContent = 'Unlock failed: ' + error.message;
+  } finally {
+    if (button.isConnected) resetButtonLoading(button);
+  }
+}
+
+function createGalleryPhoto(photo) {
+  const card = makeElement('article', 'gallery-photo');
+  const imageWrap = makeElement('div', 'gallery-photo__image-wrap');
+  imageWrap.setAttribute('role', 'button');
+  imageWrap.tabIndex = 0;
+  imageWrap.setAttribute(
+    'aria-label',
+    `${photo.locked === true ? 'View locked' : 'View'} photo from ${photo.spot || 'photographer'}`
+  );
+  imageWrap.addEventListener('click', () => openPhotoViewer(photo));
+  imageWrap.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      openPhotoViewer(photo);
+    }
+  });
+  const image = document.createElement('img');
+  image.src = '/uploads/' + encodeURIComponent(photo.fileName);
+  image.alt = `Photo from ${photo.spot || 'photographer'}`;
+  image.loading = 'lazy';
+  if (photo.locked === true) image.classList.add('gallery-photo__image--locked');
+  imageWrap.appendChild(image);
+  if (photo.locked === true) {
+    const watermark = makeElement('div', 'gallery-photo__watermark');
+    watermark.setAttribute('aria-label', 'Locked preview');
+    watermark.append(
+      makeElement('span', 'gallery-photo__watermark-icon', '🔒'),
+      makeElement('span', 'gallery-photo__watermark-text', 'GPC PREVIEW - UNLOCK TO DOWNLOAD')
+    );
+    imageWrap.appendChild(watermark);
+  }
+  card.appendChild(imageWrap);
+
+  const time = new Date(photo.time);
+  card.appendChild(makeElement('div', 'gallery-photo__caption',
+    `${photo.spot || 'Photographer'} · ${Number.isNaN(time.getTime()) ? '' : time.toLocaleString()}`));
+  return card;
+}
+
+function openPhotoViewer(photo) {
+  activeGalleryPhoto = photo;
+  const imagePath = '/uploads/' + encodeURIComponent(photo.fileName);
+  photoViewerImage.src = imagePath;
+  photoViewerImage.alt = photo.locked === true ? 'Locked photo preview' : 'Photo';
+  photoViewerImage.classList.toggle('gallery-photo__image--locked', photo.locked === true);
+  photoViewerLock.hidden = photo.locked !== true;
+  photoViewerDownload.href = imagePath;
+  photoViewerDownload.download = photo.fileName;
+  photoViewerDownload.hidden = photo.locked === true;
+  const time = new Date(photo.time);
+  document.getElementById('photoViewerCaption').textContent =
+    `${photo.spot || 'Photographer'}${Number.isNaN(time.getTime()) ? '' : ` · ${time.toLocaleString()}`}`;
+  if (!photoViewer.open) photoViewer.showModal();
+}
+
+document.getElementById('photoViewerUnlock').addEventListener('click', (event) => {
+  if (activeGalleryPhoto) void unlockPhoto(activeGalleryPhoto, event.currentTarget);
+});
+document.getElementById('closePhotoViewer').addEventListener('click', () => photoViewer.close());
+photoViewer.addEventListener('close', () => { activeGalleryPhoto = null; });
+
+document.getElementById('closeProfileModal').addEventListener('click', () =>
+  photographerProfileModal.close());
+photographerProfileModal.addEventListener('close', () => {
+  profileLoadGeneration += 1;
+  activeProfilePhotographerId = null;
+});
+profileBookButton.addEventListener('click', () => {
+  profileBookButton.hidden = true;
+  bookingForm.hidden = false;
+  bookingDateInput.focus();
+});
+bookingForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (activeProfilePhotographerId === null) return;
+  const submitButton = document.getElementById('submitBooking');
+  setButtonLoading(submitButton, 'Sending request…');
+  try {
+    const response = await fetch('/book', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        photographerId: activeProfilePhotographerId,
+        date: bookingDateInput.value,
+        time: bookingTimeInput.value,
+        details: bookingDetailsInput.value.trim()
+      })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) {
+      throw new Error(data.error || 'Could not send this booking request.');
+    }
+    bookingForm.hidden = true;
+    profileBookingStatus.textContent = '✅ Booking request sent. The photographer will reply in chat.';
+  } catch (error) {
+    profileBookingStatus.textContent = `Booking request failed: ${error.message}`;
+  } finally {
+    resetButtonLoading(submitButton);
+  }
+});
+
+document.getElementById('closeGallery').addEventListener('click', () => galleryModal.close());
+galleryModal.addEventListener('close', () => { activeGalleryPhotographerId = null; });
+document.getElementById('findMyPhotosButton').addEventListener('click', () => {
+  faceMatchConsent.checked = false;
+  document.getElementById('chooseSelfieButton').disabled = true;
+  faceMatchConsentDialog.showModal();
+});
+faceMatchConsent.addEventListener('change', () => {
+  document.getElementById('chooseSelfieButton').disabled = !faceMatchConsent.checked;
+});
+document.getElementById('cancelFaceMatch').addEventListener('click', () => {
+  faceMatchConsentDialog.close();
+});
+document.getElementById('chooseSelfieButton').addEventListener('click', () => {
+  if (!faceMatchConsent.checked) return;
+  faceMatchConsentDialog.close();
+  referenceSearchInput.click();
+});
+referenceSearchInput.addEventListener('change', () => {
+  const file = referenceSearchInput.files && referenceSearchInput.files[0];
+  if (file) findMatchingPhotos(file);
+});
+
+document.getElementById('clientHomeTab').addEventListener('click', () =>
+  setClientScreen('clientHomeScreen'));
+document.getElementById('clientSearchTab').addEventListener('click', () => {
+  setClientScreen('clientSearchScreen');
+  document.getElementById('results-container').scrollTo({ top: 0 });
+});
+document.getElementById('clientInboxTab').addEventListener('click', () => {
+  setClientScreen('clientInboxScreen');
+  if (selectedPhotographerId !== null) clientConversation.hidden = false;
+});
+document.getElementById('clientProfileTab').addEventListener('click', () =>
+  setClientScreen('clientProfileScreen'));
+document.getElementById('sheetProfileButton').addEventListener('click', () => {
+  if (trackedPhotographerId !== null) void viewPhotographerProfile(trackedPhotographerId);
+});
+document.getElementById('sheetMessageButton').addEventListener('click', () => {
+  if (trackedPhotographerId !== null) openClientConversation(trackedPhotographerId);
+});
+function closeTracker() {
+  trackerIsOpen = false;
+  trackedPhotographerId = null;
+  trackedPhotographerFallback = null;
+  trackedPhotographerWasLive = false;
+  document.getElementById('trackerCard').hidden = true;
+  document.querySelector('.client-map-stage').classList.remove('is-tracking');
+}
+document.getElementById('closeTracker').addEventListener('click', closeTracker);
+sheetBookButton.addEventListener('click', () => {
+  const photographerId = trackedPhotographerId;
+  if (photographerId === null || sheetBookButton.hidden) return;
+  closeTracker();
+  void viewPhotographerProfile(photographerId, true);
+});
+document.getElementById('clientChatProfileButton').addEventListener('click', () => {
+  if (selectedPhotographerId !== null) void viewPhotographerProfile(selectedPhotographerId);
+});
+document.getElementById('backToClientInbox').addEventListener('click', () => {
+  selectedPhotographerId = null;
+  clientConversation.hidden = true;
+  clientChatPhotoButton.disabled = true;
+  document.getElementById('clientSendButton').disabled = true;
+  renderClientInbox();
+});
+document.getElementById('clientSendButton').addEventListener('click', sendMessage);
+clientMessageInput.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    sendMessage();
+  }
+});
+clientChatPhotoButton.addEventListener('click', () => {
+  if (selectedPhotographerId === null) {
+    clientChatError.textContent = 'Choose a conversation before attaching a photo.';
+    return;
+  }
+  clientChatPhotoInput.click();
+});
+clientChatPhotoInput.addEventListener('change', async () => {
+  const file = clientChatPhotoInput.files && clientChatPhotoInput.files[0];
+  if (!file || selectedPhotographerId === null) return;
+  if (file.type !== 'image/jpeg' || file.size > 14 * 1024 * 1024) {
+    clientChatError.textContent = 'Choose a JPEG photo up to 14 MB.';
+    clientChatPhotoInput.value = '';
+    return;
+  }
+
+  const photographerId = selectedPhotographerId;
+  setButtonLoading(clientChatPhotoButton, 'Uploading…');
+  document.getElementById('clientSendButton').disabled = true;
+  clientChatError.textContent = '';
+  try {
+    const image = await readFileAsDataUrl(file);
+    const uploadResponse = await fetch('/chat-upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image })
+    });
+    const upload = await uploadResponse.json();
+    if (!uploadResponse.ok || !upload.ok) {
+      throw new Error(upload.error || 'Could not upload this photo.');
+    }
+    const sendResponse = await fetch('/send-message', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ toId: photographerId, text: '📷 Photo', imageUrl: upload.imageUrl })
+    });
+    const sent = await sendResponse.json();
+    if (!sendResponse.ok || !sent.ok) throw new Error(sent.error || 'Could not send this photo.');
+    clientChatError.textContent = '';
+    await loadMessages(photographerId, true);
+    await loadClientInbox();
+  } catch (error) {
+    clientChatError.textContent = `Photo send failed: ${error.message}`;
+  } finally {
+    clientChatPhotoInput.value = '';
+    resetButtonLoading(clientChatPhotoButton, selectedPhotographerId === null);
+    document.getElementById('clientSendButton').disabled = selectedPhotographerId === null;
+  }
+});
+
+loadClientInbox();
+setInterval(() => {
+  if (document.hidden) return;
+  void loadClientInbox();
+  if (selectedPhotographerId !== null && !clientConversation.hidden) {
+    void loadMessages(selectedPhotographerId);
+  }
+  refreshAiMatches();
+}, 2000);
+updateLiveRadar();
+setInterval(updateLiveRadar, 3000);
+}
+
+initializeClient().catch((error) => {
+  console.error('Client initialization failed:', error);
+  window.location.replace('/login');
+});
+</script>
+</body>
+</html>

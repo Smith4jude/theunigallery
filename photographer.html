@@ -1,0 +1,1512 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111111">
+<title>GPC — Photographer</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='14' font-size='14'%3E%F0%9F%93%B7%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+</head>
+<body class="photographer-page">
+<main class="app photographer-app">
+  <div class="auth-bar">
+    <span id="signedInAs" class="auth-bar__identity"></span>
+    <button class="auth-bar__logout" id="logoutButton" type="button">Log out</button>
+  </div>
+  <header class="app-header">
+    <a class="brand" href="/" aria-label="GPC home">
+      <span class="brand__mark" aria-hidden="true">📸</span>
+      <span class="brand__text">
+        <span class="brand__name">Studio</span>
+        <span class="brand__sub">Photographer workspace</span>
+      </span>
+    </a>
+  </header>
+
+  <section class="screen screen-dashboard" id="screen-dashboard">
+    <div class="page-head">
+      <p class="eyebrow">YOUR CAMPUS STUDIO</p>
+      <h1>Good to see you</h1>
+      <p class="page-head__lead">Manage your availability, gallery, and student requests.</p>
+    </div>
+
+    <section class="studio-status-banner is-offline" id="statusBanner" aria-live="polite">
+      <div class="studio-status-banner__copy">
+        <span class="studio-status-banner__eyebrow">NETWORK STATUS</span>
+        <span class="studio-status-banner__status">
+          <span class="dot" id="statusDot"></span>
+          <strong class="studio-status-banner__headline" id="statusText">OFFLINE — TAP TO GO LIVE</strong>
+        </span>
+        <span class="studio-status-banner__hint">Go online to appear for nearby clients.</span>
+      </div>
+      <label class="switch studio-status-banner__switch" for="onlineToggle" aria-label="Go online or offline">
+        <input class="switch__input" type="checkbox" id="onlineToggle">
+        <span class="switch__track"><span class="switch__thumb"></span></span>
+        <span class="studio-status-banner__action-label" id="statusActionText">Go Live</span>
+      </label>
+    </section>
+
+    <section class="studio-stats" aria-label="Studio overview">
+      <article class="studio-stat-card">
+        <span class="studio-stat-card__value" id="photosUploadedCount">0</span>
+        <span class="studio-stat-card__label">Uploads this session</span>
+      </article>
+      <article class="studio-stat-card">
+        <span class="studio-stat-card__value" id="verificationStat">Pending</span>
+        <span class="studio-stat-card__label">Team verification</span>
+      </article>
+    </section>
+
+    <section class="card" id="studioProfileCard">
+      <div class="card__head">
+        <h2 class="card__title">Team profile</h2>
+        <span class="studio-profile-state" id="verificationStatus" role="status"></span>
+      </div>
+      <div class="field">
+        <label class="field__label" for="teamName">Media Team Name</label>
+        <input class="input" id="teamName" maxlength="120" placeholder="e.g. Campus Lens Crew">
+      </div>
+      <div class="field">
+        <label class="field__label" for="bio">Bio / Description</label>
+        <textarea class="input" id="bio" maxlength="500" rows="3" placeholder="Tell students what you shoot (e.g., Portraits, Events, Graduations)"></textarea>
+      </div>
+      <div class="field">
+        <label class="field__label" for="hourlyRate">Hourly Rate (GHS / hr)</label>
+        <input class="input" id="hourlyRate" type="number" min="0" max="100000" step="1"
+          inputmode="numeric" placeholder="e.g. 150">
+      </div>
+      <div class="field">
+        <label class="field__label" for="profilePhotoInput">Profile Photo</label>
+        <input class="input" id="profilePhotoInput" type="file" accept="image/*">
+        <img class="profile-photo-preview" id="profilePhotoPreview" alt="Profile photo preview" hidden>
+        <div class="status-text" id="profilePhotoStatus" role="status" aria-live="polite"></div>
+      </div>
+      <div class="booking-toggle-row">
+        <span class="field__label" id="acceptBookingsLabel">Accept Bookings</span>
+        <label class="switch" for="acceptBookingsToggle" aria-labelledby="acceptBookingsLabel">
+          <input class="switch__input" type="checkbox" id="acceptBookingsToggle">
+          <span class="switch__track"><span class="switch__thumb"></span></span>
+        </label>
+      </div>
+      <p class="status-text">When enabled, clients can request you for events from your profile.</p>
+      <p class="status-text" role="status"></p>
+      <label class="field__label checkbox-consent">
+        <input type="checkbox" id="allowGeminiPhotoMatching">
+        Allow Find My Photos to analyze this gallery
+      </label>
+      <p class="status-text">When enabled, gallery photos may be sent to Google Gemini when a client requests a selfie match. I confirm I have informed people pictured. You can turn this off at any time.</p>
+      <button class="btn btn--ghost btn--block" id="gpsBtn" type="button">📍 Update GPS</button>
+      <div class="location-card" aria-live="polite">
+        <div class="field__label">CURRENT LOCATION</div>
+        <div class="location-address" id="locationAddress">Location not set</div>
+        <div class="text-muted location-coordinates" id="coordinates"></div>
+      </div>
+    </section>
+
+    <section class="card" id="checkinQrSection" hidden>
+      <div class="card__head">
+        <h2 class="card__title">Event Check-in QR</h2>
+      </div>
+      <p class="status-text">Let clients scan this code to open your gallery without using GPS.</p>
+      <div id="checkinQr" class="checkin-qr"></div>
+      <div class="status-text" id="checkinQrStatus" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="card">
+      <div class="card__head">
+        <h2 class="card__title">Photo delivery</h2>
+        <span class="card__hint">JPEG · auto-compressed</span>
+      </div>
+      <p class="studio-upload-lead">Add your latest work to the gallery. Nearby clients can discover photos while you’re online.</p>
+      <div class="field" style="margin-top: 16px;">
+        <label for="bulkUpload" class="custom-upload-zone studio-dropzone" role="button" tabindex="0"
+          aria-describedby="bulkUploadHint">
+          <span class="upload-icon" aria-hidden="true">📁</span>
+          <span class="upload-text">Select photos to upload</span>
+          <span class="upload-hint" id="bulkUploadHint">JPEG only · auto-compressed</span>
+          <input type="file" id="bulkUpload" accept="image/jpeg" multiple hidden>
+        </label>
+        <progress id="bulkUploadProgress" class="bulk-upload-progress" max="1" value="0" hidden></progress>
+        <div class="status-text" id="bulkUploadStatus" role="status" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section class="status-panel studio-system-status">
+      <h2 class="status-panel__head">System Status</h2>
+      <div class="status-text" id="status" role="status" aria-live="polite">Waiting to go online…</div>
+    </section>
+  </section>
+
+  <section class="screen screen-inbox" id="screen-inbox" hidden>
+    <div class="page-head">
+      <h1>Messages</h1>
+      <p class="page-head__lead">Select a client to open your conversation.</p>
+    </div>
+    <div id="chatList" class="chat-list" aria-label="Client conversations" aria-live="polite">
+      <div class="status-text">Go online to load messages.</div>
+    </div>
+    <div class="status-text" id="messageStatus" role="status" aria-live="polite"></div>
+  </section>
+
+  <section class="screen screen-chat" id="screen-chat" hidden>
+    <header class="chat-screen__header">
+      <button class="btn btn--ghost chat-back" id="backToInbox" type="button">⬅ Back</button>
+      <h1 id="conversationTitle">Conversation</h1>
+    </header>
+    <div id="messageList" class="chat-box" aria-live="polite">
+      <div class="status-text">Choose a client from Messages.</div>
+    </div>
+    <div class="chat-composer">
+      <div class="status-text" id="replyRecipient" aria-live="polite">Choose a client to reply.</div>
+      <div class="chat-row">
+        <button class="btn btn--ghost chat-attachment-button" id="chatPhotoButton"
+          type="button" aria-label="Attach a photo">📎 Attach</button>
+        <input type="file" id="chatPhotoInput" accept="image/jpeg" hidden>
+        <input class="input" id="replyInput" type="text" maxlength="1000"
+          placeholder="Reply to the client..." aria-label="Reply to client">
+        <button class="btn btn--primary" id="replyButton" type="button" disabled>Send</button>
+      </div>
+      <div class="status-text" id="chatMessageStatus" role="status" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <section class="screen screen-bookings" id="screen-bookings" hidden>
+    <div class="page-head">
+      <h1>Bookings</h1>
+      <p class="page-head__lead">Event requests from clients. Accept or decline each one.</p>
+    </div>
+    <div id="bookingList" class="booking-list" aria-live="polite" aria-label="Booking requests">
+      <div class="status-text">Loading booking requests…</div>
+    </div>
+    <div class="status-text" id="bookingStatus" role="status" aria-live="polite"></div>
+  </section>
+
+  <input type="file" id="photoInput" accept="image/jpeg" capture="environment" hidden>
+</main>
+
+<div class="studio-camera-action" id="studioCameraAction">
+  <span class="studio-camera-action__label" id="studioCameraActionLabel">Snap a photo</span>
+  <button class="studio-camera-button" id="snapBtn" type="button"
+    aria-labelledby="studioCameraActionLabel" aria-label="Take and upload a photo">📸</button>
+</div>
+
+<div class="photographer-toast" id="messageToast" role="status" aria-live="polite" hidden></div>
+
+<nav class="bottom-nav" aria-label="Photographer navigation">
+  <div class="bottom-nav__inner">
+    <button class="bottom-nav__button is-active" id="dashboardTab" type="button"
+      aria-controls="screen-dashboard" aria-current="page">
+      <span class="bottom-nav__icon" aria-hidden="true">⌂</span>
+      <span>Studio</span>
+    </button>
+    <button class="bottom-nav__button" id="messagesTab" type="button" aria-controls="screen-inbox">
+      <span class="bottom-nav__icon-wrap">
+        <span class="bottom-nav__icon" aria-hidden="true">✉</span>
+        <span id="msgBadge" class="badge" style="display:none;">0</span>
+      </span>
+      <span>Inbox</span>
+    </button>
+    <button class="bottom-nav__button" id="bookingsTab" type="button"
+      aria-controls="screen-bookings">
+      <span class="bottom-nav__icon-wrap">
+        <span class="bottom-nav__icon" aria-hidden="true">📅</span>
+        <span id="bookingBadge" class="badge" style="display:none;">0</span>
+      </span>
+      <span>Bookings</span>
+    </button>
+    <button class="bottom-nav__button" id="profileTab" type="button" aria-controls="studioProfileCard">
+      <span class="bottom-nav__icon" aria-hidden="true">○</span>
+      <span>Profile</span>
+    </button>
+  </div>
+</nav>
+
+<script>
+async function initializePhotographerPage() {
+'use strict';
+
+const authResponse = await fetch('/api/me');
+const authData = await authResponse.json();
+if (!authResponse.ok || !authData.authenticated ||
+    !authData.user || authData.user.role !== 'photographer') {
+  window.location.replace('/login');
+  return;
+}
+const sessionUser = authData.user;
+
+const onlineToggle = document.getElementById('onlineToggle');
+const statusBanner = document.getElementById('statusBanner');
+const statusActionText = document.getElementById('statusActionText');
+const statusEl = document.getElementById('status');
+const statusText = document.getElementById('statusText');
+const statusDot = document.getElementById('statusDot');
+const teamNameInput = document.getElementById('teamName');
+const bioInput = document.getElementById('bio');
+const allowGeminiPhotoMatchingInput = document.getElementById('allowGeminiPhotoMatching');
+const hourlyRateInput = document.getElementById('hourlyRate');
+const profilePhotoInput = document.getElementById('profilePhotoInput');
+const profilePhotoPreview = document.getElementById('profilePhotoPreview');
+const profilePhotoStatus = document.getElementById('profilePhotoStatus');
+const acceptBookingsToggle = document.getElementById('acceptBookingsToggle');
+const photoInput = document.getElementById('photoInput');
+const bulkUploadInput = document.getElementById('bulkUpload');
+const bulkUploadProgress = document.getElementById('bulkUploadProgress');
+const bulkUploadStatus = document.getElementById('bulkUploadStatus');
+const bulkUploadZone = document.querySelector('.custom-upload-zone');
+const cameraButton = document.getElementById('snapBtn');
+const cameraAction = document.getElementById('studioCameraAction');
+const chatPhotoInput = document.getElementById('chatPhotoInput');
+const chatPhotoButton = document.getElementById('chatPhotoButton');
+const replyButton = document.getElementById('replyButton');
+const checkinQrSection = document.getElementById('checkinQrSection');
+const checkinQr = document.getElementById('checkinQr');
+const checkinQrStatus = document.getElementById('checkinQrStatus');
+const chatList = document.getElementById('chatList');
+const messageList = document.getElementById('messageList');
+const messageStatus = document.getElementById('messageStatus');
+const chatMessageStatus = document.getElementById('chatMessageStatus');
+const bookingList = document.getElementById('bookingList');
+const bookingStatus = document.getElementById('bookingStatus');
+const bookingsTab = document.getElementById('bookingsTab');
+const cameraActionLabel = document.getElementById('studioCameraActionLabel');
+
+const myDeviceId = sessionUser.id;
+let currentLat = null;
+let currentLng = null;
+let currentAccuracy = null;
+let isOnline = false;
+let liveTrackingWatchId = null;
+let liveTrackingGeneration = 0;
+let liveLocationRequest = null;
+let pendingLivePosition = null;
+let messageRequestPending = false;
+let selectedClientId = null;
+let selectedClientName = '';
+let inboxMessages = [];
+let currentScreenId = 'screen-dashboard';
+let unreadCount = 0;
+let lastSeenMessageCount = 0;
+let lastSeenMessageId = 0;
+let hasLoadedMessageBaseline = false;
+let toastTimer = null;
+let locationLookupId = 0;
+let geocodeQueue = Promise.resolve();
+let lastGeocodeAt = 0;
+let profileSaveTimer = null;
+let bookingRequestPending = false;
+let profilePhotoPreviewUrl = null;
+let photosUploaded = 0;
+
+teamNameInput.value = sessionUser.spot || sessionUser.username;
+bioInput.value = sessionUser.bio || '';
+allowGeminiPhotoMatchingInput.checked = sessionUser.allowGemini === true;
+hourlyRateInput.value = String(Number(sessionUser.hourlyRate) || 0);
+acceptBookingsToggle.checked = sessionUser.acceptBookings === true;
+if (sessionUser.hasProfilePhoto === true) {
+  profilePhotoPreview.src = `/photographer/${encodeURIComponent(myDeviceId)}/photo`;
+  profilePhotoPreview.hidden = false;
+}
+document.getElementById('signedInAs').textContent = `Signed in as ${sessionUser.username}`;
+document.getElementById('verificationStatus').textContent = sessionUser.verified
+  ? '✅ Verified University Team'
+  : 'University verification is managed by GPC.';
+document.getElementById('verificationStat').textContent = sessionUser.verified ? 'Verified' : 'Pending';
+
+function recordUploadedPhotos(count = 1) {
+  photosUploaded += count;
+  document.getElementById('photosUploadedCount').textContent = String(photosUploaded);
+}
+
+function setButtonLoading(button, label) {
+  button.dataset.originalContent = button.innerHTML;
+  button.dataset.hadAriaLabel = String(button.hasAttribute('aria-label'));
+  button.dataset.originalAriaLabel = button.getAttribute('aria-label') || '';
+  button.dataset.hadAriaLabelledby = String(button.hasAttribute('aria-labelledby'));
+  button.dataset.originalAriaLabelledby = button.getAttribute('aria-labelledby') || '';
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  button.removeAttribute('aria-labelledby');
+  button.setAttribute('aria-label', label);
+  button.innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${label}</span>`;
+}
+
+function resetButtonLoading(button, disabled = false) {
+  if (button.dataset.originalContent !== undefined) {
+    button.innerHTML = button.dataset.originalContent;
+    delete button.dataset.originalContent;
+  }
+  if (button.dataset.hadAriaLabel !== undefined) {
+    if (button.dataset.hadAriaLabel === 'true') {
+      button.setAttribute('aria-label', button.dataset.originalAriaLabel);
+    } else {
+      button.removeAttribute('aria-label');
+    }
+    delete button.dataset.hadAriaLabel;
+    delete button.dataset.originalAriaLabel;
+  }
+  if (button.dataset.hadAriaLabelledby !== undefined) {
+    if (button.dataset.hadAriaLabelledby === 'true') {
+      button.setAttribute('aria-labelledby', button.dataset.originalAriaLabelledby);
+    } else {
+      button.removeAttribute('aria-labelledby');
+    }
+    delete button.dataset.hadAriaLabelledby;
+    delete button.dataset.originalAriaLabelledby;
+  }
+  button.removeAttribute('aria-busy');
+  button.disabled = disabled;
+}
+
+document.getElementById('logoutButton').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  setButtonLoading(button, 'Logging out…');
+  try {
+    await stopLiveTracking();
+    const response = await fetch('/logout', { method: 'POST' });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Could not log out.');
+    window.location.assign(data.redirect || '/');
+  } catch (error) {
+    statusEl.textContent = `Logout failed: ${error.message}`;
+    resetButtonLoading(button);
+  }
+});
+
+const savedLat = Number(localStorage.getItem('gpc_lat'));
+const savedLng = Number(localStorage.getItem('gpc_lng'));
+if (localStorage.getItem('gpc_lat') !== null &&
+    localStorage.getItem('gpc_lng') !== null &&
+    Number.isFinite(savedLat) && savedLat >= -90 && savedLat <= 90 &&
+    Number.isFinite(savedLng) && savedLng >= -180 && savedLng <= 180) {
+  currentLat = savedLat;
+  currentLng = savedLng;
+  const savedAccuracy = Number(localStorage.getItem('gpc_accuracy'));
+  currentAccuracy = Number.isFinite(savedAccuracy) && savedAccuracy >= 0
+    ? savedAccuracy
+    : null;
+  updateLocationDisplay(currentLat, currentLng);
+}
+
+teamNameInput.addEventListener('input', () => {
+  localStorage.setItem('gpc_teamName', teamNameInput.value);
+  scheduleProfileSave();
+});
+bioInput.addEventListener('input', () => {
+  localStorage.setItem('gpc_bio', bioInput.value);
+  scheduleProfileSave();
+});
+hourlyRateInput.addEventListener('input', scheduleProfileSave);
+acceptBookingsToggle.addEventListener('change', scheduleProfileSave);
+allowGeminiPhotoMatchingInput.addEventListener('change', async () => {
+  localStorage.setItem(
+    'gpc_allowGeminiPhotoMatching',
+    String(allowGeminiPhotoMatchingInput.checked)
+  );
+  if (myDeviceId === null) return;
+  try {
+    await registerDevice(isOnline);
+  } catch (error) {
+    statusEl.textContent = 'Could not update photo-matching permission: ' + error.message;
+  }
+});
+
+function scheduleProfileSave() {
+  if (profileSaveTimer) clearTimeout(profileSaveTimer);
+  profileSaveTimer = setTimeout(async () => {
+    try {
+      await registerDevice(isOnline);
+    } catch (error) {
+      statusEl.textContent = 'Could not save your profile: ' + error.message;
+    }
+  }, 400);
+}
+
+function updateStatus(online) {
+  isOnline = online;
+  statusBanner.classList.toggle('is-online', online);
+  statusBanner.classList.toggle('is-offline', !online);
+  statusText.textContent = online
+    ? 'ONLINE — VISIBLE TO STUDENTS'
+    : 'OFFLINE — TAP TO GO LIVE';
+  statusActionText.textContent = online ? 'Go Offline' : 'Go Live';
+  statusDot.classList.toggle('dot--online', online);
+  replyButton.disabled = myDeviceId === null || selectedClientId === null;
+  updateChatPhotoButton();
+}
+
+function updateChatPhotoButton() {
+  chatPhotoButton.disabled = selectedClientId === null || chatPhotoInput.disabled;
+}
+
+function showScreen(screenId) {
+  const screens = document.querySelectorAll('.screen');
+  const targetScreen = document.getElementById(screenId);
+  if (!targetScreen || !targetScreen.classList.contains('screen')) {
+    throw new Error(`Unknown screen: ${screenId}`);
+  }
+  screens.forEach((screen) => { screen.hidden = screen !== targetScreen; });
+  currentScreenId = screenId;
+
+  const dashboardTab = document.getElementById('dashboardTab');
+  const messagesTab = document.getElementById('messagesTab');
+  const bookingsTabButton = document.getElementById('bookingsTab');
+  const profileTabButton = document.getElementById('profileTab');
+  dashboardTab.classList.toggle('is-active', screenId === 'screen-dashboard');
+  messagesTab.classList.toggle('is-active', screenId === 'screen-inbox' || screenId === 'screen-chat');
+  bookingsTabButton.classList.toggle('is-active', screenId === 'screen-bookings');
+  profileTabButton.classList.remove('is-active');
+  profileTabButton.removeAttribute('aria-current');
+  cameraAction.hidden = screenId !== 'screen-dashboard';
+  if (screenId === 'screen-dashboard') dashboardTab.setAttribute('aria-current', 'page');
+  else dashboardTab.removeAttribute('aria-current');
+  if (screenId === 'screen-inbox' || screenId === 'screen-chat') messagesTab.setAttribute('aria-current', 'page');
+  else messagesTab.removeAttribute('aria-current');
+  if (screenId === 'screen-bookings') bookingsTabButton.setAttribute('aria-current', 'page');
+  else bookingsTabButton.removeAttribute('aria-current');
+
+  if (screenId === 'screen-inbox') {
+    unreadCount = 0;
+    updateMessageBadge();
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = null;
+    document.getElementById('messageToast').hidden = true;
+  }
+}
+
+function updateMessageBadge() {
+  const badge = document.getElementById('msgBadge');
+  badge.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
+  badge.style.display = unreadCount > 0 ? 'inline-flex' : 'none';
+  document.getElementById('messagesTab').setAttribute(
+    'aria-label',
+    unreadCount > 0 ? `Messages, ${unreadCount} unread` : 'Messages'
+  );
+}
+
+function updateBookingBadge(bookings) {
+  const pending = bookings.filter((booking) => booking.status === 'pending').length;
+  const badge = document.getElementById('bookingBadge');
+  badge.textContent = pending > 99 ? '99+' : String(pending);
+  badge.style.display = pending > 0 ? 'inline-flex' : 'none';
+  bookingsTab.setAttribute(
+    'aria-label',
+    pending > 0 ? `Bookings, ${pending} pending` : 'Bookings'
+  );
+}
+
+function makeElement(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+
+function renderBookings(bookings) {
+  bookingList.replaceChildren();
+  if (bookings.length === 0) {
+    bookingList.appendChild(makeElement('div', 'empty', 'No booking requests yet.'));
+    return;
+  }
+
+  bookings.forEach((booking) => {
+    const card = makeElement('article', 'booking-card');
+    const header = makeElement('div', 'booking-card__head');
+    const heading = makeElement('strong', 'booking-card__title',
+      `${booking.date} at ${booking.time}`);
+    const statusClass = booking.status === 'accepted'
+      ? 'status-pill--accepted'
+      : booking.status === 'declined' ? 'status-pill--declined' : '';
+    const status = makeElement('span', `pill ${statusClass}`, booking.status);
+    header.append(heading, status);
+    card.append(
+      header,
+      makeElement('p', 'booking-card__client', `From ${booking.clientName || 'Client'}`),
+      makeElement('p', 'booking-card__details', booking.details)
+    );
+
+    if (booking.status === 'pending') {
+      const actions = makeElement('div', 'btn-row');
+      const accept = makeElement('button', 'btn btn--primary', 'Accept');
+      const decline = makeElement('button', 'btn btn--ghost', 'Decline');
+      accept.type = 'button';
+      decline.type = 'button';
+      accept.addEventListener('click', () => respondToBooking(booking.id, 'accepted', accept, decline));
+      decline.addEventListener('click', () => respondToBooking(booking.id, 'declined', accept, decline));
+      actions.append(accept, decline);
+      card.appendChild(actions);
+    }
+    bookingList.appendChild(card);
+  });
+}
+
+async function loadBookings() {
+  if (bookingRequestPending) return;
+  bookingRequestPending = true;
+  try {
+    const response = await fetch('/bookings');
+    const data = await response.json();
+    if (!response.ok || !Array.isArray(data.bookings)) {
+      throw new Error(data.error || 'Could not load booking requests.');
+    }
+    updateBookingBadge(data.bookings);
+    renderBookings(data.bookings);
+    bookingStatus.textContent = '';
+  } catch (error) {
+    bookingStatus.textContent = `Bookings unavailable: ${error.message}`;
+  } finally {
+    bookingRequestPending = false;
+  }
+}
+
+async function respondToBooking(bookingId, status, acceptButton, declineButton) {
+  const actionButton = status === 'accepted' ? acceptButton : declineButton;
+  setButtonLoading(actionButton, status === 'accepted' ? 'Accepting…' : 'Declining…');
+  (status === 'accepted' ? declineButton : acceptButton).disabled = true;
+  try {
+    const response = await fetch(`/bookings/${encodeURIComponent(bookingId)}/respond`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Could not update this booking.');
+    bookingStatus.textContent = `Booking ${status}.`;
+    await loadBookings();
+  } catch (error) {
+    bookingStatus.textContent = `Booking update failed: ${error.message}`;
+    resetButtonLoading(acceptButton);
+    resetButtonLoading(declineButton);
+  } finally {
+    if (acceptButton.isConnected) resetButtonLoading(acceptButton);
+    if (declineButton.isConnected) resetButtonLoading(declineButton);
+  }
+}
+
+function showMessageToast(clientName) {
+  const toast = document.getElementById('messageToast');
+  toast.textContent = `New message from ${clientName}`;
+  toast.hidden = false;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toast.hidden = true;
+    toastTimer = null;
+  }, 5000);
+}
+
+document.getElementById('dashboardTab').addEventListener('click', () => showScreen('screen-dashboard'));
+document.getElementById('profileTab').addEventListener('click', () => {
+  showScreen('screen-dashboard');
+  document.getElementById('dashboardTab').classList.remove('is-active');
+  document.getElementById('dashboardTab').removeAttribute('aria-current');
+  document.getElementById('profileTab').classList.add('is-active');
+  document.getElementById('profileTab').setAttribute('aria-current', 'page');
+  document.getElementById('studioProfileCard').scrollIntoView({ block: 'start' });
+});
+document.getElementById('messagesTab').addEventListener('click', () => {
+  showScreen('screen-inbox');
+  checkMessages();
+});
+bookingsTab.addEventListener('click', () => {
+  showScreen('screen-bookings');
+  loadBookings();
+});
+document.getElementById('backToInbox').addEventListener('click', () => showScreen('screen-inbox'));
+
+function getCurrentPosition() {
+  return new Promise((resolve, reject) => {
+    if (!window.isSecureContext) {
+      reject(new Error('GPS requires HTTPS on your phone. Open this site using a secure URL.'));
+      return;
+    }
+    if (!navigator.geolocation) {
+      reject(new Error('Geolocation is not supported by this browser.'));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      resolve,
+      (error) => reject(new Error('GPS error: ' + error.message)),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
+  });
+}
+
+async function getAddress(lat, lng) {
+  const lookup = geocodeQueue.then(async () => {
+    const wait = Math.max(0, 1100 - (Date.now() - lastGeocodeAt));
+    if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+    lastGeocodeAt = Date.now();
+    const params = new URLSearchParams({
+      format: 'json',
+      lat: String(lat),
+      lon: String(lng)
+    });
+    const response = await fetch(`https://nominatim.openstreetmap.org/reverse?${params}`, {
+      headers: { 'Accept-Language': navigator.language || 'en' }
+    });
+    if (!response.ok) throw new Error(`Address lookup failed (${response.status}).`);
+    const data = await response.json();
+    if (typeof data.display_name !== 'string' || !data.display_name.trim()) {
+      throw new Error('No address was returned for this location.');
+    }
+    return data.display_name;
+  });
+  geocodeQueue = lookup.catch(() => {});
+  return lookup;
+}
+
+async function updateLocationDisplay(lat, lng, accuracy) {
+  const lookupId = ++locationLookupId;
+  const addressEl = document.getElementById('locationAddress');
+  updateCoordinatesText(lat, lng, accuracy);
+  addressEl.textContent = 'Finding address…';
+  try {
+    const address = await getAddress(lat, lng);
+    if (lookupId === locationLookupId) addressEl.textContent = `📍 ${address}`;
+  } catch {
+    if (lookupId === locationLookupId) addressEl.textContent = 'Address unavailable';
+  }
+}
+
+function updateCoordinatesText(lat, lng, accuracy) {
+  const coordinatesEl = document.getElementById('coordinates');
+  coordinatesEl.textContent =
+    `${lat.toFixed(5)}, ${lng.toFixed(5)}${Number.isFinite(accuracy) ? ` · ±${Math.round(accuracy)}m` : ''}`;
+}
+
+async function registerDevice(online, profilePhoto = null) {
+  const hasCoordinates = Number.isFinite(currentLat) && Number.isFinite(currentLng);
+  if (online && !hasCoordinates) {
+    throw new Error('Update your GPS position before registering.');
+  }
+  const registration = {
+    spot: teamNameInput.value.trim() || sessionUser.username,
+    phone: sessionUser.phone || '',
+    bio: bioInput.value.trim(),
+    allowGeminiPhotoMatching: allowGeminiPhotoMatchingInput.checked,
+    hourlyRate: Number(hourlyRateInput.value) || 0,
+    acceptBookings: acceptBookingsToggle.checked,
+    online
+  };
+  if (profilePhoto !== null) registration.profilePhoto = profilePhoto;
+  if (hasCoordinates) {
+    registration.lat = currentLat;
+    registration.lng = currentLng;
+    if (Number.isFinite(currentAccuracy)) registration.accuracy = currentAccuracy;
+  }
+  const response = await fetch('/device', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(registration)
+  });
+  const data = await response.json();
+  if (!response.ok || !data.ok || Number(data.id) !== Number(myDeviceId)) {
+    throw new Error(data.error || 'Could not update your photographer profile.');
+  }
+  if (profilePhoto !== null) {
+    profilePhotoStatus.textContent = 'Profile photo saved.';
+    profilePhotoPreview.src = `/photographer/${encodeURIComponent(myDeviceId)}/photo?updated=${Date.now()}`;
+    profilePhotoPreview.hidden = false;
+  }
+  replyButton.disabled = selectedClientId === null;
+  renderCheckinQr(online);
+  await checkMessages();
+  return data;
+}
+
+function sendLiveLocation(generation) {
+  if (!isOnline || generation !== liveTrackingGeneration) return;
+  pendingLivePosition = {
+    lat: currentLat,
+    lng: currentLng,
+    accuracy: currentAccuracy,
+    generation
+  };
+  if (liveLocationRequest) return;
+
+  const request = (async () => {
+    while (pendingLivePosition) {
+      const position = pendingLivePosition;
+      pendingLivePosition = null;
+      if (!isOnline || position.generation !== liveTrackingGeneration) continue;
+
+      const registration = {
+        spot: teamNameInput.value.trim() || sessionUser.username,
+        phone: sessionUser.phone || '',
+        bio: bioInput.value.trim(),
+        allowGeminiPhotoMatching: allowGeminiPhotoMatchingInput.checked,
+        hourlyRate: Number(hourlyRateInput.value) || 0,
+        acceptBookings: acceptBookingsToggle.checked,
+        online: true,
+        lat: position.lat,
+        lng: position.lng,
+        ...(Number.isFinite(position.accuracy) ? { accuracy: position.accuracy } : {})
+      };
+      try {
+        const response = await fetch('/device', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(registration)
+        });
+        const data = await response.json();
+        if (!response.ok || !data.ok || Number(data.id) !== Number(myDeviceId)) {
+          throw new Error(data.error || 'Could not update your live location.');
+        }
+      } catch (error) {
+        if (position.generation === liveTrackingGeneration && isOnline) {
+          statusEl.textContent = `Live location update failed: ${error.message}`;
+        }
+      }
+    }
+  })();
+  liveLocationRequest = request;
+  const finishRequest = () => {
+    if (liveLocationRequest === request) liveLocationRequest = null;
+    if (pendingLivePosition && isOnline) {
+      sendLiveLocation(pendingLivePosition.generation);
+    }
+  };
+  void request.then(finishRequest, (error) => {
+    statusEl.textContent = `Live location update failed: ${error.message}`;
+    finishRequest();
+  });
+}
+
+function startLiveTracking() {
+  if (!isOnline || liveTrackingWatchId !== null) return;
+  if (!window.isSecureContext || !navigator.geolocation) {
+    throw new Error('Live GPS tracking requires geolocation on a secure connection.');
+  }
+  const generation = ++liveTrackingGeneration;
+  liveTrackingWatchId = navigator.geolocation.watchPosition(
+    (position) => {
+      if (generation !== liveTrackingGeneration || !isOnline) return;
+      currentLat = position.coords.latitude;
+      currentLng = position.coords.longitude;
+      currentAccuracy = position.coords.accuracy;
+      console.log('[GPC] Live GPS update:', {
+        lat: currentLat,
+        lng: currentLng,
+        accuracy: currentAccuracy
+      });
+      localStorage.setItem('gpc_lat', String(currentLat));
+      localStorage.setItem('gpc_lng', String(currentLng));
+      localStorage.setItem('gpc_accuracy', String(currentAccuracy));
+      updateCoordinatesText(currentLat, currentLng, currentAccuracy);
+      void sendLiveLocation(generation);
+    },
+    (error) => {
+      if (generation === liveTrackingGeneration && isOnline) {
+        statusEl.textContent = `Live GPS tracking error: ${error.message}`;
+      }
+    },
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
+  );
+}
+
+async function stopLiveTracking() {
+  liveTrackingGeneration += 1;
+  pendingLivePosition = null;
+  if (liveTrackingWatchId !== null) {
+    navigator.geolocation.clearWatch(liveTrackingWatchId);
+    liveTrackingWatchId = null;
+  }
+  if (liveLocationRequest) await liveLocationRequest;
+}
+
+function renderCheckinQr(online) {
+  checkinQr.replaceChildren();
+  checkinQrSection.hidden = !online || myDeviceId === null;
+  checkinQrStatus.textContent = '';
+  if (checkinQrSection.hidden) return;
+  if (typeof QRCode !== 'function') {
+    checkinQrStatus.textContent = 'QR code library could not be loaded. Check your internet connection and refresh.';
+    return;
+  }
+
+  const checkinUrl = `${window.location.origin}/client?photographerId=${encodeURIComponent(myDeviceId)}`;
+  new QRCode(checkinQr, {
+    text: checkinUrl,
+    width: 220,
+    height: 220,
+    colorDark: '#111111',
+    colorLight: '#ffffff',
+    correctLevel: QRCode.CorrectLevel.H
+  });
+}
+
+onlineToggle.addEventListener('change', async () => {
+  onlineToggle.disabled = true;
+  statusActionText.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>Updating</span>';
+  if (onlineToggle.checked) {
+    statusEl.textContent = 'Getting your GPS position…';
+    try {
+      const position = await getCurrentPosition();
+      currentLat = position.coords.latitude;
+      currentLng = position.coords.longitude;
+      currentAccuracy = position.coords.accuracy;
+      localStorage.setItem('gpc_lat', String(currentLat));
+      localStorage.setItem('gpc_lng', String(currentLng));
+      localStorage.setItem('gpc_accuracy', String(currentAccuracy));
+      updateLocationDisplay(currentLat, currentLng, currentAccuracy);
+      statusEl.textContent = 'Registering on the network…';
+      await registerDevice(true);
+      localStorage.setItem('gpc_isOnline', 'true');
+      updateStatus(true);
+      startLiveTracking();
+      statusEl.textContent = 'You are online and visible to clients.';
+    } catch (error) {
+      await stopLiveTracking();
+      onlineToggle.checked = false;
+      localStorage.setItem('gpc_isOnline', 'false');
+      updateStatus(false);
+      try {
+        await registerDevice(false);
+        statusEl.textContent = error.message;
+      } catch (offlineError) {
+        statusEl.textContent =
+          `${error.message} Could not confirm offline status: ${offlineError.message}`;
+      }
+    }
+  } else {
+    await stopLiveTracking();
+    updateStatus(false);
+    localStorage.setItem('gpc_isOnline', 'false');
+    statusEl.textContent = 'Updating offline status…';
+    try {
+      if (myDeviceId !== null) await registerDevice(false);
+      statusEl.textContent = 'You are offline. Chat will still work.';
+    } catch (error) {
+      statusEl.textContent = `Offline locally, but server status could not be updated: ${error.message}`;
+    }
+  }
+  updateStatus(isOnline);
+  onlineToggle.disabled = false;
+});
+
+async function initializePhotographerSession() {
+  onlineToggle.checked = false;
+  onlineToggle.disabled = true;
+  statusEl.textContent = 'Connecting to chat…';
+  try {
+    await registerDevice(false);
+    localStorage.setItem('gpc_isOnline', 'false');
+    updateStatus(false);
+    statusEl.textContent = 'Chat is ready. Go online to appear on the map.';
+  } catch (error) {
+    updateStatus(false);
+    statusEl.textContent = 'Chat login failed: ' + error.message;
+    messageStatus.textContent = 'Chat login failed. Refresh to try again.';
+  } finally {
+    onlineToggle.disabled = false;
+  }
+}
+
+document.getElementById('gpsBtn').addEventListener('click', async () => {
+  const gpsButton = document.getElementById('gpsBtn');
+  setButtonLoading(gpsButton, 'Getting location…');
+  try {
+    const position = await getCurrentPosition();
+    currentLat = position.coords.latitude;
+    currentLng = position.coords.longitude;
+    currentAccuracy = position.coords.accuracy;
+    localStorage.setItem('gpc_lat', String(currentLat));
+    localStorage.setItem('gpc_lng', String(currentLng));
+    localStorage.setItem('gpc_accuracy', String(currentAccuracy));
+    updateLocationDisplay(currentLat, currentLng, currentAccuracy);
+    if (isOnline) {
+      await registerDevice(true);
+      statusEl.textContent = 'GPS updated and your position was refreshed.';
+    } else {
+      statusEl.textContent = 'GPS updated. Go online to join the network.';
+    }
+  } catch (error) {
+    statusEl.textContent = error.message;
+  } finally {
+    resetButtonLoading(gpsButton);
+  }
+});
+
+async function prepareProfilePhoto(file) {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    throw new Error('Choose a JPEG, PNG, or WebP profile photo.');
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('Choose a profile photo smaller than 10 MB.');
+  }
+
+  let drawable;
+  let objectUrl = null;
+  try {
+    if (typeof createImageBitmap === 'function') {
+      drawable = await createImageBitmap(file);
+    } else {
+      const image = new Image();
+      objectUrl = URL.createObjectURL(file);
+      drawable = await new Promise((resolve, reject) => {
+        image.onload = () => resolve(image);
+        image.onerror = () => reject(new Error('Could not read the selected photo.'));
+        image.src = objectUrl;
+      });
+    }
+    const width = drawable instanceof HTMLImageElement ? drawable.naturalWidth : drawable.width;
+    const height = drawable instanceof HTMLImageElement ? drawable.naturalHeight : drawable.height;
+    if (!width || !height) throw new Error('Could not read the photo dimensions.');
+    const canvas = document.createElement('canvas');
+    canvas.width = 320;
+    canvas.height = 320;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('This browser cannot prepare the profile photo.');
+    const scale = Math.max(320 / width, 320 / height);
+    const drawWidth = width * scale;
+    const drawHeight = height * scale;
+    context.drawImage(drawable, (320 - drawWidth) / 2, (320 - drawHeight) / 2, drawWidth, drawHeight);
+    return canvas.toDataURL('image/jpeg', 0.78);
+  } finally {
+    if (drawable && typeof drawable.close === 'function') drawable.close();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
+profilePhotoInput.addEventListener('change', async () => {
+  const file = profilePhotoInput.files && profilePhotoInput.files[0];
+  if (!file) return;
+  if (file.size > 10 * 1024 * 1024) {
+    profilePhotoStatus.textContent = 'Choose a profile photo smaller than 10 MB.';
+    profilePhotoInput.value = '';
+    return;
+  }
+  if (profilePhotoPreviewUrl) URL.revokeObjectURL(profilePhotoPreviewUrl);
+  profilePhotoPreviewUrl = URL.createObjectURL(file);
+  profilePhotoPreview.src = profilePhotoPreviewUrl;
+  profilePhotoPreview.hidden = false;
+  profilePhotoInput.disabled = true;
+  profilePhotoStatus.textContent = 'Preparing and saving profile photo…';
+  if (profileSaveTimer) clearTimeout(profileSaveTimer);
+  try {
+    const profilePhoto = await prepareProfilePhoto(file);
+    await registerDevice(isOnline, profilePhoto);
+  } catch (error) {
+    profilePhotoStatus.textContent = `Profile photo error: ${error.message}`;
+  } finally {
+    profilePhotoInput.value = '';
+    profilePhotoInput.disabled = false;
+  }
+});
+
+document.getElementById('snapBtn').addEventListener('click', () => {
+  if (!isOnline || myDeviceId === null) {
+    statusEl.textContent = 'Go online before uploading a photo.';
+    return;
+  }
+  try {
+    photoInput.click();
+  } catch (error) {
+    console.error('Could not open the camera or photo picker:', error);
+    statusEl.textContent = `Could not open the camera or photo picker: ${error.message}`;
+  }
+});
+
+chatPhotoButton.addEventListener('click', () => {
+  if (selectedClientId === null) {
+    chatMessageStatus.textContent = 'Choose a client conversation before attaching a photo.';
+    showScreen('screen-inbox');
+    return;
+  }
+  if (!isOnline || myDeviceId === null) {
+    chatMessageStatus.textContent = 'Go online before sending a photo.';
+    return;
+  }
+  document.getElementById('chatPhotoInput').click();
+});
+
+photoInput.addEventListener('change', (event) => {
+  const input = event.currentTarget;
+  void handlePhotoUpload(input, false).catch((error) => {
+    console.error('Camera photo upload failed:', error);
+    statusEl.textContent = `Camera upload failed: ${error.message}`;
+    input.value = '';
+  });
+});
+
+chatPhotoInput.onchange = () => {
+  if (chatPhotoInput.files && chatPhotoInput.files.length > 0) {
+    void handlePhotoUpload(chatPhotoInput, true).catch((error) => {
+      console.error('Chat photo upload failed:', error);
+      chatMessageStatus.textContent = `Photo upload failed: ${error.message}`;
+      chatPhotoInput.value = '';
+    });
+  }
+};
+
+async function handlePhotoUpload(input, sendToChat) {
+  const file = input.files[0];
+  if (!file) return;
+  if (file.type !== 'image/jpeg') {
+    (sendToChat ? chatMessageStatus : statusEl).textContent = 'Choose a JPEG photo to upload.';
+    input.value = '';
+    return;
+  }
+
+  const status = sendToChat ? chatMessageStatus : statusEl;
+  const recipientId = selectedClientId;
+  const recipientName = selectedClientName;
+  if (sendToChat && (recipientId === null || !isOnline)) {
+    status.textContent = recipientId === null
+      ? 'Choose a client conversation before attaching a photo.'
+      : 'Go online before sending a photo.';
+    input.value = '';
+    return;
+  }
+
+  input.disabled = true;
+  const actionButton = sendToChat ? chatPhotoButton : cameraButton;
+  const originalButtonContent = actionButton.innerHTML;
+  actionButton.disabled = true;
+  actionButton.setAttribute('aria-busy', 'true');
+  actionButton.innerHTML = sendToChat
+    ? '<span class="spinner" aria-hidden="true"></span><span>Uploading…</span>'
+    : '<span class="spinner" aria-hidden="true"></span>';
+  const originalCameraLabel = cameraActionLabel.textContent;
+  if (!sendToChat) cameraActionLabel.textContent = 'Uploading photo…';
+  status.textContent = '';
+  let photoUploaded = false;
+  try {
+    const image = typeof window.compressPhotographerPhoto === 'function'
+      ? await window.compressPhotographerPhoto(file)
+      : await readFileAsDataUrl(file);
+    const response = await fetch('/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Upload failed.');
+    photoUploaded = true;
+    recordUploadedPhotos();
+
+    if (sendToChat) {
+      const imageUrl = `/uploads/${encodeURIComponent(data.photo.fileName)}`;
+      const messageResponse = await fetch('/send-message', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          toId: recipientId,
+          text: 'Here is your photo!',
+          imageUrl,
+          locked: true
+        })
+      });
+      const messageData = await messageResponse.json();
+      if (!messageResponse.ok || !messageData.ok) {
+        throw new Error(messageData.error || 'Could not send the photo to chat.');
+      }
+      await checkMessages();
+      status.textContent = `Photo sent to ${recipientName || 'the selected client'}.`;
+    } else {
+      status.textContent = 'Photo uploaded to your gallery.';
+    }
+  } catch (error) {
+    status.textContent = photoUploaded
+      ? `Photo uploaded, but chat delivery failed: ${error.message}`
+      : `Upload failed: ${error.message}`;
+  } finally {
+    input.disabled = false;
+    input.value = '';
+    actionButton.innerHTML = originalButtonContent;
+    actionButton.removeAttribute('aria-busy');
+    if (!sendToChat) cameraActionLabel.textContent = originalCameraLabel;
+    if (!sendToChat) actionButton.disabled = false;
+    updateChatPhotoButton();
+  }
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') {
+        reject(new Error('The selected file could not be encoded.'));
+        return;
+      }
+      resolve(reader.result);
+    };
+    reader.onerror = () => reject(new Error(reader.error?.message || 'Could not read the file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function uploadBulkPhoto(file) {
+  if (file.type !== 'image/jpeg') throw new Error('Only JPEG photos are supported.');
+  const image = typeof window.compressPhotographerPhoto === 'function'
+    ? await window.compressPhotographerPhoto(file)
+    : await readFileAsDataUrl(file);
+  const response = await fetch('/upload', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ image })
+  });
+  const data = await response.json();
+  if (!response.ok || !data.ok) throw new Error(data.error || 'Upload failed.');
+}
+
+bulkUploadZone.addEventListener('keydown', (event) => {
+  if ((event.key === 'Enter' || event.key === ' ') && !bulkUploadInput.disabled) {
+    event.preventDefault();
+    bulkUploadInput.click();
+  }
+});
+
+bulkUploadInput.addEventListener('change', async () => {
+  const selectedFiles = Array.from(bulkUploadInput.files || []);
+  if (selectedFiles.length === 0) return;
+  if (!isOnline || myDeviceId === null) {
+    bulkUploadStatus.textContent = 'Go online before uploading photos.';
+    bulkUploadInput.value = '';
+    return;
+  }
+  const files = selectedFiles.filter((file) => file.type === 'image/jpeg');
+  const skippedCount = selectedFiles.length - files.length;
+  if (files.length === 0) {
+    bulkUploadStatus.textContent =
+      `${skippedCount} file${skippedCount === 1 ? '' : 's'} skipped; select JPEG photos.`;
+    bulkUploadInput.value = '';
+    return;
+  }
+
+  bulkUploadInput.disabled = true;
+  bulkUploadZone.setAttribute('aria-disabled', 'true');
+  bulkUploadProgress.hidden = false;
+  bulkUploadProgress.max = files.length;
+  bulkUploadProgress.value = 0;
+  bulkUploadStatus.textContent = `Uploading 0 of ${files.length}…`;
+  let uploadedCount = 0;
+  const failures = [];
+
+  try {
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index];
+      bulkUploadStatus.textContent = `Uploading ${index + 1} of ${files.length}: ${file.name}`;
+      try {
+        await uploadBulkPhoto(file);
+        uploadedCount += 1;
+      } catch (error) {
+        failures.push(`${file.name}: ${error.message}`);
+      }
+      bulkUploadProgress.value = index + 1;
+    }
+    recordUploadedPhotos(uploadedCount);
+
+    if (failures.length === 0) {
+      bulkUploadStatus.textContent =
+        `✅ ${uploadedCount} ${uploadedCount === 1 ? 'photo uploaded' : 'photos uploaded'} successfully` +
+        (skippedCount
+          ? ` (${skippedCount} unsupported file${skippedCount === 1 ? '' : 's'} skipped)`
+          : '');
+      statusEl.textContent = bulkUploadStatus.textContent;
+    } else {
+      const failureSummary = failures.slice(0, 3).join(' ');
+      const remaining = failures.length > 3 ? ` And ${failures.length - 3} more failed.` : '';
+      bulkUploadStatus.textContent =
+        `${uploadedCount} of ${files.length} JPEG photos uploaded; ${failures.length} failed.` +
+        (skippedCount
+          ? ` ${skippedCount} unsupported file${skippedCount === 1 ? '' : 's'} skipped.`
+          : '') +
+        ` ${failureSummary}${remaining}`;
+      statusEl.textContent = `Bulk upload completed with ${failures.length} failed photo${failures.length === 1 ? '' : 's'}.`;
+    }
+  } finally {
+    bulkUploadInput.disabled = false;
+    bulkUploadZone.removeAttribute('aria-disabled');
+    bulkUploadInput.value = '';
+  }
+});
+
+async function checkMessages() {
+  if (myDeviceId === null || messageRequestPending) return;
+  messageRequestPending = true;
+  try {
+    const response = await fetch('/messages');
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Could not load messages.');
+
+    inboxMessages = Array.isArray(data.messages) ? data.messages : [];
+    const newestMessageId = inboxMessages.reduce((latestId, message) =>
+      Math.max(latestId, Number(message.id) || 0), 0);
+    if (newestMessageId < lastSeenMessageId) {
+      lastSeenMessageCount = 0;
+      lastSeenMessageId = 0;
+    }
+    const hasMessageIds = inboxMessages.every((message) =>
+      Number.isSafeInteger(Number(message.id)) && Number(message.id) > 0);
+    const newMessages = hasMessageIds
+      ? inboxMessages.filter((message) => Number(message.id) > lastSeenMessageId)
+      : inboxMessages.length > lastSeenMessageCount
+        ? inboxMessages.slice(lastSeenMessageCount)
+        : [];
+    const newClientMessages = newMessages.filter((message) =>
+      Number(message.toId) === myDeviceId && Number(message.fromId) !== myDeviceId);
+    if (!hasLoadedMessageBaseline) {
+      hasLoadedMessageBaseline = true;
+      lastSeenMessageCount = inboxMessages.length;
+      lastSeenMessageId = newestMessageId;
+      renderChatList(chatList);
+      renderSelectedConversation(messageList);
+      messageStatus.textContent = '';
+      chatMessageStatus.textContent = '';
+      return;
+    }
+
+    if (newClientMessages.length > 0) {
+      if (currentScreenId !== 'screen-inbox' && currentScreenId !== 'screen-chat') {
+        unreadCount += newClientMessages.length;
+        updateMessageBadge();
+        const newestMessage = newClientMessages[newClientMessages.length - 1];
+        const senderName = typeof newestMessage.senderName === 'string' && newestMessage.senderName.trim()
+          ? newestMessage.senderName.trim()
+          : 'Client';
+        showMessageToast(senderName);
+      }
+    }
+    lastSeenMessageCount = inboxMessages.length;
+    lastSeenMessageId = Math.max(lastSeenMessageId, newestMessageId);
+    renderChatList(chatList);
+    renderSelectedConversation(messageList);
+    messageStatus.textContent = '';
+    chatMessageStatus.textContent = '';
+  } catch (error) {
+    const errorMessage = 'Chat error: ' + error.message;
+    messageStatus.textContent = errorMessage;
+    chatMessageStatus.textContent = errorMessage;
+  } finally {
+    messageRequestPending = false;
+  }
+}
+
+function getClientConversations() {
+  const clients = new Map();
+  inboxMessages.forEach((message) => {
+    const fromId = Number(message.fromId);
+    const toId = Number(message.toId);
+    const clientId = toId === myDeviceId ? fromId : fromId === myDeviceId ? toId : null;
+    if (!Number.isSafeInteger(clientId) || clientId <= 0) return;
+    const fallbackName = clients.get(clientId) || 'Client';
+    const name = toId === myDeviceId
+      ? message.senderName
+      : message.toName;
+    clients.delete(clientId);
+    clients.set(clientId, typeof name === 'string' && name.trim() ? name.trim() : fallbackName);
+  });
+  return clients;
+}
+
+function renderChatList(chatList) {
+  const clients = getClientConversations();
+  const focusedClientId = document.activeElement?.dataset.chatClientId;
+  chatList.replaceChildren();
+  if (clients.size === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'status-text';
+    empty.textContent = 'No client messages yet.';
+    chatList.appendChild(empty);
+    selectedClientId = null;
+    selectedClientName = '';
+    document.getElementById('conversationTitle').textContent = 'Select a client to view the conversation';
+    document.getElementById('replyRecipient').textContent = 'Choose a client from the chat list to reply.';
+    replyButton.disabled = true;
+    updateChatPhotoButton();
+    renderSelectedConversation(document.getElementById('messageList'));
+    return;
+  }
+
+  if (selectedClientId !== null && clients.has(selectedClientId)) {
+    selectedClientName = clients.get(selectedClientId);
+  } else {
+    selectedClientId = null;
+    selectedClientName = '';
+  }
+
+  clients.forEach((clientName, clientId) => {
+    const button = document.createElement('button');
+    button.className = `chat-list__item client-conversation-item${clientId === selectedClientId ? ' is-selected' : ''}`;
+    button.type = 'button';
+    button.dataset.chatClientId = String(clientId);
+    button.setAttribute('aria-pressed', String(clientId === selectedClientId));
+    button.setAttribute('aria-label', `Chat with ${clientName}`);
+    const avatar = makeElement('span', 'chat-avatar', clientName.trim().charAt(0).toUpperCase() || 'C');
+    avatar.setAttribute('aria-hidden', 'true');
+    const copy = makeElement('span', 'client-conversation-item__copy');
+    copy.appendChild(makeElement('span', 'client-conversation-item__name', clientName));
+    const latestMessage = inboxMessages
+      .filter((message) =>
+        (Number(message.fromId) === clientId && Number(message.toId) === myDeviceId) ||
+        (Number(message.fromId) === myDeviceId && Number(message.toId) === clientId))
+      .slice(-1)[0];
+    copy.appendChild(makeElement(
+      'span',
+      'client-conversation-item__preview',
+      latestMessage?.imageUrl ? '📷 Photo' : (latestMessage?.text || 'Conversation')
+    ));
+    button.replaceChildren(avatar, copy);
+    button.addEventListener('click', () => {
+      selectedClientId = clientId;
+      selectedClientName = clientName;
+      document.getElementById('conversationTitle').textContent = `Chat with ${clientName}`;
+      document.getElementById('replyRecipient').textContent = `Replying to ${clientName}`;
+      replyButton.disabled = myDeviceId === null;
+      updateChatPhotoButton();
+      chatMessageStatus.textContent = '';
+      showScreen('screen-chat');
+      renderChatList(chatList);
+      checkMessages();
+      document.getElementById('replyInput').focus();
+    });
+    chatList.appendChild(button);
+  });
+  if (focusedClientId && clients.has(Number(focusedClientId))) {
+    Array.from(chatList.querySelectorAll('.chat-list__item'))
+      .find((button) => button.dataset.chatClientId === focusedClientId)
+      ?.focus();
+  }
+
+  if (selectedClientId !== null) {
+    document.getElementById('conversationTitle').textContent = `Chat with ${selectedClientName}`;
+    document.getElementById('replyRecipient').textContent =
+      `Replying to ${selectedClientName}`;
+    replyButton.disabled = myDeviceId === null;
+    updateChatPhotoButton();
+  } else {
+    replyButton.disabled = true;
+    updateChatPhotoButton();
+  }
+}
+
+function renderSelectedConversation(list) {
+  const conversationKey = selectedClientId === null ? '' : String(selectedClientId);
+  if (list.dataset.conversationClientId !== conversationKey) {
+    list.replaceChildren();
+    list.dataset.conversationClientId = conversationKey;
+  }
+  if (selectedClientId === null) {
+    if (!list.querySelector('.status-text')) {
+      const empty = document.createElement('div');
+      empty.className = 'status-text';
+      empty.textContent = 'Choose a client from the chat list.';
+      list.appendChild(empty);
+    }
+    return;
+  }
+
+  const conversation = inboxMessages.filter((message) =>
+    (Number(message.fromId) === selectedClientId && Number(message.toId) === myDeviceId) ||
+    (Number(message.fromId) === myDeviceId && Number(message.toId) === selectedClientId));
+  const activeIds = new Set(conversation.map((message) => String(message.id)));
+  const wasAtBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+  let changed = false;
+  Array.from(list.querySelectorAll('[data-message-id]')).forEach((bubble) => {
+    if (!activeIds.has(bubble.dataset.messageId)) {
+      bubble.remove();
+      changed = true;
+    }
+  });
+  if (conversation.length === 0) {
+    if (!list.querySelector('.status-text')) {
+      const empty = document.createElement('div');
+      empty.className = 'status-text';
+      empty.textContent = 'No messages in this conversation yet.';
+      list.appendChild(empty);
+    }
+    return;
+  }
+  list.querySelector('.status-text')?.remove();
+  const newestMessage = conversation.reduce((newest, message) =>
+    Number(message.id) > Number(newest.id) ? message : newest);
+  const newestFromPhotographer = Number(newestMessage.fromId) === myDeviceId;
+
+  conversation.forEach((message) => {
+    const messageId = String(message.id);
+    if (list.querySelector(`[data-message-id="${messageId}"]`)) return;
+    const fromPhotographer = Number(message.fromId) === myDeviceId;
+    const bubble = document.createElement('div');
+    bubble.className = `bubble fade-in-up ${fromPhotographer ? 'bubble--photographer' : 'bubble--client'}`;
+    bubble.dataset.messageId = messageId;
+    const who = document.createElement('span');
+    who.className = 'bubble__who';
+    who.textContent = fromPhotographer
+      ? (message.senderName || document.getElementById('teamName').value.trim() || 'You')
+      : (message.senderName || selectedClientName || 'Client');
+    const text = document.createElement('span');
+    text.textContent = message.text;
+    bubble.append(who, text);
+    if (typeof message.imageUrl === 'string' &&
+        /^\/uploads\/photo_[0-9]+\.jpg$/.test(message.imageUrl)) {
+      const wrap = document.createElement('div');
+      wrap.className = 'chat-photo';
+      const image = document.createElement('img');
+      image.className = 'chat-photo__image';
+      image.src = message.imageUrl;
+      image.alt = 'Shared photo';
+      image.loading = 'lazy';
+      wrap.appendChild(image);
+      bubble.appendChild(wrap);
+    }
+    list.appendChild(bubble);
+    changed = true;
+  });
+  if (changed && (wasAtBottom || newestFromPhotographer)) list.scrollTop = list.scrollHeight;
+}
+
+async function sendReply() {
+  const input = document.getElementById('replyInput');
+  const text = input.value.trim();
+  if (!text || myDeviceId === null || selectedClientId === null) return;
+  const recipientId = selectedClientId;
+  setButtonLoading(replyButton, 'Sending…');
+  try {
+    const response = await fetch('/send-message', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        toId: recipientId,
+        text
+      })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Could not send reply.');
+    input.value = '';
+    chatMessageStatus.textContent = '';
+    await checkMessages();
+  } catch (error) {
+    chatMessageStatus.textContent = 'Reply failed: ' + error.message;
+  } finally {
+    resetButtonLoading(replyButton, myDeviceId === null || selectedClientId === null);
+  }
+}
+
+replyButton.addEventListener('click', sendReply);
+document.getElementById('replyInput').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    sendReply();
+  }
+});
+
+setInterval(() => {
+  if (document.hidden) return;
+  checkMessages();
+}, 2000);
+setInterval(() => {
+  if (!document.hidden) loadBookings();
+}, 15000);
+loadBookings();
+initializePhotographerSession();
+}
+
+initializePhotographerPage().catch((error) => {
+  console.error('Photographer initialization failed:', error);
+  window.location.replace('/login');
+});
+</script>
+</body>
+</html>

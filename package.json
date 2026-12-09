@@ -6,21 +6,26 @@
     "node": ">=20.9.0"
   },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node test/run-tests"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.0",
-    "@capacitor/cli": "^8.6.0",
     "@capacitor/core": "^8.6.0",
     "@google/generative-ai": "^0.24.1",
     "better-sqlite3": "^13.0.3",
     "dotenv": "^18.0.9",
-    "sharp": "^0.35.5"
+    "geolib": "^4.0.2",
+    "sharp": "^0.35.5",
+    "socket.io": "^4.8.4"
   },
   "description": "GPC is a campus photo network with client and photographer portals, photographer profiles and event bookings, messaging, photo uploads, and optional Gemini photo matching.",
   "main": "auth.js",
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "type": "commonjs"
+  "type": "commonjs",
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.0"
+  }
 }

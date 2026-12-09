@@ -1,0 +1,739 @@
+import { useEffect, useState } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import Brand from '../components/Brand.jsx'
+import SocialIcon from '../components/SocialIcon.jsx'
+import { getErrorMessage, requestJson } from '../lib/api.js'
+import { useAuth } from '../context/useAuth.js'
+import Avatar from '../components/Avatar.jsx'
+import './Settings.css'
+
+const VIEW_TITLES = {
+  account: 'SETTINGS',
+  privacy: 'PRIVACY',
+  notifications: 'NOTIFICATIONS',
+  delete: 'DELETE ACCOUNT',
+}
+
+const NOTIFICATION_ITEMS = [
+  ['messages', 'Messages'],
+  ['bookings', 'Bookings'],
+  ['likes', 'Likes'],
+  ['comments', 'Comments'],
+]
+
+const MESSAGE_POLICIES = [
+  ['everyone', 'Everyone'],
+  ['accepted_booking_clients', 'Accepted booking clients'],
+  ['nobody', 'Nobody'],
+]
+
+function ProviderRow({ provider, label, google = false }) {
+  return (
+    <div className="settings-provider-row">
+      <span className={`settings-provider-icon settings-provider-icon--${provider}`} aria-hidden="true">
+        <SocialIcon provider={provider} />
+      </span>
+      <strong>{label}</strong>
+      {google ? (
+        <span className="settings-provider-action">
+          <button aria-label="Link Google account (coming soon)" disabled type="button">Link</button>
+          <span>Coming soon</span>
+        </span>
+      ) : (
+        <button aria-label={`${label} linking coming soon`} disabled type="button">
+          Coming soon
+        </button>
+      )}
+    </div>
+  )
+}
+
+function SettingsRow({ children, detail, action, className = '' }) {
+  return (
+    <div className={`settings-row${className ? ` ${className}` : ''}`}>
+      <span className="settings-row__copy">
+        <strong>{children}</strong>
+        {detail && <span>{detail}</span>}
+      </span>
+      {action}
+    </div>
+  )
+}
+
+export default function Settings() {
+  const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const { user, logout, refreshSession } = useAuth()
+  const viewParam = searchParams.get('section')
+  const view = Object.hasOwn(VIEW_TITLES, viewParam) ? viewParam : 'account'
+  const creatorActive = user?.activeIdentity?.type === 'creator'
+  const [settings, setSettings] = useState(null)
+  const [settingsError, setSettingsError] = useState('')
+  const [settingsAttempt, setSettingsAttempt] = useState(0)
+  const [deletionSummary, setDeletionSummary] = useState(null)
+  const [deletionError, setDeletionError] = useState('')
+  const [deletionAttempt, setDeletionAttempt] = useState(0)
+  const [actionError, setActionError] = useState('')
+  const [actionNotice, setActionNotice] = useState('')
+  const [pendingAction, setPendingAction] = useState('')
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmNewPassword, setConfirmNewPassword] = useState('')
+  const [deletePassword, setDeletePassword] = useState('')
+  const [deleteConfirmation, setDeleteConfirmation] = useState('')
+
+  useEffect(() => {
+    let active = true
+    requestJson('/api/settings')
+      .then((data) => {
+        if (active) {
+          setSettings(data)
+          setSettingsError('')
+        }
+      })
+      .catch((error) => {
+        if (active) setSettingsError(getErrorMessage(error, 'Could not load settings.'))
+      })
+    return () => { active = false }
+  }, [settingsAttempt])
+
+  useEffect(() => {
+    if (view !== 'delete') return undefined
+    let active = true
+    requestJson('/api/account/deletion-summary')
+      .then((data) => {
+        if (active) {
+          setDeletionSummary(data)
+          setDeletionError('')
+        }
+      })
+      .catch((error) => {
+        if (active) setDeletionError(getErrorMessage(error, 'Could not load the deletion summary.'))
+      })
+    return () => { active = false }
+  }, [view, deletionAttempt])
+
+  function openSection(section) {
+    setActionError('')
+    setActionNotice('')
+    if (section !== 'delete') {
+      setDeletePassword('')
+      setDeleteConfirmation('')
+    }
+    if (section === 'account') {
+      setSearchParams({})
+    } else {
+      setSearchParams({ section })
+    }
+  }
+
+  async function switchProfile(event) {
+    const identityType = event.currentTarget.value
+    if (!['personal', 'creator'].includes(identityType)) return
+    setActionError('')
+    setActionNotice('')
+    setPendingAction('identity')
+    try {
+      await requestJson('/api/identity', {
+        method: 'POST',
+        body: JSON.stringify({ identityType }),
+      })
+      const session = await refreshSession()
+      if (!session.authenticated) throw new Error('Could not refresh the active profile.')
+      setActionNotice(`Switched to your ${identityType === 'creator' ? 'Creator' : 'Personal'} profile.`)
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not switch profiles.'))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function updateAvailability() {
+    const available = user?.creatorProfile?.available !== true
+    setActionError('')
+    setActionNotice('')
+    setPendingAction('availability')
+    try {
+      await requestJson('/api/availability', {
+        method: 'POST',
+        body: JSON.stringify({ available }),
+      })
+      const session = await refreshSession()
+      if (!session.authenticated) throw new Error('Could not refresh your settings.')
+      setActionNotice(available ? 'Map visibility is on.' : 'Map visibility is off.')
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not update map visibility.'))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function updateFaceMatch(faceMatchOptIn) {
+    setActionError('')
+    setActionNotice('')
+    setPendingAction('face-match')
+    try {
+      const data = await requestJson('/api/settings/privacy', {
+        method: 'POST',
+        body: JSON.stringify({ faceMatchOptIn }),
+      })
+      setSettings((current) => ({ ...current, faceMatchOptIn: data.faceMatchOptIn }))
+      setActionNotice(faceMatchOptIn
+        ? 'Face matching is on.'
+        : 'Face matching is off.')
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not update face matching.'))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function deleteFaceData() {
+    setActionError('')
+    setActionNotice('')
+    setPendingAction('face-data')
+    try {
+      await requestJson('/api/settings/face-data/delete', { method: 'POST' })
+      setSettings((current) => ({ ...current, faceMatchOptIn: false }))
+      await refreshSession()
+      setActionNotice('Saved face data was deleted.')
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not delete saved face data.'))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function updateMessagePolicy(event) {
+    const messagePolicy = event.currentTarget.value
+    setActionError('')
+    setActionNotice('')
+    setPendingAction('message-policy')
+    try {
+      const data = await requestJson('/api/settings/privacy', {
+        method: 'POST',
+        body: JSON.stringify({ messagePolicy }),
+      })
+      setSettings((current) => ({ ...current, messagePolicy: data.messagePolicy }))
+      setActionNotice('Message policy saved.')
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not save your message policy.'))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function updateNotification(key, enabled) {
+    setActionError('')
+    setActionNotice('')
+    setPendingAction(`notification:${key}`)
+    try {
+      const data = await requestJson('/api/settings/notifications', {
+        method: 'POST',
+        body: JSON.stringify({ [key]: enabled }),
+      })
+      setSettings((current) => ({ ...current, notifications: data.notifications }))
+      setActionNotice(`${NOTIFICATION_ITEMS.find(([itemKey]) => itemKey === key)?.[1]} preference saved.`)
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not save notification preferences.'))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function unblockUser(userId) {
+    setActionError('')
+    setActionNotice('')
+    setPendingAction(`unblock:${userId}`)
+    try {
+      const data = await requestJson(`/api/settings/blocks/${userId}/remove`, {
+        method: 'POST',
+      })
+      setSettings((current) => ({ ...current, blockedUsers: data.blockedUsers }))
+      setActionNotice('User unblocked.')
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not unblock this user.'))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function changePassword(event) {
+    event.preventDefault()
+    setActionError('')
+    setActionNotice('')
+    if (newPassword !== confirmNewPassword) {
+      setActionError('The new passwords do not match.')
+      return
+    }
+    setPendingAction('password')
+    try {
+      await requestJson('/api/settings/password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      })
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmNewPassword('')
+      setActionNotice('Password changed.')
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not change your password.'))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function deleteAccount(event) {
+    event.preventDefault()
+    setActionError('')
+    setActionNotice('')
+    setPendingAction('delete')
+    try {
+      await requestJson('/api/account/delete', {
+        method: 'POST',
+        body: JSON.stringify({ confirmed: true, password: deletePassword }),
+      })
+      await refreshSession()
+      navigate('/login', { replace: true })
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not delete your account.'))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function handleLogout() {
+    setActionError('')
+    setActionNotice('')
+    setPendingAction('logout')
+    try {
+      await logout()
+      navigate('/login', { replace: true })
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not log out.'))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  const showSupport = typeof settings?.supportEmail === 'string' &&
+    settings.supportEmail.includes('@') &&
+    !settings.supportEmail.includes('REPLACE_WITH_')
+
+  return (
+    <main className="settings-screen">
+      <div className="settings-shell">
+        <header className="settings-header">
+          <button
+            aria-label={view === 'account' ? 'Back to home' : 'Back to settings'}
+            className="settings-header__back"
+            onClick={() => view === 'account' ? navigate('/home') : openSection('account')}
+            type="button"
+          >
+            ‹
+          </button>
+          <div>
+            <p className="settings-header__eyebrow">THEUNIGALLERY</p>
+            <h1>{VIEW_TITLES[view]}</h1>
+          </div>
+        </header>
+
+        {(actionError || actionNotice) && (
+          <p
+            className={actionError ? 'settings-message settings-message--error' : 'settings-message'}
+            role={actionError ? 'alert' : 'status'}
+            aria-live={actionError ? 'assertive' : 'polite'}
+          >
+            {actionError || actionNotice}
+          </p>
+        )}
+
+        {settingsError ? (
+          <section className="settings-card settings-error-card">
+            <p role="alert">{settingsError}</p>
+            <button
+              className="settings-pill"
+              onClick={() => setSettingsAttempt((attempt) => attempt + 1)}
+              type="button"
+            >
+              TRY AGAIN
+            </button>
+          </section>
+        ) : !settings ? (
+          <section className="settings-card" role="status" aria-live="polite">
+            Loading settings…
+          </section>
+        ) : (
+          <>
+            {view === 'account' && (
+              <>
+                <section className="settings-card" aria-labelledby="settings-account-title">
+                  <p className="settings-card__eyebrow" id="settings-account-title">ACCOUNT</p>
+                  <SettingsRow
+                    detail={settings.email || 'No email address'}
+                    action={settings.emailVerified
+                      ? <span className="settings-badge settings-badge--success">✓ Verified</span>
+                      : settings.email
+                        ? <Link className="settings-link-pill" to="/verify-email">Verify</Link>
+                        : null}
+                  >
+                    Email
+                  </SettingsRow>
+                  <details className="settings-password">
+                    <summary>Change password</summary>
+                    <form className="settings-form" onSubmit={changePassword}>
+                      <label>
+                        <span>Current password</span>
+                        <input
+                          autoComplete="current-password"
+                          maxLength={128}
+                          onChange={(event) => setCurrentPassword(event.target.value)}
+                          required
+                          type="password"
+                          value={currentPassword}
+                        />
+                      </label>
+                      <label>
+                        <span>New password</span>
+                        <input
+                          autoComplete="new-password"
+                          maxLength={128}
+                          minLength={8}
+                          onChange={(event) => setNewPassword(event.target.value)}
+                          required
+                          type="password"
+                          value={newPassword}
+                        />
+                      </label>
+                      <label>
+                        <span>Confirm new password</span>
+                        <input
+                          autoComplete="new-password"
+                          maxLength={128}
+                          minLength={8}
+                          onChange={(event) => setConfirmNewPassword(event.target.value)}
+                          required
+                          type="password"
+                          value={confirmNewPassword}
+                        />
+                      </label>
+                      <button
+                        className="settings-pill"
+                        disabled={pendingAction === 'password'}
+                        type="submit"
+                      >
+                        {pendingAction === 'password' ? 'SAVING…' : 'UPDATE PASSWORD'}
+                      </button>
+                    </form>
+                  </details>
+                </section>
+
+                <section className="settings-card" aria-labelledby="settings-linked-title">
+                  <p className="settings-card__eyebrow" id="settings-linked-title">LINKED ACCOUNTS</p>
+                  <ProviderRow provider="google" label="Google" google />
+                  <ProviderRow provider="facebook" label="Facebook" />
+                  <ProviderRow provider="apple" label="Apple" />
+                </section>
+
+                <section className="settings-card" aria-labelledby="settings-profile-title">
+                  <p className="settings-card__eyebrow" id="settings-profile-title">PROFILE</p>
+                  {user?.creatorProfileExists && (
+                    <SettingsRow
+                      detail="Choose which profile is active"
+                      action={(
+                        <select
+                          aria-label="Switch active profile"
+                          className="settings-select settings-select--pill"
+                          disabled={pendingAction === 'identity'}
+                          onChange={switchProfile}
+                          value={user?.activeIdentity?.type === 'creator' ? 'creator' : 'personal'}
+                        >
+                          <option value="personal">Personal</option>
+                          <option value="creator">Creator</option>
+                        </select>
+                      )}
+                    >
+                      Switch profile
+                    </SettingsRow>
+                  )}
+                  <button
+                    className="settings-row-button settings-row-button--danger"
+                    disabled={pendingAction === 'logout'}
+                    onClick={() => void handleLogout()}
+                    type="button"
+                  >
+                    {pendingAction === 'logout' ? 'LOGGING OUT…' : 'LOG OUT'}
+                  </button>
+                </section>
+
+                <nav className="settings-card settings-section-nav" aria-label="Settings sections">
+                  <button onClick={() => openSection('privacy')} type="button">
+                    Privacy and safety <span aria-hidden="true">›</span>
+                  </button>
+                  <button onClick={() => openSection('notifications')} type="button">
+                    Notifications, Legal and About <span aria-hidden="true">›</span>
+                  </button>
+                  <button onClick={() => openSection('delete')} type="button">
+                    Delete account <span aria-hidden="true">›</span>
+                  </button>
+                </nav>
+              </>
+            )}
+
+            {view === 'privacy' && (
+              <>
+                {creatorActive && (
+                  <section className="settings-card" aria-labelledby="settings-creator-visibility">
+                    <p className="settings-card__eyebrow" id="settings-creator-visibility">CREATOR VISIBILITY</p>
+                    <SettingsRow
+                      detail={user?.creatorProfile?.available
+                        ? 'Students nearby can find you.'
+                        : 'You are hidden from nearby search.'}
+                      action={(
+                        <button
+                          aria-label={`Show me on the map ${user?.creatorProfile?.available ? 'on' : 'off'}`}
+                          aria-pressed={user?.creatorProfile?.available === true}
+                          className={`settings-switch${user?.creatorProfile?.available ? ' is-on' : ''}`}
+                          disabled={pendingAction === 'availability'}
+                          onClick={() => void updateAvailability()}
+                          type="button"
+                        >
+                          <span />
+                        </button>
+                      )}
+                    >
+                      Show me on the map
+                    </SettingsRow>
+                    <div className="settings-field">
+                      <label htmlFor="settings-message-policy">Who can message me</label>
+                      <select
+                        id="settings-message-policy"
+                        className="settings-select"
+                        disabled={pendingAction === 'message-policy'}
+                        onChange={(event) => void updateMessagePolicy(event)}
+                        value={settings.messagePolicy || 'everyone'}
+                      >
+                        {MESSAGE_POLICIES.map(([value, label]) => (
+                          <option key={value} value={value}>{label}</option>
+                        ))}
+                      </select>
+                      <span className="settings-help">This applies to messages sent to your Creator identity.</span>
+                    </div>
+                  </section>
+                )}
+
+                <section className="settings-card" aria-labelledby="settings-face-match">
+                  <p className="settings-card__eyebrow" id="settings-face-match">FACE MATCH</p>
+                  <SettingsRow
+                    detail={settings.faceMatchOptIn
+                      ? 'On. Your saved reference photo may be sent to Google Gemini alongside eligible Creator uploads for automatic matching.'
+                      : 'Off by default. Turning this on enables automatic matching; turning it off deletes your saved reference photo.'}
+                    action={(
+                      <button
+                        aria-label={`Find my photos ${settings.faceMatchOptIn ? 'on' : 'off'}`}
+                        aria-pressed={settings.faceMatchOptIn === true}
+                        className={`settings-switch${settings.faceMatchOptIn ? ' is-on' : ''}`}
+                        disabled={pendingAction === 'face-match'}
+                        onClick={() => void updateFaceMatch(!settings.faceMatchOptIn)}
+                        type="button"
+                      >
+                        <span />
+                      </button>
+                    )}
+                  >
+                    Find my photos
+                  </SettingsRow>
+                  <p className="settings-help">
+                    Turning this on allows face matching to use a saved reference photo.
+                  </p>
+                  <button
+                    className="settings-outline-button settings-outline-button--danger"
+                    disabled={pendingAction === 'face-data'}
+                    onClick={() => void deleteFaceData()}
+                    type="button"
+                  >
+                    {pendingAction === 'face-data' ? 'DELETING…' : 'DELETE MY FACE DATA'}
+                  </button>
+                </section>
+
+                <section className="settings-card" aria-labelledby="settings-blocked-title">
+                  <p className="settings-card__eyebrow" id="settings-blocked-title">BLOCKED USERS</p>
+                  {Array.isArray(settings.blockedUsers) && settings.blockedUsers.length > 0 ? (
+                    <ul className="settings-block-list">
+                      {settings.blockedUsers.map((blockedUser) => (
+                        <li key={blockedUser.id}>
+                          <Avatar
+                            className="settings-block-avatar"
+                            name={blockedUser.displayName}
+                            role="student"
+                          />
+                          <strong>{blockedUser.displayName}</strong>
+                          <button
+                            aria-label={`Unblock ${blockedUser.displayName}`}
+                            className="settings-link-pill"
+                            disabled={pendingAction === `unblock:${blockedUser.id}`}
+                            onClick={() => void unblockUser(blockedUser.id)}
+                            type="button"
+                          >
+                            {pendingAction === `unblock:${blockedUser.id}` ? 'WAIT…' : 'UNBLOCK'}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="settings-help">You haven’t blocked anyone.</p>
+                  )}
+                </section>
+              </>
+            )}
+
+            {view === 'notifications' && (
+              <>
+                <section className="settings-card" aria-labelledby="settings-notify-title">
+                  <p className="settings-card__eyebrow" id="settings-notify-title">NOTIFY ME ABOUT</p>
+                  {NOTIFICATION_ITEMS.map(([key, label]) => {
+                    const enabled = settings.notifications?.[key]
+                    if (typeof enabled !== 'boolean') return null
+                    return (
+                      <SettingsRow
+                        key={key}
+                        action={(
+                          <button
+                            aria-label={`${label} notifications ${enabled ? 'on' : 'off'}`}
+                            aria-pressed={enabled}
+                            className={`settings-switch${enabled ? ' is-on' : ''}`}
+                            disabled={pendingAction === `notification:${key}`}
+                            onClick={() => void updateNotification(key, !enabled)}
+                            type="button"
+                          >
+                            <span />
+                          </button>
+                        )}
+                      >
+                        {label}
+                      </SettingsRow>
+                    )
+                  })}
+                  <p className="settings-help">
+                    These preferences are saved. Push alerts are not available yet.
+                  </p>
+                </section>
+
+                <section className="settings-card" aria-labelledby="settings-legal-title">
+                  <p className="settings-card__eyebrow" id="settings-legal-title">LEGAL AND ABOUT</p>
+                  {showSupport && (
+                    <a className="settings-link-row" href={`mailto:${settings.supportEmail}`}>
+                      Contact support <span aria-hidden="true">›</span>
+                    </a>
+                  )}
+                  {settings.appVersion && (
+                    <SettingsRow action={<span className="settings-row__value">{settings.appVersion}</span>}>
+                      App version
+                    </SettingsRow>
+                  )}
+                </section>
+              </>
+            )}
+
+            {view === 'delete' && (
+              <section className="settings-card settings-delete-card" aria-labelledby="settings-delete-title">
+                {deletionError ? (
+                  <div className="settings-delete-summary">
+                    <p role="alert">{deletionError}</p>
+                    <button
+                      className="settings-pill"
+                      onClick={() => setDeletionAttempt((attempt) => attempt + 1)}
+                      type="button"
+                    >
+                      RETRY
+                    </button>
+                  </div>
+                ) : !deletionSummary ? (
+                  <p role="status" aria-live="polite">Loading deletion summary…</p>
+                ) : (
+                  <>
+                    <div className="settings-delete-title">
+                      <span aria-hidden="true">!</span>
+                      <div>
+                        <h2 id="settings-delete-title">This can’t be undone</h2>
+                        <p>Deleting removes:</p>
+                      </div>
+                    </div>
+                    <ul className="settings-delete-list">
+                      {deletionSummary.willDelete?.map((item) => <li key={item}>{item}</li>)}
+                    </ul>
+                    {deletionSummary.retainedEvidence && (
+                      <p className="settings-delete-note">{deletionSummary.retainedEvidence}</p>
+                    )}
+                    {deletionSummary.fileScope && (
+                      <p className="settings-delete-note">{deletionSummary.fileScope}</p>
+                    )}
+                    {deletionSummary.hasAcceptedFutureBooking && (
+                      <p className="settings-delete-warning" role="alert">
+                        Resolve your accepted future bookings before deleting your account.
+                      </p>
+                    )}
+                    {user?.role === 'admin' && (
+                      <p className="settings-delete-warning" role="alert">
+                        Admin accounts cannot be deleted here.
+                      </p>
+                    )}
+                    {deletionSummary.canDelete && user?.role !== 'admin' ? (
+                      <form className="settings-form settings-delete-form" onSubmit={deleteAccount}>
+                        <label>
+                          <span>Confirm it’s you</span>
+                          <input
+                            autoComplete="current-password"
+                            maxLength={128}
+                            onChange={(event) => setDeletePassword(event.target.value)}
+                            placeholder="Enter your password"
+                            required
+                            type="password"
+                            value={deletePassword}
+                          />
+                        </label>
+                        <label>
+                          <span>Type DELETE to confirm</span>
+                          <input
+                            autoComplete="off"
+                            onChange={(event) => setDeleteConfirmation(event.target.value)}
+                            placeholder="DELETE"
+                            required
+                            value={deleteConfirmation}
+                          />
+                        </label>
+                        <button
+                          className="settings-pill settings-pill--danger"
+                          disabled={pendingAction === 'delete' ||
+                            !deletePassword || deleteConfirmation !== 'DELETE'}
+                          type="submit"
+                        >
+                          {pendingAction === 'delete' ? 'DELETING…' : 'DELETE MY ACCOUNT'}
+                        </button>
+                      </form>
+                    ) : !deletionSummary.hasAcceptedFutureBooking && user?.role !== 'admin' ? (
+                      <p className="settings-delete-warning" role="alert">
+                        Account deletion is not currently available.
+                      </p>
+                    ) : null}
+                    <button
+                      className="settings-cancel"
+                      onClick={() => openSection('account')}
+                      type="button"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                )}
+              </section>
+            )}
+          </>
+        )}
+
+        <footer className="settings-footer">
+          <Brand compact />
+        </footer>
+      </div>
+    </main>
+  )
+}

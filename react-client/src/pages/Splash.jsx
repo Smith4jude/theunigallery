@@ -8,7 +8,7 @@ export default function Splash() {
   const { user, loading, sessionError, refreshSession } = useAuth()
 
   if (loading) return <main className="uni-screen"><p className="status-text">Loading...</p></main>
-  if (user) return <Navigate to="/home" replace />
+  if (user) return <Navigate to={user.role ? '/home' : '/who-are-you'} replace />
   if (sessionError) {
     return (
       <main className="uni-screen">
@@ -24,9 +24,7 @@ export default function Splash() {
     <main className="uni-screen uni-splash">
       <Brand />
       <div className="uni-splash__preview" aria-hidden="true">
-        <span />
-        <span />
-        <span />
+        <img src="/illustrations/login-illustration-animated.svg" alt="" />
       </div>
       <section className="uni-splash__message">
         <h1>Connect With<br />Students Globally</h1>

@@ -1,21 +1,112 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const Database = require('better-sqlite3');
 
-const db = new Database(path.join(__dirname, 'gpc.db'));
+const databasePath = process.env.GPC_DB_PATH
+  ? (process.env.GPC_DB_PATH === ':memory:'
+    ? ':memory:'
+    : path.resolve(__dirname, process.env.GPC_DB_PATH))
+  : path.join(__dirname, 'gpc.db');
+const databaseExisted = databasePath !== ':memory:' && fs.existsSync(databasePath);
+const db = new Database(databasePath);
+let preMigrationBackupPath = null;
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 db.pragma('busy_timeout = 5000');
+
+function backupDatabaseBeforeUserRoleMigration() {
+  if (!databaseExisted || !fs.existsSync(databasePath)) return;
+  if (preMigrationBackupPath) return preMigrationBackupPath;
+
+  preMigrationBackupPath = createDatabaseBackup('users table rebuild');
+  return preMigrationBackupPath;
+}
+
+function backupDatabaseBeforeCreatorProfileMigration() {
+  return createDatabaseBackup('Creator profile migration');
+}
+
+function backupDatabaseBeforeEmailVerificationMigration() {
+  return createDatabaseBackup('email verification migration');
+}
+
+function backupDatabaseBeforeModerationMigration() {
+  return createDatabaseBackup('moderation migration');
+}
+
+function backupDatabaseBeforeModerationFileMigration() {
+  return createDatabaseBackup('moderation file retention migration');
+}
+
+function createDatabaseBackup(migrationName) {
+  if (!databaseExisted || !fs.existsSync(databasePath)) return null;
+
+  const checkpoint = db.pragma('wal_checkpoint(TRUNCATE)')[0];
+  if (!checkpoint || checkpoint.busy !== 0) {
+    throw new Error(`Could not checkpoint the database before the ${migrationName}.`);
+  }
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  let backupPath = `${databasePath}.${timestamp}.bak`;
+  let suffix = 1;
+  while (fs.existsSync(backupPath)) {
+    backupPath = `${databasePath}.${timestamp}-${suffix}.bak`;
+    suffix += 1;
+  }
+  fs.copyFileSync(databasePath, backupPath, fs.constants.COPYFILE_EXCL);
+  console.info(`[DB] Created pre-migration backup: ${backupPath}`);
+  return backupPath;
+}
+
+function migrationRequiredBeforeSchemaInitialization() {
+  const usersExists = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users'
+  `).get();
+  if (!usersExists) return false;
+
+  const columns = db.prepare('PRAGMA table_info(users)').all();
+  const columnNames = new Set(columns.map((column) => column.name));
+  const roleColumn = columns.find((column) => column.name === 'role');
+  const tableSql = db.prepare(`
+    SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'
+  `).get()?.sql || '';
+  const roleSchemaCurrent = !roleColumn?.notnull &&
+    tableSql.includes("'admin'") && columnNames.has('email_verified');
+  const migrationTable = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'
+  `).get();
+  const identityMigrationApplied = migrationTable && db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = 'separate_creator_identity_v1'
+  `).get();
+  const requiredColumns = [
+    'email',
+    'email_verified',
+    'face_id',
+    'hourly_rate',
+    'profile_photo',
+    'accept_bookings',
+  ];
+  return !roleSchemaCurrent || !identityMigrationApplied ||
+    requiredColumns.some((column) => !columnNames.has(column));
+}
+
+if (databaseExisted && migrationRequiredBeforeSchemaInitialization()) {
+  backupDatabaseBeforeUserRoleMigration();
+}
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    email TEXT,
+    email_verified INTEGER NOT NULL DEFAULT 0 CHECK (email_verified IN (0, 1)),
+    verified_at TEXT,
     password_hash TEXT NOT NULL,
-    role TEXT NOT NULL CHECK (role IN ('photographer', 'client')),
+    role TEXT CHECK (role IS NULL OR role IN ('photographer', 'client', 'admin')),
     spot TEXT NOT NULL DEFAULT '',
     phone TEXT NOT NULL DEFAULT '',
+    age_confirmed_at INTEGER,
     bio TEXT NOT NULL DEFAULT '',
     verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),
     allow_gemini INTEGER NOT NULL DEFAULT 0 CHECK (allow_gemini IN (0, 1)),
@@ -41,6 +132,22 @@ db.exec(`
     details TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending'
       CHECK (status IN ('pending', 'accepted', 'declined')),
+    completed_at INTEGER,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  );
+
+  CREATE TABLE IF NOT EXISTS profile_name_change_days (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    utc_date TEXT NOT NULL,
+    change_count INTEGER NOT NULL CHECK (change_count BETWEEN 1 AND 3),
+    PRIMARY KEY (user_id, utc_date)
+  );
+
+  CREATE TABLE IF NOT EXISTS posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    photo_filename TEXT NOT NULL UNIQUE,
+    caption TEXT NOT NULL DEFAULT '' CHECK (length(caption) <= 280),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   );
 
@@ -48,6 +155,8 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS sessions_user_id_idx ON sessions(user_id);
   CREATE INDEX IF NOT EXISTS bookings_photographer_id_idx ON bookings(photographer_id);
   CREATE INDEX IF NOT EXISTS bookings_client_id_idx ON bookings(client_id);
+  CREATE INDEX IF NOT EXISTS posts_owner_id_created_at_idx
+    ON posts(owner_id, created_at DESC, id DESC);
 `);
 
 // Databases created before a column existed need it added in place.
@@ -63,22 +172,1270 @@ ensureColumn('users', 'face_id', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('users', 'hourly_rate', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('users', 'profile_photo', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('users', 'accept_bookings', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('users', 'email', 'TEXT');
+ensureColumn('bookings', 'completed_at', 'INTEGER');
+
+function ensureUserRoleSchema() {
+  const userColumns = db.prepare('PRAGMA table_info(users)').all();
+  const roleColumn = userColumns.find((column) => column.name === 'role');
+  const hasEmailVerifiedColumn = userColumns.some(
+    (column) => column.name === 'email_verified',
+  );
+  const tableSql = db.prepare(`
+    SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'
+  `).get()?.sql || '';
+  if (!roleColumn?.notnull && tableSql.includes("'admin'") &&
+      hasEmailVerifiedColumn) return;
+
+  backupDatabaseBeforeUserRoleMigration();
+  db.pragma('foreign_keys = OFF');
+  try {
+    const emailVerifiedExpression = hasEmailVerifiedColumn ? 'email_verified' : '0';
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE users_role_migration (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          email TEXT,
+          email_verified INTEGER NOT NULL DEFAULT 0 CHECK (email_verified IN (0, 1)),
+          password_hash TEXT NOT NULL,
+          role TEXT CHECK (role IS NULL OR role IN ('photographer', 'client', 'admin')),
+          spot TEXT NOT NULL DEFAULT '',
+          phone TEXT NOT NULL DEFAULT '',
+          bio TEXT NOT NULL DEFAULT '',
+          verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),
+          allow_gemini INTEGER NOT NULL DEFAULT 0 CHECK (allow_gemini IN (0, 1)),
+          face_id TEXT NOT NULL DEFAULT '',
+          hourly_rate INTEGER NOT NULL DEFAULT 0,
+          profile_photo TEXT NOT NULL DEFAULT '',
+          accept_bookings INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        )
+      `);
+      db.exec(`
+        INSERT INTO users_role_migration (
+          id, username, email, email_verified, password_hash, role, spot, phone, bio, verified,
+          allow_gemini, face_id, hourly_rate, profile_photo, accept_bookings,
+          created_at
+        )
+        SELECT
+          id, username, email, ${emailVerifiedExpression}, password_hash, role, spot, phone, bio, verified,
+          allow_gemini, face_id, hourly_rate, profile_photo, accept_bookings,
+          created_at
+        FROM users
+      `);
+      db.exec('DROP TABLE users');
+      db.exec('ALTER TABLE users_role_migration RENAME TO users');
+    })();
+
+    const violations = db.pragma('foreign_key_check');
+    if (violations.length > 0) {
+      throw new Error('Database role migration left invalid foreign-key references.');
+    }
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
+}
+
+ensureUserRoleSchema();
+
+function ensureIdentityModelSchema() {
+  const migrationTable = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'
+  `).get();
+  if (migrationTable && db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = 'separate_creator_identity_v1'
+  `).get()) return;
+
+  backupDatabaseBeforeUserRoleMigration();
+  db.pragma('foreign_keys = OFF');
+  try {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          name TEXT PRIMARY KEY,
+          applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );
+
+        CREATE TABLE profile_identities (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          account_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          identity_type TEXT NOT NULL CHECK (identity_type IN ('personal', 'creator')),
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          UNIQUE (account_id, identity_type),
+          UNIQUE (id, identity_type),
+          UNIQUE (id, account_id)
+        );
+
+        INSERT INTO profile_identities (account_id, identity_type)
+        SELECT id, 'personal' FROM users;
+
+        UPDATE users
+        SET role = 'client'
+        WHERE role IS NULL OR role = 'photographer';
+
+        CREATE TABLE creator_profiles (
+          identity_id INTEGER PRIMARY KEY,
+          identity_type TEXT NOT NULL DEFAULT 'creator'
+            CHECK (identity_type = 'creator'),
+          user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+          business_name TEXT NOT NULL
+            CHECK (business_name = trim(business_name) AND length(business_name) BETWEEN 2 AND 60),
+          business_name_key TEXT NOT NULL UNIQUE,
+          profile_photo TEXT NOT NULL,
+          category TEXT NOT NULL
+            CHECK (category = trim(category) AND length(category) BETWEEN 1 AND 50),
+          bio TEXT NOT NULL DEFAULT '' CHECK (length(bio) <= 500),
+          hourly_rate INTEGER CHECK (hourly_rate IS NULL OR hourly_rate BETWEEN 1 AND 100000),
+          accept_bookings INTEGER NOT NULL DEFAULT 0
+            CHECK (accept_bookings IN (0, 1)),
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          FOREIGN KEY (identity_id, identity_type)
+            REFERENCES profile_identities(id, identity_type) ON DELETE CASCADE,
+          FOREIGN KEY (identity_id, user_id)
+            REFERENCES profile_identities(id, account_id) ON DELETE CASCADE
+        );
+
+        CREATE TABLE sessions_identity_migration (
+          id TEXT PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          active_identity_id INTEGER NOT NULL REFERENCES profile_identities(id),
+          expires_at INTEGER NOT NULL
+        );
+        INSERT INTO sessions_identity_migration (id, user_id, active_identity_id, expires_at)
+        SELECT s.id, s.user_id, i.id, s.expires_at
+        FROM sessions s
+        JOIN profile_identities i
+          ON i.account_id = s.user_id AND i.identity_type = 'personal';
+        DROP TABLE sessions;
+        ALTER TABLE sessions_identity_migration RENAME TO sessions;
+
+        CREATE TABLE posts_identity_migration (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          identity_id INTEGER NOT NULL,
+          identity_type TEXT NOT NULL CHECK (identity_type IN ('personal', 'creator')),
+          photo_filename TEXT NOT NULL UNIQUE,
+          caption TEXT NOT NULL DEFAULT '' CHECK (length(caption) <= 280),
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          FOREIGN KEY (identity_id, identity_type)
+            REFERENCES profile_identities(id, identity_type)
+        );
+        INSERT INTO posts_identity_migration (
+          id, owner_id, identity_id, identity_type, photo_filename, caption, created_at
+        )
+        SELECT p.id, p.owner_id, i.id, 'personal', p.photo_filename, p.caption, p.created_at
+        FROM posts p
+        JOIN profile_identities i
+          ON i.account_id = p.owner_id AND i.identity_type = 'personal';
+        DROP TABLE posts;
+        ALTER TABLE posts_identity_migration RENAME TO posts;
+
+        CREATE TABLE post_likes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+          actor_identity_id INTEGER NOT NULL,
+          actor_identity_type TEXT NOT NULL CHECK (actor_identity_type IN ('personal', 'creator')),
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          UNIQUE (post_id, actor_identity_id),
+          FOREIGN KEY (actor_identity_id, actor_identity_type)
+            REFERENCES profile_identities(id, identity_type)
+        );
+
+        CREATE TABLE post_comments (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+          actor_identity_id INTEGER NOT NULL,
+          actor_identity_type TEXT NOT NULL CHECK (actor_identity_type IN ('personal', 'creator')),
+          body TEXT NOT NULL CHECK (length(trim(body)) BETWEEN 1 AND 1000),
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          FOREIGN KEY (actor_identity_id, actor_identity_type)
+            REFERENCES profile_identities(id, identity_type)
+        );
+
+        CREATE INDEX profile_identities_account_id_idx
+          ON profile_identities(account_id);
+        CREATE INDEX sessions_active_identity_id_idx
+          ON sessions(active_identity_id);
+        CREATE INDEX posts_identity_created_at_idx
+          ON posts(identity_id, created_at DESC, id DESC);
+        CREATE INDEX post_likes_post_id_idx ON post_likes(post_id);
+        CREATE INDEX post_comments_post_id_idx
+          ON post_comments(post_id, created_at DESC, id DESC);
+
+        INSERT INTO schema_migrations (name)
+        VALUES ('separate_creator_identity_v1');
+      `);
+
+      const violations = db.pragma('foreign_key_check');
+      if (violations.length > 0) {
+        throw new Error('Separate identity migration left invalid foreign-key references.');
+      }
+    })();
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
+}
+
+ensureIdentityModelSchema();
+ensureColumn(
+  'profile_identities',
+  'show_on_map',
+  'INTEGER NOT NULL DEFAULT 0 CHECK (show_on_map IN (0, 1))',
+);
+ensureColumn('posts', 'preset', "TEXT NOT NULL DEFAULT ''");
+db.exec(`
+  UPDATE profile_identities
+  SET show_on_map = 0
+  WHERE identity_type = 'personal' AND show_on_map <> 0;
+
+  CREATE TRIGGER IF NOT EXISTS personal_map_visibility_insert_guard
+  BEFORE INSERT ON profile_identities
+  WHEN NEW.identity_type = 'personal' AND NEW.show_on_map <> 0
+  BEGIN
+    SELECT RAISE(ABORT, 'Student map visibility is disabled');
+  END;
+
+  CREATE TRIGGER IF NOT EXISTS personal_map_visibility_update_guard
+  BEFORE UPDATE OF show_on_map ON profile_identities
+  WHEN NEW.identity_type = 'personal' AND NEW.show_on_map <> 0
+  BEGIN
+    SELECT RAISE(ABORT, 'Student map visibility is disabled');
+  END;
+`);
+
+function ensureSettingsStageASchema() {
+  const migrationName = 'settings_stage_a_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const userColumns = new Set(db.pragma('table_info(users)').map((column) => column.name));
+  const creatorColumns = new Set(
+    db.pragma('table_info(creator_profiles)').map((column) => column.name),
+  );
+  const settingsTables = new Set(db.prepare(`
+    SELECT name FROM sqlite_master
+    WHERE type = 'table'
+      AND name IN ('user_blocks', 'notification_preferences')
+  `).all().map((row) => row.name));
+  if (applied &&
+      userColumns.has('face_match_opt_in') &&
+      creatorColumns.has('message_policy') &&
+      settingsTables.has('user_blocks') &&
+      settingsTables.has('notification_preferences')) {
+    return;
+  }
+
+  createDatabaseBackup('Settings Stage A migration');
+  db.transaction(() => {
+    if (!userColumns.has('face_match_opt_in')) {
+      db.exec(`ALTER TABLE users ADD COLUMN face_match_opt_in INTEGER NOT NULL DEFAULT 0
+        CHECK (face_match_opt_in IN (0, 1))`);
+    }
+    if (!creatorColumns.has('message_policy')) {
+      db.exec(`ALTER TABLE creator_profiles ADD COLUMN message_policy TEXT NOT NULL
+        DEFAULT 'everyone'
+        CHECK (message_policy IN ('everyone', 'accepted_booking_clients', 'nobody'))`);
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS user_blocks (
+        blocker_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        blocked_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (blocker_id, blocked_id),
+        CHECK (blocker_id <> blocked_id)
+      );
+      CREATE INDEX IF NOT EXISTS user_blocks_blocked_id_idx
+        ON user_blocks(blocked_id, blocker_id);
+
+      CREATE TABLE IF NOT EXISTS notification_preferences (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        messages INTEGER NOT NULL DEFAULT 1 CHECK (messages IN (0, 1)),
+        bookings INTEGER NOT NULL DEFAULT 1 CHECK (bookings IN (0, 1)),
+        likes INTEGER NOT NULL DEFAULT 0 CHECK (likes IN (0, 1)),
+        comments INTEGER NOT NULL DEFAULT 0 CHECK (comments IN (0, 1))
+      );
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Settings Stage A migration left invalid foreign-key references.');
+  }
+}
+
+ensureSettingsStageASchema();
+
+function ensureCreatorProfilePresentationSchema() {
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = 'creator_profile_details_v1'
+  `).get();
+  if (applied) return;
+
+  const creatorColumns = new Set(
+    db.pragma('table_info(creator_profiles)').map((column) => column.name),
+  );
+  const messagePolicyExpression = creatorColumns.has('message_policy')
+    ? 'message_policy'
+    : "'everyone'";
+  backupDatabaseBeforeCreatorProfileMigration();
+  db.pragma('foreign_keys = OFF');
+  try {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE creator_profiles_details_migration (
+          identity_id INTEGER PRIMARY KEY,
+          identity_type TEXT NOT NULL DEFAULT 'creator'
+            CHECK (identity_type = 'creator'),
+          user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+          business_name TEXT NOT NULL
+            CHECK (business_name = trim(business_name) AND length(business_name) BETWEEN 2 AND 60),
+          business_name_key TEXT NOT NULL UNIQUE,
+          profile_photo TEXT NOT NULL,
+          category TEXT NOT NULL
+            CHECK (category = trim(category) AND length(category) BETWEEN 1 AND 50),
+          bio TEXT NOT NULL DEFAULT '' CHECK (length(bio) <= 500),
+          hourly_rate INTEGER
+            CHECK (hourly_rate IS NULL OR hourly_rate BETWEEN 1 AND 10000000),
+          accept_bookings INTEGER NOT NULL DEFAULT 0
+            CHECK (accept_bookings IN (0, 1)),
+          gear TEXT NOT NULL DEFAULT '[]'
+            CHECK (length(gear) <= 512),
+          message_policy TEXT NOT NULL DEFAULT 'everyone'
+            CHECK (message_policy IN ('everyone', 'accepted_booking_clients', 'nobody')),
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          FOREIGN KEY (identity_id, identity_type)
+            REFERENCES profile_identities(id, identity_type) ON DELETE CASCADE,
+          FOREIGN KEY (identity_id, user_id)
+            REFERENCES profile_identities(id, account_id) ON DELETE CASCADE
+        );
+
+        INSERT INTO creator_profiles_details_migration (
+          identity_id, identity_type, user_id, business_name, business_name_key,
+          profile_photo, category, bio, hourly_rate, accept_bookings, gear,
+          message_policy, created_at
+        )
+        SELECT
+          identity_id, identity_type, user_id, business_name, business_name_key,
+          profile_photo, category, bio,
+          CASE WHEN hourly_rate IS NULL THEN NULL ELSE hourly_rate * 100 END,
+          accept_bookings, '[]', ${messagePolicyExpression}, created_at
+        FROM creator_profiles;
+
+        DROP TABLE creator_profiles;
+        ALTER TABLE creator_profiles_details_migration RENAME TO creator_profiles;
+        INSERT INTO schema_migrations (name)
+        VALUES ('creator_profile_details_v1');
+      `);
+    })();
+
+    const violations = db.pragma('foreign_key_check');
+    if (violations.length > 0) {
+      throw new Error('Creator profile migration left invalid foreign-key references.');
+    }
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
+}
+
+ensureCreatorProfilePresentationSchema();
+
+function ensureEmailVerificationTimestampSchema() {
+  const migrationName = 'email_verification_timestamp_v1';
+  const columnExists = db.prepare('PRAGMA table_info(users)').all()
+    .some((column) => column.name === 'verified_at');
+  const migrationApplied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  if (columnExists && migrationApplied) return;
+
+  const backupPath = backupDatabaseBeforeEmailVerificationMigration();
+  const collisions = db.prepare(`
+    SELECT users.id
+    FROM users
+    JOIN (
+      SELECT lower(trim(email)) AS normalized_email
+      FROM users
+      WHERE email IS NOT NULL AND trim(email) <> ''
+      GROUP BY lower(trim(email))
+      HAVING COUNT(*) > 1
+    ) AS duplicate_emails
+      ON lower(trim(users.email)) = duplicate_emails.normalized_email
+    ORDER BY users.id
+  `).all();
+  if (collisions.length > 0) {
+    const accountIds = collisions.map((row) => row.id).join(', ');
+    console.error(
+      `[DB] Email normalization migration stopped before changing data. ` +
+      `Affected account IDs: ${accountIds}. Manually assign a distinct valid email ` +
+      `to each account or merge/remove duplicate accounts, then rerun the migration. ` +
+      `Pre-migration backup retained${backupPath ? ` at ${backupPath}` : ''}.`,
+    );
+    throw new Error('Email normalization migration stopped because normalized addresses collide.');
+  }
+
+  db.transaction(() => {
+    if (!columnExists) db.exec('ALTER TABLE users ADD COLUMN verified_at TEXT');
+    db.exec(`
+      UPDATE users
+      SET email = lower(trim(email)),
+          email_verified = 0,
+          verified_at = NULL
+    `);
+    db.prepare(`
+      INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)
+    `).run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Email verification timestamp migration left invalid foreign-key references.');
+  }
+}
+
+ensureEmailVerificationTimestampSchema();
+ensureColumn('users', 'age_confirmed_at', 'INTEGER');
+
+function ensurePendingRegistrationSchema() {
+  const migrationName = 'pending_registration_v2';
+  const tableExists = db.prepare(`
+    SELECT 1 FROM sqlite_master
+    WHERE type = 'table' AND name = 'pending_registrations'
+  `).get();
+  const migrationApplied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const hasExistingEmailFlag = tableExists && db.pragma('table_info(pending_registrations)')
+    .some((column) => column.name === 'existing_email');
+  if (tableExists && migrationApplied && hasExistingEmailFlag) return;
+
+  backupDatabaseBeforeEmailVerificationMigration();
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS pending_registrations (
+        email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash TEXT NOT NULL,
+        phone TEXT NOT NULL DEFAULT '',
+        flow_token_hash TEXT NOT NULL UNIQUE,
+        existing_email INTEGER NOT NULL DEFAULT 0 CHECK (existing_email IN (0, 1)),
+        age_confirmed_at INTEGER NOT NULL DEFAULT 0,
+        code_hash TEXT,
+        salt TEXT,
+        code_expires_at INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5),
+        last_sent_at INTEGER,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS pending_registrations_expires_at_idx
+        ON pending_registrations(expires_at);
+    `);
+    if (tableExists && !hasExistingEmailFlag) {
+      db.exec(`
+        ALTER TABLE pending_registrations
+        ADD COLUMN existing_email INTEGER NOT NULL DEFAULT 0
+        CHECK (existing_email IN (0, 1))
+      `);
+    }
+    db.prepare(`
+      INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)
+    `).run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Pending-registration migration left invalid foreign-key references.');
+  }
+}
+
+ensurePendingRegistrationSchema();
+ensureColumn(
+  'pending_registrations',
+  'age_confirmed_at',
+  'INTEGER NOT NULL DEFAULT 0',
+);
+
+function ensureCreatorLocationControlSchema() {
+  const migrationName = 'creator_location_control_v1';
+  const tableExists = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'creator_location_controls'
+  `).get();
+  const migrationApplied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  if (tableExists && migrationApplied) return;
+
+  backupDatabaseBeforeCreatorProfileMigration();
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS creator_location_controls (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        require_availability_toggle INTEGER NOT NULL DEFAULT 0
+          CHECK (require_availability_toggle IN (0, 1))
+      )
+    `);
+    db.prepare(`
+      INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)
+    `).run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Creator location-control migration left invalid foreign-key references.');
+  }
+}
+
+ensureCreatorLocationControlSchema();
+
+function ensureModerationSchema() {
+  const migrationName = 'admin_moderation_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  if (applied) return;
+
+  backupDatabaseBeforeModerationMigration();
+  const postColumns = new Set(db.pragma('table_info(posts)').map((column) => column.name));
+  db.transaction(() => {
+    if (!postColumns.has('removed_at')) {
+      db.exec('ALTER TABLE posts ADD COLUMN removed_at INTEGER');
+    }
+    if (!postColumns.has('removed_reason')) {
+      db.exec('ALTER TABLE posts ADD COLUMN removed_reason TEXT');
+    }
+    if (!postColumns.has('removed_file_purged_at')) {
+      db.exec('ALTER TABLE posts ADD COLUMN removed_file_purged_at INTEGER');
+    }
+    db.exec(`
+      CREATE TABLE user_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        reporter_id INTEGER NOT NULL,
+        reporter_display_name TEXT NOT NULL,
+        target_type TEXT NOT NULL
+          CHECK (target_type IN ('profile', 'post', 'message')),
+        target_id TEXT NOT NULL,
+        target_user_id INTEGER NOT NULL,
+        target_display_name TEXT NOT NULL,
+        reason TEXT NOT NULL
+          CHECK (reason IN (
+            'harassment', 'impersonation', 'unsafe meeting',
+            'inappropriate content', 'spam', 'other'
+          )),
+        note TEXT,
+        status TEXT NOT NULL DEFAULT 'open'
+          CHECK (status IN ('open', 'dismissed', 'actioned', 'escalated')),
+        snapshot_json TEXT,
+        evidence_path TEXT,
+        created_at INTEGER NOT NULL,
+        handled_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        handled_at INTEGER,
+        resolution_note TEXT,
+        resolved_at INTEGER,
+        snapshot_expires_at INTEGER,
+        snapshot_purged_at INTEGER
+      );
+
+      CREATE UNIQUE INDEX user_reports_reporter_target_unique_idx
+        ON user_reports(reporter_id, target_type, target_id);
+      CREATE INDEX user_reports_queue_idx
+        ON user_reports(status, created_at DESC, id DESC);
+      CREATE INDEX user_reports_target_user_idx
+        ON user_reports(target_user_id, created_at DESC);
+
+      CREATE TABLE moderation_audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        report_id INTEGER REFERENCES user_reports(id) ON DELETE SET NULL,
+        action TEXT NOT NULL,
+        target_type TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX moderation_audit_log_created_at_idx
+        ON moderation_audit_log(created_at DESC, id DESC);
+
+      CREATE TABLE account_suspensions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        suspended_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        reason TEXT NOT NULL,
+        suspended_at INTEGER NOT NULL,
+        ends_at INTEGER,
+        status TEXT NOT NULL DEFAULT 'active'
+          CHECK (status IN ('active', 'unsuspended', 'expired')),
+        unsuspended_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        unsuspended_at INTEGER
+      );
+      CREATE UNIQUE INDEX account_suspensions_one_active_idx
+        ON account_suspensions(user_id) WHERE status = 'active';
+      CREATE INDEX account_suspensions_user_history_idx
+        ON account_suspensions(user_id, suspended_at DESC);
+
+      INSERT INTO schema_migrations (name) VALUES ('admin_moderation_v1');
+    `);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Moderation migration left invalid foreign-key references.');
+  }
+}
+
+ensureModerationSchema();
+
+function ensureModerationFileRetentionSchema() {
+  const migrationName = 'moderation_file_retention_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  if (applied) return;
+
+  backupDatabaseBeforeModerationFileMigration();
+  const reportColumns = new Set(db.pragma('table_info(user_reports)').map((column) => column.name));
+  db.transaction(() => {
+    if (!reportColumns.has('removed_file_path')) {
+      db.exec('ALTER TABLE user_reports ADD COLUMN removed_file_path TEXT');
+    }
+    db.prepare(`
+      INSERT INTO schema_migrations (name) VALUES (?)
+    `).run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Moderation file-retention migration left invalid foreign-key references.');
+  }
+}
+
+ensureModerationFileRetentionSchema();
+
+function ensureModerationSnapshotRetentionSchema() {
+  const migrationName = 'moderation_snapshot_retention_v2';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  if (applied) return;
+
+  createDatabaseBackup('moderation snapshot retention migration');
+  db.transaction(() => {
+    db.exec(`
+      UPDATE user_reports
+      SET snapshot_expires_at = CASE
+        WHEN status = 'dismissed'
+          THEN COALESCE(resolved_at, handled_at, created_at) + 2592000000
+        WHEN status = 'actioned'
+          THEN COALESCE(resolved_at, handled_at, created_at) + 7776000000
+        ELSE created_at + 31536000000
+      END
+      WHERE snapshot_json IS NOT NULL
+        AND status IN ('open', 'escalated', 'dismissed', 'actioned');
+    `);
+    db.prepare('INSERT INTO schema_migrations (name) VALUES (?)').run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Moderation snapshot-retention migration left invalid foreign-key references.');
+  }
+}
+
+ensureModerationSnapshotRetentionSchema();
+
+function ensureCommentReportingSchema() {
+  const migrationName = 'comment_reporting_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  if (applied) return;
+
+  createDatabaseBackup('comment reporting migration');
+  db.pragma('foreign_keys = OFF');
+  try {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE user_reports_comment_migration (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          reporter_id INTEGER NOT NULL,
+          reporter_display_name TEXT NOT NULL,
+          target_type TEXT NOT NULL
+            CHECK (target_type IN ('profile', 'post', 'message', 'comment')),
+          target_id TEXT NOT NULL,
+          target_user_id INTEGER NOT NULL,
+          target_display_name TEXT NOT NULL,
+          reason TEXT NOT NULL
+            CHECK (reason IN (
+              'harassment', 'impersonation', 'unsafe meeting',
+              'inappropriate content', 'spam', 'other'
+            )),
+          note TEXT,
+          status TEXT NOT NULL DEFAULT 'open'
+            CHECK (status IN ('open', 'dismissed', 'actioned', 'escalated')),
+          snapshot_json TEXT,
+          evidence_path TEXT,
+          created_at INTEGER NOT NULL,
+          handled_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          handled_at INTEGER,
+          resolution_note TEXT,
+          resolved_at INTEGER,
+          snapshot_expires_at INTEGER,
+          snapshot_purged_at INTEGER,
+          removed_file_path TEXT
+        );
+        INSERT INTO user_reports_comment_migration (
+          id, reporter_id, reporter_display_name, target_type, target_id,
+          target_user_id, target_display_name, reason, note, status,
+          snapshot_json, evidence_path, created_at, handled_by, handled_at,
+          resolution_note, resolved_at, snapshot_expires_at,
+          snapshot_purged_at, removed_file_path
+        )
+        SELECT
+          id, reporter_id, reporter_display_name, target_type, target_id,
+          target_user_id, target_display_name, reason, note, status,
+          snapshot_json, evidence_path, created_at, handled_by, handled_at,
+          resolution_note, resolved_at, snapshot_expires_at,
+          snapshot_purged_at, removed_file_path
+        FROM user_reports;
+
+        CREATE TABLE moderation_audit_log_comment_migration (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          report_id INTEGER REFERENCES user_reports_comment_migration(id) ON DELETE SET NULL,
+          action TEXT NOT NULL,
+          target_type TEXT NOT NULL,
+          target_id TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        INSERT INTO moderation_audit_log_comment_migration (
+          id, admin_id, report_id, action, target_type, target_id, reason, created_at
+        )
+        SELECT id, admin_id, report_id, action, target_type, target_id, reason, created_at
+        FROM moderation_audit_log;
+
+        DROP TABLE moderation_audit_log;
+        DROP TABLE user_reports;
+        ALTER TABLE user_reports_comment_migration RENAME TO user_reports;
+        ALTER TABLE moderation_audit_log_comment_migration RENAME TO moderation_audit_log;
+
+        CREATE UNIQUE INDEX user_reports_reporter_target_unique_idx
+          ON user_reports(reporter_id, target_type, target_id);
+        CREATE INDEX user_reports_queue_idx
+          ON user_reports(status, created_at DESC, id DESC);
+        CREATE INDEX user_reports_target_user_idx
+          ON user_reports(target_user_id, created_at DESC);
+        CREATE INDEX moderation_audit_log_created_at_idx
+          ON moderation_audit_log(created_at DESC, id DESC);
+        INSERT INTO schema_migrations (name) VALUES ('comment_reporting_v1');
+      `);
+    })();
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Comment-report migration left invalid foreign-key references.');
+  }
+}
+
+ensureCommentReportingSchema();
+
+function ensureMessagingGallerySchema() {
+  const migrationName = 'messaging_gallery_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  if (applied) return;
+
+  createDatabaseBackup('messaging and gallery persistence migration');
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE messages (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        from_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        from_identity_id INTEGER REFERENCES profile_identities(id) ON DELETE SET NULL,
+        sender_name TEXT NOT NULL,
+        to_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        to_identity_id INTEGER REFERENCES profile_identities(id) ON DELETE SET NULL,
+        recipient_name TEXT NOT NULL,
+        text TEXT NOT NULL DEFAULT '',
+        image_url TEXT,
+        ai_match INTEGER NOT NULL DEFAULT 0 CHECK (ai_match IN (0, 1)),
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX messages_from_time_idx
+        ON messages(from_user_id, created_at, id);
+      CREATE INDEX messages_to_time_idx
+        ON messages(to_user_id, created_at, id);
+      CREATE INDEX messages_match_recipient_idx
+        ON messages(to_user_id, ai_match, created_at, id);
+      CREATE INDEX messages_image_url_idx
+        ON messages(image_url) WHERE image_url IS NOT NULL;
+      CREATE INDEX messages_from_conversation_idx
+        ON messages(from_user_id, to_user_id, created_at, id);
+      CREATE INDEX messages_to_conversation_idx
+        ON messages(to_user_id, from_user_id, created_at, id);
+
+      CREATE TABLE creator_photos (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        file_name TEXT NOT NULL UNIQUE,
+        owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        identity_id INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (identity_id, owner_id)
+          REFERENCES profile_identities(id, account_id) ON DELETE CASCADE
+      );
+      CREATE INDEX creator_photos_owner_time_idx
+        ON creator_photos(owner_id, created_at, id);
+      CREATE INDEX creator_photos_identity_time_idx
+        ON creator_photos(identity_id, created_at, id);
+
+      CREATE TABLE chat_uploads (
+        file_name TEXT PRIMARY KEY,
+        owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX chat_uploads_owner_time_idx
+        ON chat_uploads(owner_id, created_at, file_name);
+
+      INSERT INTO schema_migrations (name) VALUES ('messaging_gallery_v1');
+    `);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Messaging/gallery migration left invalid foreign-key references.');
+  }
+}
+
+ensureMessagingGallerySchema();
+
+function ensureCommunityEventsSchema() {
+  const migrationName = 'community_events_polls_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  if (applied) return;
+
+  createDatabaseBackup('community events and polls migration');
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE campus_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        identity_id INTEGER NOT NULL,
+        identity_type TEXT NOT NULL CHECK (identity_type IN ('personal', 'creator')),
+        title TEXT NOT NULL CHECK (length(trim(title)) BETWEEN 1 AND 120),
+        details TEXT NOT NULL DEFAULT '' CHECK (length(details) <= 1000),
+        starts_at INTEGER NOT NULL,
+        venue TEXT NOT NULL CHECK (length(trim(venue)) BETWEEN 1 AND 160),
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (identity_id, identity_type)
+          REFERENCES profile_identities(id, identity_type) ON DELETE CASCADE
+      );
+      CREATE INDEX campus_events_created_idx
+        ON campus_events(created_at DESC, id DESC);
+      CREATE INDEX campus_events_owner_idx
+        ON campus_events(owner_id, created_at DESC);
+
+      CREATE TABLE campus_event_rsvps (
+        event_id INTEGER NOT NULL REFERENCES campus_events(id) ON DELETE CASCADE,
+        account_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (event_id, account_id)
+      );
+      CREATE INDEX campus_event_rsvps_account_idx
+        ON campus_event_rsvps(account_id, event_id);
+
+      CREATE TABLE feed_polls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        identity_id INTEGER NOT NULL,
+        identity_type TEXT NOT NULL CHECK (identity_type IN ('personal', 'creator')),
+        question TEXT NOT NULL CHECK (length(trim(question)) BETWEEN 1 AND 280),
+        closes_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        FOREIGN KEY (identity_id, identity_type)
+          REFERENCES profile_identities(id, identity_type) ON DELETE CASCADE
+      );
+      CREATE INDEX feed_polls_created_idx
+        ON feed_polls(created_at DESC, id DESC);
+      CREATE INDEX feed_polls_owner_idx ON feed_polls(owner_id, created_at DESC);
+
+      CREATE TABLE feed_poll_options (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        poll_id INTEGER NOT NULL REFERENCES feed_polls(id) ON DELETE CASCADE,
+        label TEXT NOT NULL CHECK (length(trim(label)) BETWEEN 1 AND 100),
+        position INTEGER NOT NULL CHECK (position >= 0),
+        UNIQUE (poll_id, position),
+        UNIQUE (poll_id, label COLLATE NOCASE),
+        UNIQUE (id, poll_id)
+      );
+
+      CREATE TABLE feed_poll_votes (
+        poll_id INTEGER NOT NULL REFERENCES feed_polls(id) ON DELETE CASCADE,
+        option_id INTEGER NOT NULL,
+        account_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (poll_id, account_id),
+        FOREIGN KEY (option_id, poll_id)
+          REFERENCES feed_poll_options(id, poll_id) ON DELETE CASCADE
+      );
+      CREATE INDEX feed_poll_votes_option_idx
+        ON feed_poll_votes(poll_id, option_id);
+
+      INSERT INTO schema_migrations (name) VALUES ('community_events_polls_v1');
+    `);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Community events migration left invalid foreign-key references.');
+  }
+}
+
+ensureCommunityEventsSchema();
+
+db.exec(`
+  CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique_idx
+    ON users(email COLLATE NOCASE);
+
+  CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS email_verification_codes (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 5),
+    last_sent_at INTEGER NOT NULL
+  );
+`);
 
 const statements = {
   insertUser: db.prepare(`
-    INSERT INTO users (username, password_hash, role, spot, phone)
-    VALUES (@username, @password_hash, @role, @spot, @phone)
+    INSERT INTO users (username, email, password_hash, role, spot, phone)
+    VALUES (@username, @email, @password_hash, @role, @spot, @phone)
+  `),
+  setPersonalMapVisibility: db.prepare(`
+    UPDATE profile_identities
+    SET show_on_map = ?
+    WHERE id = ? AND account_id = ? AND identity_type = 'personal'
+  `),
+  updatePersonalProfile: db.prepare(`
+    UPDATE users
+    SET spot = @spot, bio = @bio
+    WHERE id = @id
+  `),
+  findPersonalDisplayName: db.prepare(`
+    SELECT spot FROM users WHERE id = ?
+  `),
+  findCreatorDisplayName: db.prepare(`
+    SELECT business_name FROM creator_profiles WHERE user_id = ?
+  `),
+  incrementProfileNameChangeDay: db.prepare(`
+    INSERT INTO profile_name_change_days (user_id, utc_date, change_count)
+    VALUES (@user_id, @utc_date, 1)
+    ON CONFLICT(user_id, utc_date) DO UPDATE SET
+      change_count = change_count + 1
+    WHERE change_count < 3
+  `),
+  updateCreatorProfileBasics: db.prepare(`
+    UPDATE creator_profiles
+    SET business_name = @business_name,
+        business_name_key = @business_name_key,
+        bio = @bio
+    WHERE user_id = @user_id
+  `),
+  findByLoginIdentifier: db.prepare(`
+    SELECT id, username, email, email_verified, password_hash, role, spot, phone, bio,
+           verified, allow_gemini, hourly_rate, accept_bookings,
+           face_match_opt_in, age_confirmed_at,
+           (profile_photo <> '') AS has_profile_photo, created_at
+    FROM users
+    WHERE username = @identifier COLLATE NOCASE
+       OR email = @identifier COLLATE NOCASE
+    LIMIT 1
+  `),
+  confirmUserAge: db.prepare(`
+    UPDATE users
+    SET age_confirmed_at = @confirmed_at
+    WHERE id = @id AND (age_confirmed_at IS NULL OR age_confirmed_at <= 0)
+  `),
+  findByEmail: db.prepare(`
+    SELECT id, email, email_verified
+    FROM users
+    WHERE email = ? COLLATE NOCASE
+  `),
+  setUserEmail: db.prepare(`
+    UPDATE users
+    SET email = @email, email_verified = 0, verified_at = NULL
+    WHERE id = @id AND (email IS NULL OR email = '')
+  `),
+  setPendingUserEmail: db.prepare(`
+    UPDATE users
+    SET email = @email, email_verified = 0, verified_at = NULL
+    WHERE id = @id AND email IS NOT NULL AND email <> '' AND email_verified = 0
+  `),
+  invalidateEmailVerificationCode: db.prepare(`
+    INSERT INTO email_verification_codes (
+      user_id, code_hash, salt, expires_at, attempts, last_sent_at
+    )
+    VALUES (@user_id, 'invalidated', 'invalidated', @expires_at, 5, @last_sent_at)
+    ON CONFLICT(user_id) DO UPDATE SET
+      code_hash = 'invalidated',
+      salt = 'invalidated',
+      expires_at = excluded.expires_at,
+      attempts = 5,
+      last_sent_at = excluded.last_sent_at
+  `),
+  setPasswordHash: db.prepare('UPDATE users SET password_hash = ? WHERE id = ?'),
+  findPasswordHash: db.prepare('SELECT password_hash FROM users WHERE id = ?'),
+  updatePasswordAndDeleteOtherSessions: db.prepare(`
+    UPDATE users SET password_hash = @password_hash WHERE id = @user_id
+  `),
+  deleteOtherSessions: db.prepare(`
+    DELETE FROM sessions WHERE user_id = ? AND id <> ?
+  `),
+  setFaceMatchOptIn: db.prepare(`
+    UPDATE users SET face_match_opt_in = ?,
+      face_id = CASE WHEN ? = 1 THEN face_id ELSE '' END
+    WHERE id = ?
+  `),
+  isFaceMatchOptedIn: db.prepare(`
+    SELECT face_match_opt_in FROM users WHERE id = ?
+  `),
+  setCreatorMessagePolicy: db.prepare(`
+    UPDATE creator_profiles SET message_policy = ? WHERE user_id = ?
+  `),
+  findNotificationPreferences: db.prepare(`
+    SELECT messages, bookings, likes, comments
+    FROM notification_preferences WHERE user_id = ?
+  `),
+  saveNotificationPreferences: db.prepare(`
+    INSERT INTO notification_preferences (user_id, messages, bookings, likes, comments)
+    VALUES (@user_id, @messages, @bookings, @likes, @comments)
+    ON CONFLICT(user_id) DO UPDATE SET
+      messages = excluded.messages,
+      bookings = excluded.bookings,
+      likes = excluded.likes,
+      comments = excluded.comments
+  `),
+  insertUserBlock: db.prepare(`
+    INSERT OR IGNORE INTO user_blocks (blocker_id, blocked_id, created_at)
+    VALUES (?, ?, ?)
+  `),
+  deleteUserBlock: db.prepare(`
+    DELETE FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
+  `),
+  listBlockedUsers: db.prepare(`
+    SELECT users.id, users.username, users.spot
+    FROM user_blocks
+    JOIN users ON users.id = user_blocks.blocked_id
+    WHERE user_blocks.blocker_id = ?
+    ORDER BY users.username COLLATE NOCASE, users.id
+  `),
+  areUsersBlocked: db.prepare(`
+    SELECT 1 FROM user_blocks
+    WHERE (blocker_id = ? AND blocked_id = ?)
+       OR (blocker_id = ? AND blocked_id = ?)
+    LIMIT 1
+  `),
+  hasAcceptedBookingBetween: db.prepare(`
+    SELECT 1 FROM bookings
+    WHERE status = 'accepted'
+      AND ((client_id = @first_id AND photographer_id = @second_id)
+        OR (client_id = @second_id AND photographer_id = @first_id))
+    LIMIT 1
+  `),
+  hasFutureAcceptedBooking: db.prepare(`
+    SELECT 1 FROM bookings
+    WHERE status = 'accepted' AND completed_at IS NULL
+      AND (client_id = @user_id OR photographer_id = @user_id)
+      AND (
+        event_date > strftime('%Y-%m-%d', 'now')
+        OR (event_date = strftime('%Y-%m-%d', 'now')
+          AND event_time > strftime('%H:%M', 'now'))
+      )
+    LIMIT 1
+  `),
+  listOwnedFilesForAccount: db.prepare(`
+    SELECT 'avatar' AS kind, profile_photo AS file_name
+    FROM users WHERE id = ? AND profile_photo <> ''
+    UNION ALL
+    SELECT 'creator-avatar', profile_photo
+    FROM creator_profiles WHERE user_id = ? AND profile_photo <> ''
+    UNION ALL
+    SELECT 'post', photo_filename
+    FROM posts WHERE owner_id = ?
+    UNION ALL
+    SELECT 'upload', file_name
+    FROM creator_photos WHERE owner_id = ?
+    UNION ALL
+    SELECT 'upload', file_name
+    FROM chat_uploads WHERE owner_id = ?
+  `),
+  deleteAccount: db.prepare(`
+    DELETE FROM users WHERE id = ? AND (role IS NULL OR role <> 'admin')
+  `),
+  upsertPasswordResetToken: db.prepare(`
+    INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, created_at)
+    VALUES (@user_id, @token_hash, @expires_at, @created_at)
+    ON CONFLICT(user_id) DO UPDATE SET
+      token_hash = excluded.token_hash,
+      expires_at = excluded.expires_at,
+      created_at = excluded.created_at
+  `),
+  findValidPasswordResetToken: db.prepare(`
+    SELECT tokens.user_id
+    FROM password_reset_tokens AS tokens
+    JOIN users ON users.id = tokens.user_id
+    WHERE tokens.token_hash = ? AND tokens.expires_at > ?
+      AND users.email_verified = 1
+  `),
+  deletePasswordResetToken: db.prepare('DELETE FROM password_reset_tokens WHERE user_id = ?'),
+  deletePasswordResetTokenByHash: db.prepare(
+    'DELETE FROM password_reset_tokens WHERE token_hash = ?',
+  ),
+  upsertEmailVerificationCode: db.prepare(`
+    INSERT INTO email_verification_codes (
+      user_id, code_hash, salt, expires_at, attempts, last_sent_at
+    )
+    VALUES (@user_id, @code_hash, @salt, @expires_at, 0, @last_sent_at)
+    ON CONFLICT(user_id) DO UPDATE SET
+      code_hash = excluded.code_hash,
+      salt = excluded.salt,
+      expires_at = excluded.expires_at,
+      attempts = 0,
+      last_sent_at = excluded.last_sent_at
+  `),
+  upsertPendingRegistration: db.prepare(`
+    INSERT INTO pending_registrations (
+      email, username, password_hash, phone, flow_token_hash, existing_email,
+      age_confirmed_at, code_hash, salt, code_expires_at, attempts, last_sent_at,
+      expires_at, created_at
+    )
+    VALUES (
+      @email, @username, @password_hash, @phone, @flow_token_hash, @existing_email,
+      @age_confirmed_at, @code_hash, @salt, @code_expires_at, @attempts, @last_sent_at,
+      @expires_at, @created_at
+    )
+    ON CONFLICT(email) DO UPDATE SET
+      username = excluded.username,
+      password_hash = excluded.password_hash,
+      phone = excluded.phone,
+      flow_token_hash = excluded.flow_token_hash,
+      existing_email = excluded.existing_email,
+      age_confirmed_at = excluded.age_confirmed_at,
+      code_hash = excluded.code_hash,
+      salt = excluded.salt,
+      code_expires_at = excluded.code_expires_at,
+      attempts = excluded.attempts,
+      last_sent_at = COALESCE(excluded.last_sent_at, pending_registrations.last_sent_at),
+      expires_at = excluded.expires_at,
+      created_at = excluded.created_at
+  `),
+  findPendingRegistrationByEmail: db.prepare(`
+    SELECT email, username, password_hash, phone, flow_token_hash,
+           existing_email, age_confirmed_at, code_hash, salt, code_expires_at, attempts, last_sent_at,
+           expires_at, created_at
+    FROM pending_registrations
+    WHERE email = ? COLLATE NOCASE
+  `),
+  findPendingRegistrationByUsername: db.prepare(`
+    SELECT email FROM pending_registrations
+    WHERE username = ? COLLATE NOCASE
+  `),
+  findPendingRegistrationByFlowTokenHash: db.prepare(`
+    SELECT email, username, password_hash, phone, flow_token_hash,
+           existing_email, age_confirmed_at, code_hash, salt, code_expires_at, attempts, last_sent_at,
+           expires_at, created_at
+    FROM pending_registrations
+    WHERE flow_token_hash = ?
+  `),
+  updatePendingRegistrationCode: db.prepare(`
+    UPDATE pending_registrations
+    SET code_hash = ?, salt = ?, code_expires_at = ?,
+        attempts = 0, last_sent_at = ?
+    WHERE flow_token_hash = ?
+  `),
+  touchPendingRegistrationSend: db.prepare(`
+    UPDATE pending_registrations
+    SET last_sent_at = ?
+    WHERE flow_token_hash = ?
+  `),
+  updatePendingRegistrationEmail: db.prepare(`
+    UPDATE pending_registrations
+    SET email = ?, existing_email = ?, code_hash = NULL, salt = NULL,
+        code_expires_at = NULL, attempts = 0
+    WHERE flow_token_hash = ?
+  `),
+  incrementPendingRegistrationAttempt: db.prepare(`
+    UPDATE pending_registrations
+    SET attempts = attempts + 1
+    WHERE flow_token_hash = ? AND attempts = ? AND expires_at > ?
+  `),
+  deleteExpiredPendingRegistrations: db.prepare(`
+    DELETE FROM pending_registrations WHERE expires_at <= ?
+  `),
+  deletePendingRegistrationByFlowTokenHash: db.prepare(`
+    DELETE FROM pending_registrations WHERE flow_token_hash = ?
+  `),
+  insertVerifiedUser: db.prepare(`
+    INSERT INTO users (
+      username, email, email_verified, verified_at, password_hash,
+      role, spot, phone, age_confirmed_at
+    )
+    VALUES (
+      @username, @email, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+      @password_hash, NULL, @username, @phone, @age_confirmed_at
+    )
+  `),
+  findEmailVerificationCode: db.prepare(`
+    SELECT user_id, code_hash, salt, expires_at, attempts, last_sent_at
+    FROM email_verification_codes
+    WHERE user_id = ?
+  `),
+  incrementEmailVerificationAttempt: db.prepare(`
+    UPDATE email_verification_codes
+    SET attempts = attempts + 1
+    WHERE user_id = ? AND attempts = ? AND expires_at > ?
+  `),
+  deleteEmailVerificationCode: db.prepare(
+    'DELETE FROM email_verification_codes WHERE user_id = ?',
+  ),
+  markEmailVerified: db.prepare(`
+    UPDATE users
+    SET email_verified = 1,
+        verified_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE id = ? AND email IS NOT NULL AND email <> '' AND email_verified = 0
+  `),
+  deleteSessionsForUser: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
+  setUserRole: db.prepare(`
+    UPDATE users
+    SET role = ?
+    WHERE id = ? AND role IS NULL
   `),
   findByUsername: db.prepare(`
-    SELECT id, username, password_hash, role, spot, phone, bio,
+    SELECT id, username, email, email_verified, password_hash, role, spot, phone, bio,
            verified, allow_gemini, hourly_rate, accept_bookings,
            (profile_photo <> '') AS has_profile_photo, created_at
     FROM users
     WHERE username = ?
   `),
   findById: db.prepare(`
-    SELECT id, username, role, spot, phone, bio, verified, allow_gemini,
-           hourly_rate, accept_bookings, (profile_photo <> '') AS has_profile_photo,
+    SELECT id, username, email, email_verified, role, spot, phone, bio, verified, allow_gemini,
+           hourly_rate, accept_bookings, face_match_opt_in,
+           (profile_photo <> '') AS has_profile_photo,
            created_at
     FROM users
     WHERE id = ?
@@ -94,19 +1451,508 @@ const statements = {
     WHERE id = @id
   `),
   setProfilePhoto: db.prepare('UPDATE users SET profile_photo = @profile_photo WHERE id = @id'),
+  setCreatorProfilePhoto: db.prepare(
+    'UPDATE creator_profiles SET profile_photo = ? WHERE user_id = ?',
+  ),
+  updateUserPhone: db.prepare('UPDATE users SET phone = ? WHERE id = ?'),
+  updateUserAllowGemini: db.prepare('UPDATE users SET allow_gemini = ? WHERE id = ?'),
   getProfilePhoto: db.prepare('SELECT profile_photo FROM users WHERE id = ?'),
   insertSession: db.prepare(`
-    INSERT INTO sessions (id, user_id, expires_at)
-    VALUES (@id, @user_id, @expires_at)
+    INSERT INTO sessions (id, user_id, active_identity_id, expires_at)
+    VALUES (
+      @id,
+      @user_id,
+      COALESCE(
+        @active_identity_id,
+        (SELECT id FROM profile_identities
+         WHERE account_id = @user_id AND identity_type = 'personal')
+      ),
+      @expires_at
+    )
   `),
   findSession: db.prepare(`
-    SELECT s.id, s.user_id, s.expires_at,
+    SELECT s.id, s.user_id, s.active_identity_id, s.expires_at,
            u.id AS user_id_value, u.username, u.role, u.spot, u.phone,
-           u.bio, u.verified, u.allow_gemini, u.hourly_rate, u.accept_bookings,
-           (u.profile_photo <> '') AS has_profile_photo, u.created_at
+           u.email, u.email_verified, u.verified_at, u.age_confirmed_at,
+           u.bio, u.verified, u.allow_gemini, u.face_match_opt_in,
+           u.hourly_rate, u.accept_bookings,
+           (u.profile_photo <> '') AS has_profile_photo, u.created_at,
+           i.identity_type AS active_identity_type,
+           i.show_on_map AS personal_map_visible,
+           cp.business_name AS creator_business_name,
+           cp.category AS creator_category,
+           cp.profile_photo AS creator_profile_photo,
+           cp.bio AS creator_bio,
+           cp.hourly_rate AS creator_hourly_rate_minor,
+           cp.gear AS creator_gear,
+           cp.accept_bookings AS creator_accept_bookings,
+           cp.message_policy AS creator_message_policy
     FROM sessions s
     JOIN users u ON u.id = s.user_id
+    JOIN profile_identities i
+      ON i.id = s.active_identity_id AND i.account_id = u.id
+    LEFT JOIN creator_profiles cp
+      ON cp.identity_id = i.id AND i.identity_type = 'creator'
     WHERE s.id = ? AND s.expires_at > ?
+  `),
+  findPersonalIdentityByAccountId: db.prepare(`
+    SELECT id, account_id, identity_type, show_on_map
+    FROM profile_identities
+    WHERE account_id = ? AND identity_type = 'personal'
+  `),
+  findIdentityById: db.prepare(`
+    SELECT i.id, i.account_id, i.identity_type, u.username, u.spot, u.profile_photo,
+           cp.business_name, cp.category, cp.profile_photo AS creator_profile_photo
+    FROM profile_identities i
+    JOIN users u ON u.id = i.account_id
+    LEFT JOIN creator_profiles cp
+      ON cp.identity_id = i.id AND i.identity_type = 'creator'
+    WHERE i.id = ?
+  `),
+  findCreatorProfileByUserId: db.prepare(`
+    SELECT identity_id, user_id, business_name, category, profile_photo,
+           bio, hourly_rate, accept_bookings, gear, message_policy, created_at
+    FROM creator_profiles WHERE user_id = ?
+  `),
+  findCreatorProfileByIdentityId: db.prepare(`
+    SELECT identity_id, user_id, business_name, category, profile_photo,
+           bio, hourly_rate, accept_bookings, gear, message_policy, created_at
+    FROM creator_profiles WHERE identity_id = ?
+  `),
+  isCreatorBusinessNameAvailable: db.prepare(`
+    SELECT 1 FROM creator_profiles
+    WHERE business_name_key = @business_name_key AND user_id <> @user_id
+    LIMIT 1
+  `),
+  insertIdentity: db.prepare(`
+    INSERT INTO profile_identities (account_id, identity_type)
+    VALUES (?, ?)
+  `),
+  insertCreatorProfile: db.prepare(`
+    INSERT INTO creator_profiles (
+      identity_id, user_id, business_name, business_name_key,
+      profile_photo, category, bio, hourly_rate, accept_bookings, gear
+    )
+    VALUES (
+      @identity_id, @user_id, @business_name, @business_name_key,
+      @profile_photo, @category, @bio, @hourly_rate, @accept_bookings, @gear
+    )
+  `),
+  updateCreatorProfile: db.prepare(`
+    UPDATE creator_profiles
+    SET business_name = @business_name,
+        business_name_key = @business_name_key,
+        profile_photo = @profile_photo,
+        category = @category,
+        bio = @bio,
+        hourly_rate = @hourly_rate,
+        accept_bookings = @accept_bookings,
+        gear = @gear
+    WHERE user_id = @user_id
+  `),
+  updateCreatorBookingAcceptance: db.prepare(`
+    UPDATE creator_profiles
+    SET accept_bookings = ?
+    WHERE user_id = ?
+  `),
+  setSessionIdentity: db.prepare(`
+    UPDATE sessions
+    SET active_identity_id = ?
+    WHERE id = ? AND user_id = ?
+  `),
+  findIdentityForAccount: db.prepare(`
+    SELECT id, account_id, identity_type
+    FROM profile_identities
+    WHERE id = ? AND account_id = ?
+  `),
+  findSessionIdentityType: db.prepare(`
+    SELECT profile_identities.id AS identity_id, profile_identities.identity_type
+    FROM sessions
+    JOIN profile_identities ON profile_identities.id = sessions.active_identity_id
+    WHERE sessions.id = ? AND sessions.user_id = ?
+  `),
+  requireCreatorAvailabilityToggle: db.prepare(`
+    INSERT INTO creator_location_controls (user_id, require_availability_toggle)
+    VALUES (?, 1)
+    ON CONFLICT(user_id) DO UPDATE SET require_availability_toggle = 1
+  `),
+  setCreatorAvailabilityToggleRequired: db.prepare(`
+    INSERT INTO creator_location_controls (user_id, require_availability_toggle)
+    VALUES (?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET
+      require_availability_toggle = excluded.require_availability_toggle
+  `),
+  creatorAvailabilityToggleRequired: db.prepare(`
+    SELECT require_availability_toggle
+    FROM creator_location_controls WHERE user_id = ?
+  `),
+  updateCreatorRole: db.prepare(`
+    UPDATE users SET role = 'photographer'
+    WHERE id = ? AND role <> 'admin'
+  `),
+  insertPost: db.prepare(`
+    INSERT INTO posts (
+      owner_id, identity_id, identity_type, photo_filename, caption, preset
+    )
+    VALUES (
+      @owner_id, @identity_id, @identity_type, @photo_filename, @caption, @preset
+    )
+  `),
+  getPostInteractionSummary: db.prepare(`
+    SELECT
+      (SELECT COUNT(*) FROM post_likes l
+       JOIN profile_identities actor ON actor.id = l.actor_identity_id
+       WHERE l.post_id = p.id
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks b
+           WHERE (b.blocker_id = @viewer_id AND b.blocked_id = actor.account_id)
+              OR (b.blocker_id = actor.account_id AND b.blocked_id = @viewer_id)
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM account_suspensions s
+           WHERE s.user_id = actor.account_id AND s.status = 'active'
+             AND (s.ends_at IS NULL OR s.ends_at > @now)
+         )) AS like_count,
+      EXISTS (
+        SELECT 1 FROM post_likes l
+        WHERE l.post_id = p.id AND l.actor_identity_id = @identity_id
+      ) AS viewer_liked,
+      (SELECT COUNT(*) FROM post_comments c
+       JOIN profile_identities actor ON actor.id = c.actor_identity_id
+       WHERE c.post_id = p.id
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks b
+           WHERE (b.blocker_id = @viewer_id AND b.blocked_id = actor.account_id)
+              OR (b.blocker_id = actor.account_id AND b.blocked_id = @viewer_id)
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM account_suspensions s
+           WHERE s.user_id = actor.account_id AND s.status = 'active'
+             AND (s.ends_at IS NULL OR s.ends_at > @now)
+         )) AS comment_count
+    FROM posts p
+    WHERE p.id = @post_id
+  `),
+  insertPostLike: db.prepare(`
+    INSERT OR IGNORE INTO post_likes (post_id, actor_identity_id, actor_identity_type)
+    VALUES (@post_id, @identity_id, @identity_type)
+  `),
+  deletePostLike: db.prepare(`
+    DELETE FROM post_likes WHERE post_id = ? AND actor_identity_id = ?
+  `),
+  listPostComments: db.prepare(`
+    SELECT c.id, c.post_id, c.actor_identity_id, c.actor_identity_type,
+           c.body, c.created_at, actor.account_id
+    FROM post_comments c
+    JOIN profile_identities actor ON actor.id = c.actor_identity_id
+    WHERE c.post_id = @post_id
+      AND NOT EXISTS (
+        SELECT 1 FROM user_blocks b
+        WHERE (b.blocker_id = @viewer_id AND b.blocked_id = actor.account_id)
+           OR (b.blocker_id = actor.account_id AND b.blocked_id = @viewer_id)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM account_suspensions s
+        WHERE s.user_id = actor.account_id AND s.status = 'active'
+          AND (s.ends_at IS NULL OR s.ends_at > @now)
+      )
+    ORDER BY c.created_at, c.id
+    LIMIT 100
+  `),
+  insertPostComment: db.prepare(`
+    INSERT INTO post_comments (
+      post_id, actor_identity_id, actor_identity_type, body
+    )
+    VALUES (@post_id, @identity_id, @identity_type, @body)
+  `),
+  findPostComment: db.prepare(`
+    SELECT c.id, c.post_id, c.actor_identity_id, c.actor_identity_type,
+           c.body, c.created_at, actor.account_id AS comment_owner_id,
+           p.owner_id AS post_owner_id, p.caption AS post_caption,
+           p.photo_filename, p.removed_at AS post_removed_at
+    FROM post_comments c
+    JOIN profile_identities actor ON actor.id = c.actor_identity_id
+    JOIN posts p ON p.id = c.post_id
+    WHERE c.id = ?
+  `),
+  deletePostCommentForAccount: db.prepare(`
+    DELETE FROM post_comments
+    WHERE id = ? AND actor_identity_id IN (
+      SELECT id FROM profile_identities WHERE account_id = ?
+    )
+  `),
+  deletePostComment: db.prepare('DELETE FROM post_comments WHERE id = ?'),
+  insertCampusEvent: db.prepare(`
+    INSERT INTO campus_events (
+      owner_id, identity_id, identity_type, title, details, starts_at, venue, created_at
+    )
+    VALUES (
+      @owner_id, @identity_id, @identity_type, @title, @details, @starts_at, @venue, @created_at
+    )
+  `),
+  findCampusEvent: db.prepare(`
+    SELECT id, owner_id, identity_id, identity_type, title, details, starts_at, venue, created_at
+    FROM campus_events WHERE id = ?
+  `),
+  listCampusEvents: db.prepare(`
+    SELECT e.id, e.owner_id, e.identity_id, e.identity_type, e.title, e.details,
+           e.starts_at, e.venue, e.created_at,
+           (SELECT COUNT(*) FROM campus_event_rsvps r
+            WHERE r.event_id = e.id) AS going_count,
+           EXISTS (
+             SELECT 1 FROM campus_event_rsvps r
+             WHERE r.event_id = e.id AND r.account_id = @viewer_id
+           ) AS viewer_going
+    FROM campus_events e
+    WHERE NOT EXISTS (
+        SELECT 1 FROM account_suspensions s
+        WHERE s.user_id = e.owner_id AND s.status = 'active'
+          AND (s.ends_at IS NULL OR s.ends_at > @now)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM user_blocks b
+        WHERE (b.blocker_id = @viewer_id AND b.blocked_id = e.owner_id)
+           OR (b.blocker_id = e.owner_id AND b.blocked_id = @viewer_id)
+      )
+      AND (@identity_type IS NULL OR e.identity_type = @identity_type)
+    ORDER BY e.created_at DESC, e.id DESC
+    LIMIT @limit
+  `),
+  insertEventRsvp: db.prepare(`
+    INSERT OR IGNORE INTO campus_event_rsvps (event_id, account_id, created_at)
+    VALUES (@event_id, @account_id, @created_at)
+  `),
+  deleteEventRsvp: db.prepare(`
+    DELETE FROM campus_event_rsvps WHERE event_id = ? AND account_id = ?
+  `),
+  insertFeedPoll: db.prepare(`
+    INSERT INTO feed_polls (
+      owner_id, identity_id, identity_type, question, closes_at, created_at
+    )
+    VALUES (
+      @owner_id, @identity_id, @identity_type, @question, @closes_at, @created_at
+    )
+  `),
+  insertFeedPollOption: db.prepare(`
+    INSERT INTO feed_poll_options (poll_id, label, position)
+    VALUES (@poll_id, @label, @position)
+  `),
+  findFeedPoll: db.prepare(`
+    SELECT id, owner_id, identity_id, identity_type, question, closes_at, created_at
+    FROM feed_polls WHERE id = ?
+  `),
+  listFeedPolls: db.prepare(`
+    SELECT p.id, p.owner_id, p.identity_id, p.identity_type, p.question,
+           p.closes_at, p.created_at,
+           (SELECT option_id FROM feed_poll_votes v
+            WHERE v.poll_id = p.id AND v.account_id = @viewer_id) AS viewer_vote
+    FROM feed_polls p
+    WHERE NOT EXISTS (
+        SELECT 1 FROM account_suspensions s
+        WHERE s.user_id = p.owner_id AND s.status = 'active'
+          AND (s.ends_at IS NULL OR s.ends_at > @now)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM user_blocks b
+        WHERE (b.blocker_id = @viewer_id AND b.blocked_id = p.owner_id)
+           OR (b.blocker_id = p.owner_id AND b.blocked_id = @viewer_id)
+      )
+      AND (@identity_type IS NULL OR p.identity_type = @identity_type)
+    ORDER BY p.created_at DESC, p.id DESC
+    LIMIT @limit
+  `),
+  listFeedPollOptions: db.prepare(`
+    SELECT o.id, o.label, o.position,
+           (SELECT COUNT(*) FROM feed_poll_votes v
+            WHERE v.poll_id = o.poll_id AND v.option_id = o.id) AS vote_count
+    FROM feed_poll_options o
+    WHERE o.poll_id = ?
+    ORDER BY o.position, o.id
+  `),
+  findFeedPollOption: db.prepare(`
+    SELECT id, poll_id FROM feed_poll_options WHERE id = ? AND poll_id = ?
+  `),
+  upsertFeedPollVote: db.prepare(`
+    INSERT INTO feed_poll_votes (poll_id, option_id, account_id, created_at)
+    VALUES (@poll_id, @option_id, @account_id, @created_at)
+    ON CONFLICT(poll_id, account_id) DO UPDATE SET
+      option_id = excluded.option_id,
+      created_at = excluded.created_at
+  `),
+  insertMessage: db.prepare(`
+    INSERT INTO messages (
+      from_user_id, from_identity_id, sender_name,
+      to_user_id, to_identity_id, recipient_name,
+      text, image_url, ai_match, created_at
+    )
+    VALUES (
+      @from_user_id, @from_identity_id, @sender_name,
+      @to_user_id, @to_identity_id, @recipient_name,
+      @text, @image_url, @ai_match, @created_at
+    )
+  `),
+  findMessageById: db.prepare(`
+    SELECT id, from_user_id, from_identity_id, sender_name,
+           to_user_id, to_identity_id, recipient_name,
+           text, image_url, ai_match, created_at
+    FROM messages WHERE id = ?
+  `),
+  listMessagesForUser: db.prepare(`
+    SELECT id, from_user_id, from_identity_id, sender_name,
+           to_user_id, to_identity_id, recipient_name,
+           text, image_url, ai_match, created_at
+    FROM messages
+    WHERE (from_user_id = ? OR to_user_id = ?)
+      AND NOT EXISTS (
+        SELECT 1 FROM user_blocks
+        WHERE (blocker_id = messages.from_user_id AND blocked_id = messages.to_user_id)
+           OR (blocker_id = messages.to_user_id AND blocked_id = messages.from_user_id)
+      )
+    ORDER BY created_at DESC, id DESC
+    LIMIT ?
+  `),
+  listMessagesBetween: db.prepare(`
+    SELECT id, from_user_id, from_identity_id, sender_name,
+           to_user_id, to_identity_id, recipient_name,
+           text, image_url, ai_match, created_at
+    FROM messages
+    WHERE (
+      (from_user_id = @first_user_id AND to_user_id = @second_user_id)
+       OR (from_user_id = @second_user_id AND to_user_id = @first_user_id)
+    )
+      AND NOT EXISTS (
+        SELECT 1 FROM user_blocks
+        WHERE (blocker_id = messages.from_user_id AND blocked_id = messages.to_user_id)
+           OR (blocker_id = messages.to_user_id AND blocked_id = messages.from_user_id)
+      )
+    ORDER BY created_at DESC, id DESC
+    LIMIT @limit
+  `),
+  listAiMatchMessages: db.prepare(`
+    SELECT id, from_user_id, from_identity_id, sender_name,
+           to_user_id, to_identity_id, recipient_name,
+           text, image_url, ai_match, created_at
+    FROM messages
+    WHERE to_user_id = ? AND ai_match = 1 AND image_url IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM user_blocks
+        WHERE (blocker_id = messages.from_user_id AND blocked_id = messages.to_user_id)
+           OR (blocker_id = messages.to_user_id AND blocked_id = messages.from_user_id)
+      )
+    ORDER BY created_at DESC, id DESC
+    LIMIT ?
+  `),
+  findAiMatchMessage: db.prepare(`
+    SELECT id FROM messages
+    WHERE to_user_id = ? AND ai_match = 1 AND image_url = ?
+    LIMIT 1
+  `),
+  hasMessageWithImageForUser: db.prepare(`
+    SELECT 1 FROM messages
+    WHERE image_url = ? AND (from_user_id = ? OR to_user_id = ?)
+    LIMIT 1
+  `),
+  listMessagesWithImageForUser: db.prepare(`
+    SELECT from_user_id, to_user_id
+    FROM messages
+    WHERE image_url = ? AND (from_user_id = ? OR to_user_id = ?)
+  `),
+  listAdjacentMessages: db.prepare(`
+    SELECT id, from_user_id, from_identity_id, sender_name,
+           to_user_id, to_identity_id, recipient_name,
+           text, image_url, ai_match, created_at
+    FROM messages
+    WHERE (
+      from_user_id = @from_user_id AND to_user_id = @to_user_id
+    ) OR (
+      from_user_id = @to_user_id AND to_user_id = @from_user_id
+    )
+    ORDER BY created_at ASC, id ASC
+  `),
+  deleteMessage: db.prepare('DELETE FROM messages WHERE id = ?'),
+  insertCreatorPhoto: db.prepare(`
+    INSERT INTO creator_photos (file_name, owner_id, identity_id, created_at)
+    VALUES (@file_name, @owner_id, @identity_id, @created_at)
+  `),
+  findCreatorPhotoByFileName: db.prepare(`
+    SELECT id, file_name, owner_id, identity_id, created_at
+    FROM creator_photos WHERE file_name = ?
+  `),
+  listCreatorPhotosForOwner: db.prepare(`
+    SELECT id, file_name, owner_id, identity_id, created_at
+    FROM creator_photos
+    WHERE owner_id = ?
+    ORDER BY created_at DESC, id DESC
+  `),
+  listCreatorPhotosWithProfiles: db.prepare(`
+    SELECT photos.id, photos.file_name, photos.owner_id, photos.identity_id,
+           photos.created_at, profiles.business_name, profiles.category
+    FROM creator_photos AS photos
+    JOIN creator_profiles AS profiles ON profiles.identity_id = photos.identity_id
+    ORDER BY photos.created_at ASC, photos.id ASC
+  `),
+  deleteCreatorPhoto: db.prepare('DELETE FROM creator_photos WHERE file_name = ?'),
+  insertChatUpload: db.prepare(`
+    INSERT INTO chat_uploads (file_name, owner_id, created_at)
+    VALUES (@file_name, @owner_id, @created_at)
+  `),
+  findChatUploadByFileName: db.prepare(`
+    SELECT file_name, owner_id, created_at
+    FROM chat_uploads WHERE file_name = ?
+  `),
+  deleteChatUpload: db.prepare('DELETE FROM chat_uploads WHERE file_name = ?'),
+  findPostById: db.prepare(`
+    SELECT id, owner_id, identity_id, identity_type, photo_filename, caption, preset, created_at,
+           removed_at, removed_reason, removed_file_purged_at
+    FROM posts
+    WHERE id = ?
+  `),
+  listPosts: db.prepare(`
+    SELECT id, identity_id, identity_type, photo_filename, caption, preset, created_at
+    FROM posts
+    WHERE removed_at IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM account_suspensions s
+        WHERE s.user_id = posts.owner_id AND s.status = 'active'
+          AND (s.ends_at IS NULL OR s.ends_at > ?)
+      )
+      AND (? IS NULL OR NOT EXISTS (
+        SELECT 1 FROM user_blocks b
+        WHERE (b.blocker_id = ? AND b.blocked_id = posts.owner_id)
+           OR (b.blocker_id = posts.owner_id AND b.blocked_id = ?)
+      ))
+      AND (? IS NULL OR posts.identity_type = ?)
+    ORDER BY created_at DESC, id DESC
+    LIMIT ?
+  `),
+  listPostsForIdentity: db.prepare(`
+    SELECT id, identity_id, identity_type, photo_filename, caption, preset, created_at
+    FROM posts
+    WHERE identity_id = ? AND removed_at IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM account_suspensions s
+        WHERE s.user_id = posts.owner_id AND s.status = 'active'
+          AND (s.ends_at IS NULL OR s.ends_at > ?)
+      )
+    ORDER BY created_at DESC, id DESC
+    LIMIT ?
+  `),
+  countPostsForIdentity: db.prepare(`
+    SELECT COUNT(*) AS count FROM posts
+    WHERE identity_id = ? AND removed_at IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM account_suspensions s
+        JOIN profile_identities i ON i.account_id = s.user_id
+        WHERE i.id = posts.identity_id AND s.status = 'active'
+          AND (s.ends_at IS NULL OR s.ends_at > ?)
+      )
+  `),
+  getProfilePostCounts: db.prepare(`
+    SELECT i.identity_type, COUNT(p.id) AS count
+    FROM profile_identities i
+    LEFT JOIN posts p ON p.identity_id = i.id
+    WHERE i.account_id = ?
+    GROUP BY i.identity_type
   `),
   deleteSession: db.prepare('DELETE FROM sessions WHERE id = ?'),
   deleteExpiredSessions: db.prepare('DELETE FROM sessions WHERE expires_at <= ?'),
@@ -115,7 +1961,8 @@ const statements = {
   listClientsWithReferenceImage: db.prepare(`
     SELECT id, username, spot, face_id AS reference_image
     FROM users
-    WHERE role = 'client' AND face_id <> ''
+    WHERE role = 'client' AND email_verified = 1
+      AND face_match_opt_in = 1 AND face_id <> ''
     ORDER BY id
     LIMIT ?
   `),
@@ -125,13 +1972,13 @@ const statements = {
   `),
   findBookingById: db.prepare(`
     SELECT id, client_id, photographer_id, event_date, event_time, details,
-           status, created_at
+           status, completed_at, created_at
     FROM bookings
     WHERE id = ?
   `),
   listBookingsForPhotographer: db.prepare(`
     SELECT b.id, b.client_id, b.photographer_id, b.event_date, b.event_time,
-           b.details, b.status, b.created_at,
+           b.details, b.status, b.completed_at, b.created_at,
            c.spot AS client_spot, c.username AS client_username
     FROM bookings b
     JOIN users c ON c.id = b.client_id
@@ -141,10 +1988,12 @@ const statements = {
   `),
   listBookingsForClient: db.prepare(`
     SELECT b.id, b.client_id, b.photographer_id, b.event_date, b.event_time,
-           b.details, b.status, b.created_at,
-           p.spot AS photographer_spot, p.username AS photographer_username
+           b.details, b.status, b.completed_at, b.created_at,
+           COALESCE(cp.business_name, p.spot) AS photographer_spot,
+           p.username AS photographer_username
     FROM bookings b
     JOIN users p ON p.id = b.photographer_id
+    LEFT JOIN creator_profiles cp ON cp.user_id = p.id
     WHERE b.client_id = ?
     ORDER BY b.created_at DESC, b.id DESC
     LIMIT 100
@@ -154,9 +2003,285 @@ const statements = {
     SET status = @status
     WHERE id = @id AND photographer_id = @photographer_id AND status = 'pending'
   `),
+  completeBooking: db.prepare(`
+    UPDATE bookings
+    SET completed_at = @completed_at
+    WHERE id = @id AND photographer_id = @photographer_id
+      AND status = 'accepted' AND completed_at IS NULL
+  `),
+  isAccountSuspended: db.prepare(`
+    SELECT 1 FROM account_suspensions
+    WHERE user_id = ? AND status = 'active'
+      AND (ends_at IS NULL OR ends_at > ?)
+    LIMIT 1
+  `),
+  expireAccountSuspensions: db.prepare(`
+    UPDATE account_suspensions SET status = 'expired'
+    WHERE status = 'active' AND ends_at IS NOT NULL AND ends_at <= ?
+  `),
+  expireAccountSuspensionForUser: db.prepare(`
+    UPDATE account_suspensions SET status = 'expired'
+    WHERE user_id = ? AND status = 'active'
+      AND ends_at IS NOT NULL AND ends_at <= ?
+  `),
+  findSessionUserId: db.prepare('SELECT user_id FROM sessions WHERE id = ?'),
+  insertUserReport: db.prepare(`
+    INSERT OR IGNORE INTO user_reports (
+      reporter_id, reporter_display_name, target_type, target_id,
+      target_user_id, target_display_name, reason, note, snapshot_json,
+      evidence_path, created_at, snapshot_expires_at
+    )
+    VALUES (
+      @reporter_id, @reporter_display_name, @target_type, @target_id,
+      @target_user_id, @target_display_name, @reason, @note, @snapshot_json,
+      @evidence_path, @created_at, @snapshot_expires_at
+    )
+  `),
+  findUserReport: db.prepare(`
+    SELECT id, reporter_id, reporter_display_name, target_type, target_id,
+           target_user_id, target_display_name, reason, note, status,
+           snapshot_json, evidence_path, created_at, handled_by, handled_at,
+           resolution_note, resolved_at, snapshot_expires_at, snapshot_purged_at
+    FROM user_reports WHERE id = ?
+  `),
+  findDuplicateUserReport: db.prepare(`
+    SELECT id FROM user_reports
+    WHERE reporter_id = ? AND target_type = ? AND target_id = ?
+  `),
+  listUserReports: db.prepare(`
+    SELECT id, reporter_id, reporter_display_name, target_type, target_id,
+           target_user_id, target_display_name, reason, status, created_at,
+           handled_by, handled_at
+    FROM user_reports
+    WHERE (? IS NULL OR status = ?) AND (? IS NULL OR reason = ?)
+    ORDER BY created_at DESC, id DESC
+    LIMIT 200
+  `),
+  updateUserReportAction: db.prepare(`
+    UPDATE user_reports
+    SET status = @status, handled_by = @handled_by, handled_at = @handled_at,
+        resolution_note = @resolution_note, resolved_at = @resolved_at,
+        snapshot_expires_at = @snapshot_expires_at,
+        removed_file_path = @removed_file_path
+    WHERE id = @id AND status IN ('open', 'escalated')
+  `),
+  insertModerationAudit: db.prepare(`
+    INSERT INTO moderation_audit_log (
+      admin_id, report_id, action, target_type, target_id, reason, created_at
+    )
+    VALUES (
+      @admin_id, @report_id, @action, @target_type, @target_id, @reason, @created_at
+    )
+  `),
+  listModerationAudit: db.prepare(`
+    SELECT log.id, log.admin_id, log.report_id, users.username AS admin_display_name,
+           log.action, log.target_type, log.target_id, log.reason, log.created_at
+    FROM moderation_audit_log AS log
+    LEFT JOIN users ON users.id = log.admin_id
+    ORDER BY log.created_at DESC, log.id DESC
+    LIMIT 200
+  `),
+  insertAccountSuspension: db.prepare(`
+    INSERT INTO account_suspensions (
+      user_id, suspended_by, reason, suspended_at, ends_at, status
+    )
+    VALUES (@user_id, @suspended_by, @reason, @suspended_at, @ends_at, 'active')
+  `),
+  findActiveAccountSuspension: db.prepare(`
+    SELECT id, user_id, suspended_by, reason, suspended_at, ends_at, status
+    FROM account_suspensions
+    WHERE user_id = ? AND status = 'active'
+      AND (ends_at IS NULL OR ends_at > ?)
+    ORDER BY suspended_at DESC, id DESC
+    LIMIT 1
+  `),
+  updateAccountSuspensionStatus: db.prepare(`
+    UPDATE account_suspensions
+    SET status = @status, unsuspended_by = @unsuspended_by, unsuspended_at = @unsuspended_at
+    WHERE id = @id AND status = 'active'
+  `),
+  softRemovePost: db.prepare(`
+    UPDATE posts
+    SET removed_at = ?, removed_reason = ?
+    WHERE id = ? AND removed_at IS NULL
+  `),
+  listExpiredReportSnapshots: db.prepare(`
+    SELECT id, evidence_path FROM user_reports
+    WHERE snapshot_expires_at IS NOT NULL AND snapshot_expires_at <= ?
+      AND snapshot_json IS NOT NULL
+    ORDER BY id
+  `),
+  listRetainedModerationFiles: db.prepare(`
+    SELECT id, removed_file_path FROM user_reports
+    WHERE removed_file_path IS NOT NULL
+      AND (snapshot_expires_at IS NULL OR snapshot_expires_at > ?)
+    ORDER BY id
+  `),
+  listExpiredModerationFiles: db.prepare(`
+    SELECT id, removed_file_path FROM user_reports
+    WHERE removed_file_path IS NOT NULL
+      AND snapshot_expires_at IS NOT NULL AND snapshot_expires_at <= ?
+    ORDER BY id
+  `),
+  clearRemovedModerationFile: db.prepare(`
+    UPDATE user_reports SET removed_file_path = NULL
+    WHERE id = ? AND removed_file_path IS NOT NULL
+  `),
+  purgeReportSnapshot: db.prepare(`
+    UPDATE user_reports
+    SET snapshot_json = NULL, note = NULL, evidence_path = NULL,
+        snapshot_purged_at = ?
+    WHERE id = ? AND snapshot_json IS NOT NULL
+  `),
+  listExpiredRemovedPostFiles: db.prepare(`
+    SELECT id, photo_filename FROM posts
+    WHERE removed_at IS NOT NULL AND removed_at <= ? AND removed_file_purged_at IS NULL
+    ORDER BY id
+  `),
+  markRemovedPostFilePurged: db.prepare(`
+    UPDATE posts SET removed_file_purged_at = ?
+    WHERE id = ? AND removed_file_purged_at IS NULL
+  `),
+  deleteOldModerationAudit: db.prepare(`
+    DELETE FROM moderation_audit_log WHERE created_at <= ?
+  `),
 };
 
+function mapMessage(row) {
+  if (!row) return null;
+  const senderIdentity = row.from_identity_id
+    ? statements.findIdentityById.get(row.from_identity_id)
+    : null;
+  const recipientIdentity = row.to_identity_id
+    ? statements.findIdentityById.get(row.to_identity_id)
+    : null;
+  const senderAccount = statements.findById.get(row.from_user_id);
+  const recipientAccount = statements.findById.get(row.to_user_id);
+  const liveName = (identity, account) => identity?.identity_type === 'creator'
+    ? identity.business_name
+    : account?.spot || account?.username || 'Gallery member';
+  const senderName = liveName(senderIdentity, senderAccount);
+  const recipientName = liveName(recipientIdentity, recipientAccount);
+  return {
+    id: row.id,
+    fromId: row.from_user_id,
+    fromIdentityId: row.from_identity_id,
+    senderName,
+    fromName: senderName,
+    toId: row.to_user_id,
+    toIdentityId: row.to_identity_id,
+    toName: recipientName,
+    text: row.text,
+    ...(row.image_url ? { imageUrl: row.image_url } : {}),
+    ...(row.ai_match === 1 ? { aiMatch: true } : {}),
+    time: row.created_at,
+  };
+}
+
+function insertMessage(message) {
+  const result = statements.insertMessage.run({
+    from_user_id: message.fromId,
+    from_identity_id: message.fromIdentityId || null,
+    sender_name: message.senderName || message.fromName || 'Gallery member',
+    to_user_id: message.toId,
+    to_identity_id: message.toIdentityId || null,
+    recipient_name: message.toName || 'Gallery member',
+    text: message.text || '',
+    image_url: message.imageUrl || null,
+    ai_match: message.aiMatch === true ? 1 : 0,
+    created_at: message.time || Date.now(),
+  });
+  return mapMessage(statements.findMessageById.get(Number(result.lastInsertRowid)));
+}
+
+function listMessagesForUser(userId, limit = 5000) {
+  return statements.listMessagesForUser.all(userId, userId, limit)
+    .reverse()
+    .map(mapMessage);
+}
+
+function listMessagesBetween(firstUserId, secondUserId, limit = 200) {
+  return statements.listMessagesBetween.all({
+    first_user_id: firstUserId,
+    second_user_id: secondUserId,
+    limit,
+  }).reverse().map(mapMessage);
+}
+
+function listAiMatchMessages(userId, limit = 50) {
+  return statements.listAiMatchMessages.all(userId, limit).reverse().map(mapMessage);
+}
+
+function listMessagesAround(messageId, radius = 2) {
+  const target = statements.findMessageById.get(messageId);
+  if (!target) return [];
+  const conversation = statements.listAdjacentMessages.all({
+    from_user_id: target.from_user_id,
+    to_user_id: target.to_user_id,
+  }).map(mapMessage);
+  const index = conversation.findIndex((message) => message.id === target.id);
+  return conversation.slice(Math.max(0, index - radius), index + radius + 1);
+}
+
+function findMessageById(messageId) {
+  return mapMessage(statements.findMessageById.get(messageId));
+}
+
+function hasMessageWithImageForUser(fileName, userId) {
+  return Boolean(statements.hasMessageWithImageForUser.get(fileName, userId, userId));
+}
+
+function listMessagesWithImageForUser(fileName, userId) {
+  return statements.listMessagesWithImageForUser.all(fileName, userId, userId)
+    .map((message) => ({
+      fromId: message.from_user_id,
+      toId: message.to_user_id,
+    }));
+}
+
+function listCreatorPhotosForOwner(ownerId) {
+  return statements.listCreatorPhotosForOwner.all(ownerId);
+}
+
+function listCreatorPhotosWithProfiles() {
+  return statements.listCreatorPhotosWithProfiles.all();
+}
+
+function findCreatorPhotoByFileName(fileName) {
+  return statements.findCreatorPhotoByFileName.get(fileName) || null;
+}
+
+function insertCreatorPhoto(photo) {
+  return statements.insertCreatorPhoto.run(photo);
+}
+
+function deleteCreatorPhoto(fileName) {
+  return statements.deleteCreatorPhoto.run(fileName).changes;
+}
+
+function findChatUploadByFileName(fileName) {
+  return statements.findChatUploadByFileName.get(fileName) || null;
+}
+
+function hasAiMatchMessage(userId, imageUrl) {
+  return Boolean(statements.findAiMatchMessage.get(userId, imageUrl));
+}
+
+function insertChatUpload(upload) {
+  return statements.insertChatUpload.run(upload);
+}
+
+function deleteChatUpload(fileName) {
+  return statements.deleteChatUpload.run(fileName).changes;
+}
+
+function deleteMessage(messageId) {
+  return statements.deleteMessage.run(messageId).changes;
+}
+
 function findSession(sessionId, now = Date.now()) {
+  const sessionUserId = statements.findSessionUserId.get(sessionId)?.user_id;
+  if (!sessionUserId || isAccountSuspended(sessionUserId, now)) return null;
   const row = statements.findSession.get(sessionId, now);
   if (!row) return null;
   return {
@@ -166,14 +2291,37 @@ function findSession(sessionId, now = Date.now()) {
     user: {
       id: row.user_id_value,
       username: row.username,
+      email: row.email || null,
+      needsEmail: !row.email,
+      email_verified: row.email_verified,
+      emailVerified: row.email_verified === 1,
+      age_confirmed_at: row.age_confirmed_at,
+      verified_at: row.verified_at,
       role: row.role,
+      activeIdentityId: row.active_identity_id,
+      activeIdentityType: row.active_identity_type,
+      creatorProfile: row.active_identity_type === 'creator'
+        ? {
+            id: row.active_identity_id,
+            businessName: row.creator_business_name,
+            category: row.creator_category,
+            profilePhoto: row.creator_profile_photo,
+            bio: row.creator_bio,
+            hourlyRateMinor: row.creator_hourly_rate_minor,
+            gear: row.creator_gear,
+            acceptBookings: row.creator_accept_bookings === 1,
+            messagePolicy: row.creator_message_policy || 'everyone',
+          }
+        : null,
       spot: row.spot,
       phone: row.phone,
       bio: row.bio,
       verified: row.verified === 1,
       allowGemini: row.allow_gemini === 1,
+      faceMatchOptIn: row.face_match_opt_in === 1,
       hourly_rate: row.hourly_rate,
       accept_bookings: row.accept_bookings,
+      creatorMessagePolicy: row.creator_message_policy || 'everyone',
       has_profile_photo: row.has_profile_photo,
       created_at: row.created_at,
     },
@@ -181,27 +2329,510 @@ function findSession(sessionId, now = Date.now()) {
 }
 
 function insertUser(user) {
-  return statements.insertUser.run(user).lastInsertRowid;
+  return db.transaction(() => {
+    const userId = statements.insertUser.run(user).lastInsertRowid;
+    statements.insertIdentity.run(userId, 'personal');
+    return userId;
+  })();
+}
+
+function findPersonalIdentityByAccountId(userId) {
+  return statements.findPersonalIdentityByAccountId.get(userId) || null;
+}
+
+function findIdentityById(identityId) {
+  return statements.findIdentityById.get(identityId) || null;
+}
+
+function updateProfileWithDailyNameLimit({
+  user_id,
+  identity_type,
+  display_name,
+  business_name_key,
+  bio,
+  now = Date.now(),
+}) {
+  if (!['personal', 'creator'].includes(identity_type)) {
+    throw new TypeError('A valid profile identity type is required.');
+  }
+  const utc_date = new Date(now).toISOString().slice(0, 10);
+  return db.transaction(() => {
+    const currentProfile = identity_type === 'creator'
+      ? statements.findCreatorDisplayName.get(user_id)
+      : statements.findPersonalDisplayName.get(user_id);
+    if (!currentProfile) return { changes: 0, dailyLimitReached: false };
+
+    const currentName = identity_type === 'creator'
+      ? currentProfile.business_name
+      : currentProfile.spot;
+    if (currentName !== display_name) {
+      const countResult = statements.incrementProfileNameChangeDay.run({
+        user_id,
+        utc_date,
+      });
+      if (countResult.changes !== 1) {
+        return { changes: 0, dailyLimitReached: true };
+      }
+    }
+
+    const changes = identity_type === 'creator'
+      ? statements.updateCreatorProfileBasics.run({
+          user_id,
+          business_name: display_name,
+          business_name_key,
+          bio,
+        }).changes
+      : statements.updatePersonalProfile.run({
+          id: user_id,
+          spot: display_name,
+          bio,
+        }).changes;
+    return { changes, dailyLimitReached: false };
+  })();
+}
+
+function findCreatorProfileByUserId(userId) {
+  return statements.findCreatorProfileByUserId.get(userId) || null;
+}
+
+function findCreatorProfileByIdentityId(identityId) {
+  return statements.findCreatorProfileByIdentityId.get(identityId) || null;
+}
+
+function isCreatorBusinessNameAvailable(businessNameKey, userId) {
+  return !statements.isCreatorBusinessNameAvailable.get({
+    business_name_key: businessNameKey,
+    user_id: userId,
+  });
+}
+
+function saveCreatorProfile(profile) {
+  const profileWithDefaults = {
+    ...profile,
+    gear: profile.gear || '[]',
+  };
+  return db.transaction(() => {
+    let existing = statements.findCreatorProfileByUserId.get(profileWithDefaults.user_id);
+    if (!existing) {
+      const identityId = statements.insertIdentity.run(
+        profileWithDefaults.user_id,
+        'creator',
+      ).lastInsertRowid;
+      statements.insertCreatorProfile.run({
+        ...profileWithDefaults,
+        identity_id: identityId,
+      });
+      existing = { identity_id: identityId };
+    } else {
+      if (existing.business_name !== profileWithDefaults.business_name) {
+        const countResult = statements.incrementProfileNameChangeDay.run({
+          user_id: profileWithDefaults.user_id,
+          utc_date: new Date().toISOString().slice(0, 10),
+        });
+        if (countResult.changes !== 1) {
+          const error = new Error('Daily display-name change limit reached.');
+          error.code = 'PROFILE_NAME_DAILY_LIMIT';
+          throw error;
+        }
+      }
+      statements.updateCreatorProfile.run(profileWithDefaults);
+    }
+    statements.updateCreatorRole.run(profileWithDefaults.user_id);
+    return statements.findCreatorProfileByUserId.get(profileWithDefaults.user_id);
+  })();
+}
+
+function updateCreatorBookingAcceptance(userId, acceptBookings) {
+  return statements.updateCreatorBookingAcceptance.run(
+    acceptBookings ? 1 : 0,
+    userId,
+  ).changes;
+}
+
+function setSessionIdentity(sessionId, userId, identityId) {
+  return db.transaction(() => {
+    const identity = statements.findIdentityForAccount.get(identityId, userId);
+    if (!identity) return 0;
+    if (identity.identity_type === 'creator' &&
+        !statements.findCreatorProfileByIdentityId.get(identityId)) return 0;
+    const currentIdentity = statements.findSessionIdentityType.get(sessionId, userId);
+    const changes = statements.setSessionIdentity.run(identityId, sessionId, userId).changes;
+    if (changes === 1 && currentIdentity?.identity_type === 'creator' &&
+        identity.identity_type === 'personal' &&
+        currentIdentity.identity_id !== identityId) {
+      statements.requireCreatorAvailabilityToggle.run(userId);
+    }
+    return changes;
+  })();
+}
+
+function setCreatorAvailabilityToggleRequired(userId, required) {
+  return statements.setCreatorAvailabilityToggleRequired.run(
+    userId,
+    required ? 1 : 0,
+  ).changes;
+}
+
+function creatorAvailabilityToggleRequired(userId) {
+  return statements.creatorAvailabilityToggleRequired.get(userId)
+    ?.require_availability_toggle === 1;
+}
+
+function findByLoginIdentifier(identifier) {
+  return statements.findByLoginIdentifier.get({ identifier });
+}
+
+function confirmUserAge(userId, confirmedAt = Date.now()) {
+  return statements.confirmUserAge.run({
+    id: userId,
+    confirmed_at: confirmedAt,
+  }).changes;
 }
 
 function findByUsername(username) {
   return statements.findByUsername.get(username);
 }
 
+function findByEmail(email) {
+  return statements.findByEmail.get(email);
+}
+
+function setUserEmail(id, email) {
+  return statements.setUserEmail.run({ id, email }).changes;
+}
+
+function setPendingUserEmail(id, email, lastSentAt) {
+  return db.transaction(() => {
+    const changes = statements.setPendingUserEmail.run({ id, email }).changes;
+    if (changes !== 1) return 0;
+    statements.invalidateEmailVerificationCode.run({
+      user_id: id,
+      expires_at: lastSentAt + 10 * 60 * 1000,
+      last_sent_at: lastSentAt,
+    });
+    return 1;
+  })();
+}
+
 function findById(id) {
+  statements.expireAccountSuspensionForUser.run(id, Date.now());
   return statements.findById.get(id);
+}
+
+function findPasswordHash(userId) {
+  return statements.findPasswordHash.get(userId)?.password_hash || null;
+}
+
+function updatePasswordAndDeleteOtherSessions(userId, currentSessionId, passwordHash) {
+  return db.transaction(() => {
+    const updated = statements.updatePasswordAndDeleteOtherSessions.run({
+      user_id: userId,
+      password_hash: passwordHash,
+    }).changes;
+    if (updated !== 1) return false;
+    statements.deleteOtherSessions.run(userId, currentSessionId);
+    statements.deletePasswordResetToken.run(userId);
+    return true;
+  })();
+}
+
+function setFaceMatchOptIn(userId, enabled) {
+  return statements.setFaceMatchOptIn.run(enabled ? 1 : 0, enabled ? 1 : 0, userId).changes;
+}
+
+function isFaceMatchOptedIn(userId) {
+  return statements.isFaceMatchOptedIn.get(userId)?.face_match_opt_in === 1;
+}
+
+function setCreatorMessagePolicy(userId, policy) {
+  return statements.setCreatorMessagePolicy.run(policy, userId).changes;
+}
+
+function getNotificationPreferences(userId) {
+  const row = statements.findNotificationPreferences.get(userId);
+  return row
+    ? {
+        messages: row.messages === 1,
+        bookings: row.bookings === 1,
+        likes: row.likes === 1,
+        comments: row.comments === 1,
+      }
+    : { messages: true, bookings: true, likes: false, comments: false };
+}
+
+function saveNotificationPreferences(userId, preferences) {
+  return statements.saveNotificationPreferences.run({
+    user_id: userId,
+    messages: preferences.messages ? 1 : 0,
+    bookings: preferences.bookings ? 1 : 0,
+    likes: preferences.likes ? 1 : 0,
+    comments: preferences.comments ? 1 : 0,
+  }).changes;
+}
+
+function addUserBlock(blockerId, blockedId, createdAt = Date.now()) {
+  return statements.insertUserBlock.run(blockerId, blockedId, createdAt).changes;
+}
+
+function removeUserBlock(blockerId, blockedId) {
+  return statements.deleteUserBlock.run(blockerId, blockedId).changes;
+}
+
+function listBlockedUsers(userId) {
+  return statements.listBlockedUsers.all(userId).map((user) => ({
+    id: user.id,
+    displayName: user.spot || user.username,
+  }));
+}
+
+function areUsersBlocked(firstId, secondId) {
+  return Boolean(statements.areUsersBlocked.get(
+    firstId,
+    secondId,
+    secondId,
+    firstId,
+  ));
+}
+
+function hasAcceptedBookingBetween(firstId, secondId) {
+  return Boolean(statements.hasAcceptedBookingBetween.get({
+    first_id: firstId,
+    second_id: secondId,
+  }));
+}
+
+function hasFutureAcceptedBooking(userId) {
+  return Boolean(statements.hasFutureAcceptedBooking.get({ user_id: userId }));
+}
+
+function listOwnedFilesForAccount(userId) {
+  return statements.listOwnedFilesForAccount.all(
+    userId,
+    userId,
+    userId,
+    userId,
+    userId,
+  );
+}
+
+function deleteAccount(userId) {
+  return db.transaction(() => {
+    const deleted = statements.deleteAccount.run(userId).changes === 1;
+    if (!deleted) return false;
+    const violations = db.pragma('foreign_key_check');
+    if (violations.length > 0) {
+      throw new Error('Account deletion left invalid foreign-key references.');
+    }
+    return true;
+  })();
+}
+
+function upsertPasswordResetToken(token) {
+  statements.upsertPasswordResetToken.run(token);
+}
+
+function deletePasswordResetTokenByHash(tokenHash) {
+  return statements.deletePasswordResetTokenByHash.run(tokenHash).changes;
+}
+
+function findValidPasswordResetToken(tokenHash, now = Date.now()) {
+  return statements.findValidPasswordResetToken.get(tokenHash, now);
+}
+
+function findEmailVerificationCode(userId) {
+  return statements.findEmailVerificationCode.get(userId);
+}
+
+function upsertEmailVerificationCode(code) {
+  statements.upsertEmailVerificationCode.run(code);
+}
+
+function consumeEmailVerificationAttempt(userId, now, maxAttempts) {
+  return db.transaction(() => {
+    const code = statements.findEmailVerificationCode.get(userId);
+    if (!code) return { status: 'missing' };
+    if (code.expires_at <= now) {
+      statements.deleteEmailVerificationCode.run(userId);
+      return { status: 'expired' };
+    }
+    if (code.attempts >= maxAttempts) return { status: 'exhausted' };
+
+    const updated = statements.incrementEmailVerificationAttempt.run(
+      userId,
+      code.attempts,
+      now,
+    ).changes;
+    if (updated !== 1) return { status: 'exhausted' };
+    return {
+      status: 'ready',
+      code: { ...code, attempts: code.attempts + 1 },
+    };
+  })();
+}
+
+function markEmailVerified(userId, expectedCodeHash) {
+  return db.transaction(() => {
+    const currentCode = statements.findEmailVerificationCode.get(userId);
+    if (!currentCode || currentCode.code_hash !== expectedCodeHash) return 0;
+    const changes = statements.markEmailVerified.run(userId).changes;
+    if (changes === 1) statements.deleteEmailVerificationCode.run(userId);
+    return changes;
+  })();
+}
+
+function deleteEmailVerificationCode(userId) {
+  return statements.deleteEmailVerificationCode.run(userId).changes;
+}
+
+function upsertPendingRegistration(registration) {
+  return statements.upsertPendingRegistration.run(registration);
+}
+
+function findPendingRegistrationByEmail(email) {
+  return statements.findPendingRegistrationByEmail.get(email) || null;
+}
+
+function findPendingRegistrationByUsername(username) {
+  return statements.findPendingRegistrationByUsername.get(username) || null;
+}
+
+function findPendingRegistrationByFlowTokenHash(tokenHash) {
+  return statements.findPendingRegistrationByFlowTokenHash.get(tokenHash) || null;
+}
+
+function updatePendingRegistrationCode({
+  flow_token_hash,
+  code_hash,
+  salt,
+  code_expires_at,
+  last_sent_at,
+}) {
+  return statements.updatePendingRegistrationCode.run(
+    code_hash,
+    salt,
+    code_expires_at,
+    last_sent_at,
+    flow_token_hash,
+  ).changes;
+}
+
+function touchPendingRegistrationSend(flowTokenHash, timestamp) {
+  return statements.touchPendingRegistrationSend.run(timestamp, flowTokenHash).changes;
+}
+
+function updatePendingRegistrationEmail(flowTokenHash, email, existingEmail) {
+  return statements.updatePendingRegistrationEmail.run(
+    email,
+    existingEmail ? 1 : 0,
+    flowTokenHash,
+  ).changes;
+}
+
+function consumePendingRegistrationAttempt(tokenHash, now, maxAttempts) {
+  return db.transaction(() => {
+    const registration = statements.findPendingRegistrationByFlowTokenHash.get(tokenHash);
+    if (!registration) return { status: 'missing' };
+    if (registration.expires_at <= now) {
+      statements.deletePendingRegistrationByFlowTokenHash.run(tokenHash);
+      return { status: 'expired' };
+    }
+    if (registration.existing_email !== 1 &&
+        (!registration.code_hash || !registration.salt ||
+         !registration.code_expires_at)) return { status: 'missing' };
+    if (registration.existing_email !== 1 &&
+        registration.code_expires_at <= now) return { status: 'expired' };
+    if (registration.attempts >= maxAttempts) return { status: 'exhausted' };
+
+    const updated = statements.incrementPendingRegistrationAttempt.run(
+      tokenHash,
+      registration.attempts,
+      now,
+    ).changes;
+    if (updated !== 1) return { status: 'exhausted' };
+    return {
+      status: 'ready',
+      registration: { ...registration, attempts: registration.attempts + 1 },
+    };
+  })();
+}
+
+function deleteExpiredPendingRegistrations(now = Date.now()) {
+  return statements.deleteExpiredPendingRegistrations.run(now).changes;
+}
+
+function completePendingRegistration(tokenHash, expectedCodeHash, now = Date.now()) {
+  return db.transaction(() => {
+    const registration = statements.findPendingRegistrationByFlowTokenHash.get(tokenHash);
+    if (!registration || registration.expires_at <= now ||
+        registration.existing_email === 1 ||
+        !Number.isSafeInteger(registration.age_confirmed_at) ||
+        registration.age_confirmed_at <= 0 ||
+        registration.code_expires_at <= now ||
+        registration.code_hash !== expectedCodeHash) return null;
+    const userId = statements.insertVerifiedUser.run({
+      username: registration.username,
+      email: registration.email,
+      password_hash: registration.password_hash,
+      phone: registration.phone,
+      age_confirmed_at: registration.age_confirmed_at,
+    }).lastInsertRowid;
+    statements.insertIdentity.run(userId, 'personal');
+    if (statements.deletePendingRegistrationByFlowTokenHash.run(tokenHash).changes !== 1) {
+      throw new Error('Pending registration could not be completed atomically.');
+    }
+    return Number(userId);
+  })();
+}
+
+function consumePasswordReset(tokenHash, passwordHash, now = Date.now()) {
+  return db.transaction(() => {
+    const token = statements.findValidPasswordResetToken.get(tokenHash, now);
+    if (!token) return null;
+
+    statements.setPasswordHash.run(passwordHash, token.user_id);
+    statements.deletePasswordResetToken.run(token.user_id);
+    statements.deleteSessionsForUser.run(token.user_id);
+    return token.user_id;
+  })();
+}
+
+function setUserRole(id, role) {
+  return statements.setUserRole.run(role, id).changes;
 }
 
 function updateProfile(profile) {
   return statements.updateProfile.run(profile).changes;
 }
 
+function updatePersonalProfile(profile) {
+  return statements.updatePersonalProfile.run(profile).changes;
+}
+
+function updateCreatorProfileBasics(profile) {
+  return statements.updateCreatorProfileBasics.run(profile).changes;
+}
+
+function updateUserPhone(userId, phone) {
+  return statements.updateUserPhone.run(phone, userId).changes;
+}
+
+function updateUserAllowGemini(userId, enabled) {
+  return statements.updateUserAllowGemini.run(enabled ? 1 : 0, userId).changes;
+}
+
 function insertSession(session) {
-  return statements.insertSession.run(session);
+  return statements.insertSession.run({
+    ...session,
+    active_identity_id: session.active_identity_id || null,
+  });
 }
 
 function deleteSession(sessionId) {
   return statements.deleteSession.run(sessionId).changes;
+}
+
+function deleteSessionsForUser(userId) {
+  return statements.deleteSessionsForUser.run(userId).changes;
 }
 
 function deleteExpiredSessions(now = Date.now()) {
@@ -225,9 +2856,167 @@ function setProfilePhoto(userId, profilePhoto) {
   return statements.setProfilePhoto.run({ id: userId, profile_photo: profilePhoto }).changes;
 }
 
+function setCreatorProfilePhoto(userId, profilePhoto) {
+  return statements.setCreatorProfilePhoto.run(profilePhoto, userId).changes;
+}
+
 function getProfilePhoto(userId) {
   const row = statements.getProfilePhoto.get(userId);
   return row && typeof row.profile_photo === 'string' ? row.profile_photo : '';
+}
+
+function insertPost(post) {
+  return statements.insertPost.run({
+    ...post,
+    preset: typeof post.preset === 'string' ? post.preset : '',
+  }).lastInsertRowid;
+}
+
+function setPersonalMapVisibility(identityId, userId, visible) {
+  return statements.setPersonalMapVisibility.run(
+    visible ? 1 : 0,
+    identityId,
+    userId,
+  ).changes;
+}
+
+function getPostInteractionSummary(postId, viewerId, identityId, now = Date.now()) {
+  return statements.getPostInteractionSummary.get({
+    post_id: postId,
+    viewer_id: viewerId,
+    identity_id: identityId,
+    now,
+  });
+}
+
+function setPostLike(postId, identityId, identityType, liked) {
+  return liked
+    ? statements.insertPostLike.run({
+        post_id: postId,
+        identity_id: identityId,
+        identity_type: identityType,
+      }).changes
+    : statements.deletePostLike.run(postId, identityId).changes;
+}
+
+function listPostComments(postId, viewerId, now = Date.now()) {
+  return statements.listPostComments.all({
+    post_id: postId,
+    viewer_id: viewerId,
+    now,
+  });
+}
+
+function insertPostComment(comment) {
+  return Number(statements.insertPostComment.run(comment).lastInsertRowid);
+}
+
+function findPostComment(id) {
+  return statements.findPostComment.get(id) || null;
+}
+
+function deletePostCommentForAccount(id, accountId) {
+  return statements.deletePostCommentForAccount.run(id, accountId).changes;
+}
+
+function deletePostComment(id) {
+  return statements.deletePostComment.run(id).changes;
+}
+
+function insertCampusEvent(event) {
+  return Number(statements.insertCampusEvent.run(event).lastInsertRowid);
+}
+
+function findCampusEvent(id) {
+  return statements.findCampusEvent.get(id);
+}
+
+function listCampusEvents(viewerId, now = Date.now(), limit = 50, identityType = null) {
+  return statements.listCampusEvents.all({
+    viewer_id: viewerId,
+    now,
+    limit,
+    identity_type: identityType,
+  });
+}
+
+function setCampusEventRsvp(eventId, accountId, going, now = Date.now()) {
+  return going
+    ? statements.insertEventRsvp.run({
+        event_id: eventId,
+        account_id: accountId,
+        created_at: now,
+      }).changes
+    : statements.deleteEventRsvp.run(eventId, accountId).changes;
+}
+
+function createFeedPoll(poll, options) {
+  return Number(db.transaction(() => {
+    const pollId = statements.insertFeedPoll.run(poll).lastInsertRowid;
+    options.forEach((label, position) => {
+      statements.insertFeedPollOption.run({ poll_id: pollId, label, position });
+    });
+    return pollId;
+  })());
+}
+
+function findFeedPoll(id) {
+  return statements.findFeedPoll.get(id);
+}
+
+function findFeedPollOption(optionId, pollId) {
+  return statements.findFeedPollOption.get(optionId, pollId);
+}
+
+function listFeedPolls(viewerId, now = Date.now(), limit = 50, identityType = null) {
+  return statements.listFeedPolls.all({
+    viewer_id: viewerId,
+    now,
+    limit,
+    identity_type: identityType,
+  })
+    .map((poll) => ({
+      ...poll,
+      options: statements.listFeedPollOptions.all(poll.id),
+    }));
+}
+
+function voteFeedPoll(pollId, optionId, accountId, now = Date.now()) {
+  return statements.upsertFeedPollVote.run({
+    poll_id: pollId,
+    option_id: optionId,
+    account_id: accountId,
+    created_at: now,
+  }).changes;
+}
+
+function findPostById(id) {
+  return statements.findPostById.get(id);
+}
+
+function listPosts(limit = 50, now = Date.now(), viewerUserId = null, identityType = null) {
+  return statements.listPosts.all(
+    now,
+    viewerUserId,
+    viewerUserId,
+    viewerUserId,
+    identityType,
+    identityType,
+    limit,
+  );
+}
+
+function listPostsForIdentity(identityId, limit = 50, now = Date.now()) {
+  return statements.listPostsForIdentity.all(identityId, now, limit);
+}
+
+function countPostsForIdentity(identityId, now = Date.now()) {
+  return statements.countPostsForIdentity.get(identityId, now).count;
+}
+
+function getProfilePostCounts(userId) {
+  return Object.fromEntries(statements.getProfilePostCounts.all(userId)
+    .map((row) => [row.identity_type, row.count]));
 }
 
 function insertBooking(booking) {
@@ -250,24 +3039,286 @@ function updateBookingStatus(id, photographerId, status) {
   return statements.updateBookingStatus.run({ id, photographer_id: photographerId, status }).changes;
 }
 
+function completeBooking(id, photographerId, completedAt = Date.now()) {
+  return statements.completeBooking.run({
+    id,
+    photographer_id: photographerId,
+    completed_at: completedAt,
+  }).changes;
+}
+
+function isAccountSuspended(userId, now = Date.now()) {
+  statements.expireAccountSuspensionForUser.run(userId, now);
+  return Boolean(statements.isAccountSuspended.get(userId, now));
+}
+
+function expireAccountSuspensions(now = Date.now()) {
+  return statements.expireAccountSuspensions.run(now).changes;
+}
+
+function insertUserReport(report) {
+  const result = statements.insertUserReport.run(report);
+  return { id: Number(result.lastInsertRowid), changes: result.changes };
+}
+
+function findUserReport(id) {
+  return statements.findUserReport.get(id) || null;
+}
+
+function findDuplicateUserReport(reporterId, targetType, targetId) {
+  return statements.findDuplicateUserReport.get(reporterId, targetType, targetId) || null;
+}
+
+function listUserReports(status = null, reason = null) {
+  return statements.listUserReports.all(status, status, reason, reason);
+}
+
+function updateUserReportAction(action) {
+  return statements.updateUserReportAction.run(action).changes;
+}
+
+function recordUserReportAction({
+  reportAction,
+  audit,
+  removePost = null,
+  removeComment = null,
+}) {
+  return db.transaction(() => {
+    if (removePost) {
+      const removed = statements.softRemovePost.run(
+        removePost.removed_at,
+        removePost.removed_reason,
+        removePost.id,
+      ).changes;
+      if (removed !== 1) return false;
+    }
+    if (removeComment && statements.deletePostComment.run(removeComment.id).changes !== 1) {
+      return false;
+    }
+    if (statements.updateUserReportAction.run(reportAction).changes !== 1) {
+      const error = new Error('Moderation report state changed during the action.');
+      error.code = 'MODERATION_CONFLICT';
+      throw error;
+    }
+    statements.insertModerationAudit.run(audit);
+    return true;
+  })();
+}
+
+function insertModerationAudit(entry) {
+  return statements.insertModerationAudit.run(entry).lastInsertRowid;
+}
+
+function listModerationAudit() {
+  return statements.listModerationAudit.all();
+}
+
+function insertAccountSuspension(suspension) {
+  return statements.insertAccountSuspension.run(suspension).lastInsertRowid;
+}
+
+function createAccountSuspensionWithAudit(suspension, audit, reportAction = null) {
+  return db.transaction(() => {
+    const suspensionId = statements.insertAccountSuspension.run(suspension).lastInsertRowid;
+    if (reportAction &&
+        statements.updateUserReportAction.run(reportAction).changes !== 1) {
+      const error = new Error('Moderation report state changed during the action.');
+      error.code = 'MODERATION_CONFLICT';
+      throw error;
+    }
+    statements.insertModerationAudit.run(audit);
+    return suspensionId;
+  })();
+}
+
+function findActiveAccountSuspension(userId, now = Date.now()) {
+  return statements.findActiveAccountSuspension.get(userId, now) || null;
+}
+
+function updateAccountSuspensionStatus(suspension) {
+  return statements.updateAccountSuspensionStatus.run(suspension).changes;
+}
+
+function updateAccountSuspensionWithAudit(suspension, audit) {
+  return db.transaction(() => {
+    if (statements.updateAccountSuspensionStatus.run(suspension).changes !== 1) {
+      return false;
+    }
+    statements.insertModerationAudit.run(audit);
+    return true;
+  })();
+}
+
+function softRemovePost(id, reason, now = Date.now()) {
+  return statements.softRemovePost.run(now, reason, id).changes;
+}
+
+function listExpiredReportSnapshots(now = Date.now()) {
+  return statements.listExpiredReportSnapshots.all(now);
+}
+
+function purgeReportSnapshot(id, now = Date.now()) {
+  return statements.purgeReportSnapshot.run(now, id).changes;
+}
+
+function listExpiredRemovedPostFiles(now = Date.now()) {
+  const cutoff = now - 90 * 24 * 60 * 60 * 1000;
+  return statements.listExpiredRemovedPostFiles.all(cutoff);
+}
+
+function markRemovedPostFilePurged(id, now = Date.now()) {
+  return statements.markRemovedPostFilePurged.run(now, id).changes;
+}
+
+function deleteOldModerationAudit(now = Date.now()) {
+  const cutoff = now - 365 * 24 * 60 * 60 * 1000;
+  return statements.deleteOldModerationAudit.run(cutoff).changes;
+}
+
 module.exports = {
   db,
+  databasePath,
   insertUser,
+  findByLoginIdentifier,
+  confirmUserAge,
   findByUsername,
+  findByEmail,
+  setUserEmail,
+  setPendingUserEmail,
   findById,
+  findPasswordHash,
+  updatePasswordAndDeleteOtherSessions,
+  setFaceMatchOptIn,
+  isFaceMatchOptedIn,
+  setCreatorMessagePolicy,
+  getNotificationPreferences,
+  saveNotificationPreferences,
+  addUserBlock,
+  removeUserBlock,
+  listBlockedUsers,
+  areUsersBlocked,
+  hasAcceptedBookingBetween,
+  hasFutureAcceptedBooking,
+  listOwnedFilesForAccount,
+  deleteAccount,
+  upsertPasswordResetToken,
+  deletePasswordResetTokenByHash,
+  findValidPasswordResetToken,
+  findEmailVerificationCode,
+  upsertEmailVerificationCode,
+  consumeEmailVerificationAttempt,
+  markEmailVerified,
+  deleteEmailVerificationCode,
+  upsertPendingRegistration,
+  findPendingRegistrationByEmail,
+  findPendingRegistrationByUsername,
+  findPendingRegistrationByFlowTokenHash,
+  updatePendingRegistrationCode,
+  touchPendingRegistrationSend,
+  updatePendingRegistrationEmail,
+  consumePendingRegistrationAttempt,
+  deleteExpiredPendingRegistrations,
+  completePendingRegistration,
+  consumePasswordReset,
+  setUserRole,
   updateProfile,
+  updatePersonalProfile,
+  updateProfileWithDailyNameLimit,
+  updateCreatorProfileBasics,
+  updateUserPhone,
+  updateUserAllowGemini,
   insertSession,
   findSession,
+  deleteSessionsForUser,
+  findPersonalIdentityByAccountId,
+  findIdentityById,
+  findCreatorProfileByUserId,
+  findCreatorProfileByIdentityId,
+  isCreatorBusinessNameAvailable,
+  saveCreatorProfile,
+  updateCreatorBookingAcceptance,
+  setSessionIdentity,
+  setCreatorAvailabilityToggleRequired,
+  creatorAvailabilityToggleRequired,
   deleteSession,
   deleteExpiredSessions,
   setReferenceImage,
   getReferenceImage,
   listClientsWithReferenceImage,
   setProfilePhoto,
+  setCreatorProfilePhoto,
   getProfilePhoto,
+  insertPost,
+  setPersonalMapVisibility,
+  getPostInteractionSummary,
+  setPostLike,
+  listPostComments,
+  insertPostComment,
+  findPostComment,
+  deletePostCommentForAccount,
+  deletePostComment,
+  insertCampusEvent,
+  findCampusEvent,
+  listCampusEvents,
+  setCampusEventRsvp,
+  createFeedPoll,
+  findFeedPoll,
+  findFeedPollOption,
+  listFeedPolls,
+  voteFeedPoll,
+  insertMessage,
+  findMessageById,
+  listMessagesForUser,
+  listMessagesBetween,
+  listAiMatchMessages,
+  listMessagesAround,
+  hasMessageWithImageForUser,
+  listMessagesWithImageForUser,
+  deleteMessage,
+  insertCreatorPhoto,
+  findCreatorPhotoByFileName,
+  listCreatorPhotosForOwner,
+  listCreatorPhotosWithProfiles,
+  deleteCreatorPhoto,
+  insertChatUpload,
+  findChatUploadByFileName,
+  deleteChatUpload,
+  hasAiMatchMessage,
+  findPostById,
+  listPosts,
+  listPostsForIdentity,
+  countPostsForIdentity,
+  getProfilePostCounts,
   insertBooking,
   findBookingById,
   listBookingsForPhotographer,
   listBookingsForClient,
   updateBookingStatus,
+  completeBooking,
+  isAccountSuspended,
+  expireAccountSuspensions,
+  insertUserReport,
+  findUserReport,
+  findDuplicateUserReport,
+  listUserReports,
+  updateUserReportAction,
+  recordUserReportAction,
+  insertModerationAudit,
+  listModerationAudit,
+  insertAccountSuspension,
+  createAccountSuspensionWithAudit,
+  findActiveAccountSuspension,
+  updateAccountSuspensionStatus,
+  updateAccountSuspensionWithAudit,
+  softRemovePost,
+  listExpiredReportSnapshots,
+  listRetainedModerationFiles: (now = Date.now()) =>
+    statements.listRetainedModerationFiles.all(now),
+  listExpiredModerationFiles: (now = Date.now()) =>
+    statements.listExpiredModerationFiles.all(now),
+  clearRemovedModerationFile: (id) => statements.clearRemovedModerationFile.run(id).changes,
+  purgeReportSnapshot,
+  listExpiredRemovedPostFiles,
+  markRemovedPostFilePurged,
+  deleteOldModerationAudit,
 };

@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { Link, Navigate, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import Brand from '../components/Brand.jsx'
 import SessionError from '../components/SessionError.jsx'
+import SocialIcon from '../components/SocialIcon.jsx'
 import { useAuth } from '../context/useAuth.js'
 
 function safeRedirectPath(value) {
@@ -18,43 +19,28 @@ function safeRedirectPath(value) {
   }
 }
 
-function SocialIcon({ provider }) {
-  if (provider === 'google') {
-    return (
-      <svg viewBox="0 0 48 48" aria-hidden="true">
-        <path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11a9.4 9.4 0 0 1-4.1 6.2v5.1h6.6c3.9-3.6 6.1-8.8 6.1-15Z" />
-        <path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.5-4.9l-6.6-5.1c-1.8 1.2-4 1.9-6.9 1.9-5.3 0-9.8-3.6-11.4-8.4H5.8v5.3A20 20 0 0 0 24 44Z" />
-        <path fill="#FBBC05" d="M12.6 27.5a12 12 0 0 1 0-7v-5.3H5.8a20 20 0 0 0 0 17.6l6.8-5.3Z" />
-        <path fill="#EA4335" d="M24 12.1c3 0 5.7 1 7.8 3.1l5.8-5.8A19.5 19.5 0 0 0 24 4 20 20 0 0 0 5.8 15.2l6.8 5.3c1.6-4.8 6.1-8.4 11.4-8.4Z" />
-      </svg>
-    )
-  }
-
-  if (provider === 'apple') {
-    return (
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path fill="currentColor" d="M16.7 12.8c0-2.1 1.7-3.1 1.8-3.2a4 4 0 0 0-3.2-1.7c-1.3-.1-2.5.8-3.2.8-.7 0-1.7-.8-2.8-.8a4.2 4.2 0 0 0-3.6 2.2c-1.5 2.6-.4 6.5 1 8.6.7 1 1.5 2.1 2.6 2.1 1 0 1.4-.7 2.7-.7s1.7.7 2.8.7 1.8-1 2.5-2.1a9.5 9.5 0 0 0 1.1-2.3 3.6 3.6 0 0 1-1.7-3.6ZM14.6 6.5A3.8 3.8 0 0 0 15.5 4a4 4 0 0 0-2.5 1.3 3.7 3.7 0 0 0-1 2.4 3.4 3.4 0 0 0 2.6-1.2Z" />
-      </svg>
-    )
-  }
-
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path fill="currentColor" d="M13.5 21v-8h2.7l.4-3.1h-3.1v-2c0-.9.3-1.5 1.6-1.5h1.7V3.6c-.3 0-1.3-.1-2.5-.1-2.5 0-4.2 1.5-4.2 4.3v2.1H7.3V13h2.8v8h3.4Z" />
-    </svg>
-  )
-}
-
 export default function Login() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const { login, user, loading, sessionError, refreshSession } = useAuth()
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useState(() =>
+    searchParams.get('password-updated') === '1' ? 'Password updated. Log in.' : '')
   const [showPassword, setShowPassword] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   if (loading) return <main className="uni-screen"><p className="status-text">Loading...</p></main>
-  if (user) return <Navigate to="/home" replace />
+  if (user) {
+    if (!user.ageConfirmed) return <Navigate to="/confirm-age" replace />
+    const target = user.role
+      ? '/home'
+      : user.emailVerified
+        ? '/who-are-you'
+        : user.email
+          ? '/verify-email'
+          : '/home'
+    return <Navigate to={target} replace />
+  }
 
   async function handleSubmit(event) {
     event.preventDefault()
@@ -79,20 +65,23 @@ export default function Login() {
     }
   }
 
-  function comingSoon(provider) {
-    setError('')
-    setNotice(`${provider} sign-in is coming soon.`)
-  }
-
   return (
     <main className="uni-screen uni-auth">
       <section className="glass-card uni-auth__card">
         <Brand />
+        <img
+          src="/illustrations/login-illustration-animated.svg"
+          alt=""
+          className="login-art"
+          loading="eager"
+          width="380"
+          height="320"
+        />
         <form className="uni-auth__form" onSubmit={handleSubmit}>
-          <h1>Welcome back</h1>
+          <h1>LOGIN</h1>
           {sessionError && <SessionError message={sessionError} onRetry={refreshSession} />}
           <label>
-            <span>Username</span>
+            <span>USERNAME OR EMAIL</span>
             <input
               className="uni-input"
               name="username"
@@ -102,7 +91,7 @@ export default function Login() {
               autoCorrect="off"
               spellCheck={false}
               minLength={3}
-              maxLength={32}
+              maxLength={254}
               required
             />
           </label>
@@ -134,17 +123,9 @@ export default function Login() {
               <input name="remember" type="checkbox" />
               <span>Remember me</span>
             </label>
-            <a
-              className="uni-auth__forgot"
-              href="/forgot-password"
-              onClick={(event) => {
-                event.preventDefault()
-                setError('')
-                setNotice('Password reset is not available yet. Please contact support.')
-              }}
-            >
+            <Link className="uni-auth__forgot" to="/forgot-password">
               Forgot password?
-            </a>
+            </Link>
           </div>
           <p className="uni-auth__error" role="alert">{sessionError ? '' : error}</p>
           <p className="uni-auth__notice" role="status">{notice}</p>
@@ -153,17 +134,23 @@ export default function Login() {
           </button>
         </form>
         <Link className="uni-auth__register" to="/register">
-          Need an account? <span>Register</span>
+          NOT HERE? <span>REGISTER</span>
         </Link>
-        <div className="uni-auth__social" role="group" aria-label="Social sign-in providers">
-          <button type="button" aria-label="Continue with Google" onClick={() => comingSoon('Google')}>
-            <SocialIcon provider="google" />
+        <div className="uni-auth__social uni-auth__social--login" role="group" aria-label="Social sign-in providers">
+          <button type="button" aria-label="Google sign-in, coming soon" aria-disabled="true" disabled>
+            <span className="uni-auth__social-icon"><SocialIcon provider="google" /></span>
+            <span className="uni-auth__social-label">GOOGLE</span>
+            <span className="uni-auth__social-coming-soon">Coming soon</span>
           </button>
-          <button type="button" aria-label="Continue with Apple" onClick={() => comingSoon('Apple')}>
-            <SocialIcon provider="apple" />
+          <button type="button" aria-label="Apple sign-in, coming soon" aria-disabled="true" disabled>
+            <span className="uni-auth__social-icon"><SocialIcon provider="apple" /></span>
+            <span className="uni-auth__social-label">APPLE ID</span>
+            <span className="uni-auth__social-coming-soon">Coming soon</span>
           </button>
-          <button type="button" aria-label="Continue with Facebook" onClick={() => comingSoon('Facebook')}>
-            <SocialIcon provider="facebook" />
+          <button type="button" aria-label="Facebook sign-in, coming soon" aria-disabled="true" disabled>
+            <span className="uni-auth__social-icon"><SocialIcon provider="facebook" /></span>
+            <span className="uni-auth__social-label">FACEBOOK</span>
+            <span className="uni-auth__social-coming-soon">Coming soon</span>
           </button>
         </div>
       </section>

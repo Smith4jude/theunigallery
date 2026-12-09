@@ -73,11 +73,6 @@
         <textarea class="input" id="bio" maxlength="500" rows="3" placeholder="Tell students what you shoot (e.g., Portraits, Events, Graduations)"></textarea>
       </div>
       <div class="field">
-        <label class="field__label" for="hourlyRate">Hourly Rate (GHS / hr)</label>
-        <input class="input" id="hourlyRate" type="number" min="0" max="100000" step="1"
-          inputmode="numeric" placeholder="e.g. 150">
-      </div>
-      <div class="field">
         <label class="field__label" for="profilePhotoInput">Profile Photo</label>
         <input class="input" id="profilePhotoInput" type="file" accept="image/*">
         <img class="profile-photo-preview" id="profilePhotoPreview" alt="Profile photo preview" hidden>
@@ -245,7 +240,6 @@ const statusDot = document.getElementById('statusDot');
 const teamNameInput = document.getElementById('teamName');
 const bioInput = document.getElementById('bio');
 const allowGeminiPhotoMatchingInput = document.getElementById('allowGeminiPhotoMatching');
-const hourlyRateInput = document.getElementById('hourlyRate');
 const profilePhotoInput = document.getElementById('profilePhotoInput');
 const profilePhotoPreview = document.getElementById('profilePhotoPreview');
 const profilePhotoStatus = document.getElementById('profilePhotoStatus');
@@ -302,7 +296,6 @@ let photosUploaded = 0;
 teamNameInput.value = sessionUser.spot || sessionUser.username;
 bioInput.value = sessionUser.bio || '';
 allowGeminiPhotoMatchingInput.checked = sessionUser.allowGemini === true;
-hourlyRateInput.value = String(Number(sessionUser.hourlyRate) || 0);
 acceptBookingsToggle.checked = sessionUser.acceptBookings === true;
 if (sessionUser.hasProfilePhoto === true) {
   profilePhotoPreview.src = `/photographer/${encodeURIComponent(myDeviceId)}/photo`;
@@ -397,7 +390,6 @@ bioInput.addEventListener('input', () => {
   localStorage.setItem('gpc_bio', bioInput.value);
   scheduleProfileSave();
 });
-hourlyRateInput.addEventListener('input', scheduleProfileSave);
 acceptBookingsToggle.addEventListener('change', scheduleProfileSave);
 allowGeminiPhotoMatchingInput.addEventListener('change', async () => {
   localStorage.setItem(
@@ -685,7 +677,6 @@ async function registerDevice(online, profilePhoto = null) {
     phone: sessionUser.phone || '',
     bio: bioInput.value.trim(),
     allowGeminiPhotoMatching: allowGeminiPhotoMatchingInput.checked,
-    hourlyRate: Number(hourlyRateInput.value) || 0,
     acceptBookings: acceptBookingsToggle.checked,
     online
   };
@@ -736,7 +727,6 @@ function sendLiveLocation(generation) {
         phone: sessionUser.phone || '',
         bio: bioInput.value.trim(),
         allowGeminiPhotoMatching: allowGeminiPhotoMatchingInput.checked,
-        hourlyRate: Number(hourlyRateInput.value) || 0,
         acceptBookings: acceptBookingsToggle.checked,
         online: true,
         lat: position.lat,
@@ -1095,7 +1085,6 @@ async function handlePhotoUpload(input, sendToChat) {
           toId: recipientId,
           text: 'Here is your photo!',
           imageUrl,
-          locked: true
         })
       });
       const messageData = await messageResponse.json();

@@ -9,6 +9,11 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
+      '/socket.io': {
+        target: backendTarget,
+        changeOrigin: true,
+        ws: true,
+      },
       '/api': {
         target: backendTarget,
         changeOrigin: true,
@@ -82,6 +87,10 @@ export default defineConfig({
         changeOrigin: true,
       },
       '/logout': {
+        target: backendTarget,
+        changeOrigin: true,
+      },
+      '/profile': {
         target: backendTarget,
         changeOrigin: true,
       },

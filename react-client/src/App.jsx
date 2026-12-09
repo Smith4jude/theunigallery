@@ -2,10 +2,21 @@ import { useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AuthProvider } from './context/AuthContext.jsx'
 import RequireAuth from './components/RequireAuth.jsx'
+import RequireAgeConfirmation from './components/RequireAgeConfirmation.jsx'
 import Login from './pages/Login.jsx'
+import AgeConfirmation from './pages/AgeConfirmation.jsx'
 import Splash from './pages/Splash.jsx'
 import Home from './pages/Home.jsx'
 import Register from './Register.jsx'
+import RequireRole from './components/RequireRole.jsx'
+import WhoAreYou from './pages/WhoAreYou.jsx'
+import ForgotPassword from './pages/ForgotPassword.jsx'
+import ResetPassword from './pages/ResetPassword.jsx'
+import AddEmail from './pages/AddEmail.jsx'
+import VerifyEmail from './pages/VerifyEmail.jsx'
+import CreatorSetup from './pages/CreatorSetup.jsx'
+import Settings from './pages/Settings.jsx'
+import PrivacyPolicy from './pages/PrivacyPolicy.jsx'
 
 function AppRoutes() {
   const { pathname } = useLocation()
@@ -14,8 +25,18 @@ function AppRoutes() {
     const titles = {
       '/': 'TheUniGallery',
       '/login': 'TheUniGallery — Login',
+      '/confirm-age': 'TheUniGallery — Age confirmation',
       '/home': 'TheUniGallery',
       '/register': 'TheUniGallery — Register',
+      '/forgot-password': 'TheUniGallery — Forgot password',
+      '/reset-password': 'TheUniGallery — Reset password',
+      '/add-email': 'TheUniGallery — Add email',
+      '/verify-email': 'TheUniGallery — Verify your email',
+      '/who-are-you': 'TheUniGallery — Who are you?',
+      '/creator-setup': 'TheUniGallery — Creator setup',
+      '/first-post': 'TheUniGallery — First post',
+      '/settings': 'TheUniGallery — Settings',
+      '/privacy-policy': 'TheUniGallery — Privacy Policy',
     }
     document.title = titles[pathname] || 'TheUniGallery'
   }, [pathname])
@@ -25,11 +46,25 @@ function AppRoutes() {
       <Route path="/" element={<Splash />} />
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
+      <Route path="/forgot-password" element={<ForgotPassword />} />
+      <Route path="/reset-password" element={<ResetPassword />} />
+      <Route path="/verify-email" element={<VerifyEmail />} />
       <Route element={<RequireAuth />}>
-        <Route path="/home" element={<Home />} />
-        <Route path="/role-select" element={<Navigate to="/home" replace />} />
-        <Route path="/client" element={<Navigate to="/home" replace />} />
-        <Route path="/photographer" element={<Navigate to="/home" replace />} />
+        <Route path="/confirm-age" element={<AgeConfirmation />} />
+        <Route element={<RequireAgeConfirmation />}>
+          <Route path="/add-email" element={<AddEmail />} />
+          <Route path="/settings" element={<Settings />} />
+          <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+          <Route path="/who-are-you" element={<WhoAreYou />} />
+          <Route element={<RequireRole />}>
+            <Route path="/home" element={<Home />} />
+            <Route path="/first-post" element={<Navigate to="/home" replace />} />
+            <Route path="/creator-setup" element={<CreatorSetup />} />
+            <Route path="/role-select" element={<Navigate to="/who-are-you" replace />} />
+            <Route path="/client" element={<Navigate to="/home" replace />} />
+            <Route path="/photographer" element={<Navigate to="/home" replace />} />
+          </Route>
+        </Route>
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

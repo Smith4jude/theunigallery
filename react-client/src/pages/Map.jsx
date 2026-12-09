@@ -1,0 +1,949 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { io } from 'socket.io-client'
+import { useAuth } from '../context/useAuth.js'
+import ChatPanel from '../components/ChatPanel.jsx'
+import CreatePostSheet from '../components/CreatePostSheet.jsx'
+import EmailVerificationNotice from '../components/EmailVerificationNotice.jsx'
+import PostFeedPanel from '../components/PostFeedPanel.jsx'
+import ProfilePanel from '../components/ProfilePanel.jsx'
+import ReportDialog from '../components/ReportDialog.jsx'
+import Avatar from '../components/Avatar.jsx'
+import BookingRequestSheet from '../components/BookingRequestSheet.jsx'
+import './Map.css'
+
+const RADAR_RATE_LIMIT_MESSAGE =
+  "You're searching a little quickly. Please wait a moment, then try again."
+const LOCATION_UPDATE_INTERVAL_MS = 6000
+const RADAR_RING_SCALE = new Map([
+  [50, 0.52],
+  [100, 0.7],
+  [200, 1],
+])
+
+function filterNearbyUsers(users, searchTerm, mapFilter) {
+  const normalizedTerm = searchTerm.trim().toLocaleLowerCase()
+  return users.filter((nearbyUser) => {
+    const isCreator = Boolean(nearbyUser.businessName)
+    const matchesType = mapFilter === 'all' ||
+      (mapFilter === 'creators' && isCreator)
+    return matchesType && (!normalizedTerm ||
+      nearbyUser.username?.trim().toLocaleLowerCase() === normalizedTerm)
+  })
+}
+
+function isRadarCreator(creator) {
+  return creator &&
+    (typeof creator.id === 'number' || typeof creator.id === 'string') &&
+    typeof creator.businessName === 'string' &&
+    typeof creator.username === 'string' &&
+    typeof creator.category === 'string' &&
+    typeof creator.photoUrl === 'string' &&
+    RADAR_RING_SCALE.has(creator.distance) &&
+    (!Number.isFinite(creator.angle) ||
+      (creator.angle >= 0 && creator.angle < 360))
+}
+
+function overlaps(first, second) {
+  return first.left < second.right &&
+    first.right > second.left &&
+    first.top < second.bottom &&
+    first.bottom > second.top
+}
+
+function getLocalRect(element, containerRect, margin) {
+  if (!element) return null
+  const rect = element.getBoundingClientRect()
+  return {
+    left: rect.left - containerRect.left - margin,
+    top: rect.top - containerRect.top - margin,
+    right: rect.right - containerRect.left + margin,
+    bottom: rect.bottom - containerRect.top + margin,
+  }
+}
+
+function stableAngle(creator) {
+  if (Number.isFinite(creator.angle)) return creator.angle
+  const text = String(creator.id)
+  let hash = 0
+  for (let index = 0; index < text.length; index += 1) {
+    hash = (hash * 31 + text.charCodeAt(index)) >>> 0
+  }
+  return hash % 360
+}
+
+function radiusForDistance(distance, maxRadius) {
+  return maxRadius * RADAR_RING_SCALE.get(distance)
+}
+
+function layoutNearbyAvatars(creators, canvas, createButton, navigationBar) {
+  const bounds = canvas.getBoundingClientRect()
+  const width = bounds.width
+  const height = bounds.height
+  const centerX = width / 2
+  const centerY = height * 0.54
+  const maxRadius = Math.min(width * 0.42, 170)
+  const createButtonBounds = getLocalRect(createButton, bounds, 16)
+  const navigationBounds = getLocalRect(navigationBar, bounds, 8)
+  const placedAreas = []
+  const positions = {}
+
+  for (const creator of creators) {
+    const radius = radiusForDistance(creator.distance, maxRadius)
+    const firstAngle = stableAngle(creator)
+    const angles = [firstAngle]
+    for (let offset = 5; offset <= 180; offset += 5) {
+      angles.push(firstAngle + offset, firstAngle - offset)
+    }
+
+    let bestCandidate = null
+    for (const angle of angles) {
+      const radians = angle * Math.PI / 180
+      const x = centerX + Math.cos(radians) * radius
+      const y = centerY + Math.sin(radians) * radius
+      const area = { left: x - 34, right: x + 34, top: y - 28, bottom: y + 44 }
+      if (area.left < 8 || area.right > width - 8 ||
+          area.top < 8 || area.bottom > height - 8 ||
+          (createButtonBounds && overlaps(area, createButtonBounds))) {
+        continue
+      }
+
+      if (!bestCandidate) bestCandidate = { x, y, area }
+      if (navigationBounds && overlaps(area, navigationBounds)) continue
+      if (placedAreas.some((placed) => overlaps(area, placed))) continue
+      bestCandidate = { x, y, area }
+      break
+    }
+
+    if (bestCandidate) {
+      positions[creator.id] = {
+        left: bestCandidate.x,
+        top: bestCandidate.y,
+        lineX: (bestCandidate.x / width) * 100,
+        lineY: (bestCandidate.y / height) * 100,
+      }
+      placedAreas.push(bestCandidate.area)
+    }
+  }
+
+  return positions
+}
+
+function Icon({ name, size = 24 }) {
+  const sharedProps = {
+    'aria-hidden': true,
+    fill: 'none',
+    height: size,
+    stroke: 'currentColor',
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    strokeWidth: 2,
+    viewBox: '0 0 24 24',
+    width: size,
+  }
+
+  const paths = {
+    search: <><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 5 5" /></>,
+    camera: <><path d="M4 8.5h3l1.5-2h7l1.5 2h3A1.5 1.5 0 0 1 21.5 10v9A1.5 1.5 0 0 1 20 20.5H4A1.5 1.5 0 0 1 2.5 19v-9A1.5 1.5 0 0 1 4 8.5Z" /><circle cx="12" cy="14" r="4" /></>,
+    map: <><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Z" /><path d="M9 3v15m6-12v15" /></>,
+    compass: <><circle cx="12" cy="12" r="9" /><path d="m15.8 8.2-2.5 5.1-5.1 2.5 2.5-5.1 5.1-2.5Z" /></>,
+    plus: <><path d="M12 5v14M5 12h14" /></>,
+    chat: <><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l-2 2v-6a7.5 7.5 0 1 1 17-3.5Z" /></>,
+    profile: <><circle cx="12" cy="8" r="3.5" /><path d="M5 21a7 7 0 0 1 14 0" /></>,
+    close: <><path d="m6 6 12 12M18 6 6 18" /></>,
+  }
+
+  return <svg {...sharedProps}>{paths[name]}</svg>
+}
+
+const navigation = [
+  { label: 'Map', icon: 'map' },
+  { label: 'Compass', icon: 'compass' },
+  { label: 'Create post', icon: 'plus' },
+  { label: 'Chat', icon: 'chat' },
+  { label: 'Profile', icon: 'profile' },
+]
+
+export default function MapPage({ onLogout, logoutError = '', isLoggingOut = false }) {
+  const { user, refreshSession } = useAuth()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const canvasRef = useRef(null)
+  const createButtonRef = useRef(null)
+  const navigationRef = useRef(null)
+  const socketRef = useRef(null)
+  const mapUserCardCloseRef = useRef(null)
+  const selectedAvatarRef = useRef(null)
+  const mapUserCardWasOpenRef = useRef(false)
+  const watchIdRef = useRef(null)
+  const positionRef = useRef(null)
+  const locationConsentRef = useRef(false)
+  const lastSentAtRef = useRef(0)
+  const lastFallbackAtRef = useRef(0)
+  const radarRadiusRef = useRef(null)
+  const radarSearchIdRef = useRef(null)
+  const sendPositionRef = useRef(null)
+  const fallbackRef = useRef(null)
+  const startWatchRef = useRef(null)
+  const handleRadarResultsRef = useRef(null)
+  const requestNextRadiusRef = useRef(null)
+  const [query, setQuery] = useState('')
+  const [isSearching, setIsSearching] = useState(false)
+  const [isSearchFocused, setIsSearchFocused] = useState(false)
+  const [creators, setCreators] = useState([])
+  const [mapFilter, setMapFilter] = useState('all')
+  const [avatarPositions, setAvatarPositions] = useState({})
+  const [locationNotice, setLocationNotice] = useState('')
+  const [selectedUser, setSelectedUser] = useState(null)
+  const [reportingCreatorId, setReportingCreatorId] = useState(null)
+  const [isProfileOpen, setIsProfileOpen] = useState(
+    () => Boolean(location.state?.openProfile),
+  )
+  const [isChatOpen, setIsChatOpen] = useState(false)
+  const [isFeedOpen, setIsFeedOpen] = useState(false)
+  const [isCreateOpen, setIsCreateOpen] = useState(false)
+  const [feedRefreshKey, setFeedRefreshKey] = useState(0)
+  const [chatPeer, setChatPeer] = useState(null)
+  const [bookingCreator, setBookingCreator] = useState(null)
+  const [notice, setNotice] = useState('')
+
+  const visibleUsers = useMemo(
+    () => filterNearbyUsers(creators, query, mapFilter),
+    [creators, mapFilter, query],
+  )
+  const positionedUsers = useMemo(
+    () => visibleUsers.filter((creator) => avatarPositions[creator.id]),
+    [avatarPositions, visibleUsers],
+  )
+
+  useEffect(() => {
+    if (selectedUser) {
+      mapUserCardWasOpenRef.current = true
+      mapUserCardCloseRef.current?.focus()
+      return
+    }
+    if (mapUserCardWasOpenRef.current) {
+      mapUserCardWasOpenRef.current = false
+      if (selectedAvatarRef.current?.isConnected) {
+        selectedAvatarRef.current.focus()
+      }
+      selectedAvatarRef.current = null
+    }
+  }, [selectedUser])
+
+  useEffect(() => {
+    if (!location.state?.openProfile) return
+    navigate(location.pathname, { replace: true, state: null })
+  }, [location.pathname, location.state, navigate])
+
+  useEffect(() => {
+    fallbackRef.current = async (position) => {
+      const now = Date.now()
+      if (now - lastFallbackAtRef.current < 6000) return
+      lastFallbackAtRef.current = now
+      radarSearchIdRef.current = null
+      try {
+        const response = await fetch('/find-expanding', {
+          method: 'POST',
+          credentials: 'include',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            latitude: position.lat,
+            longitude: position.lng,
+            start: 50,
+            max: 200,
+          }),
+        })
+        const data = await response.json().catch(() => null)
+        if (response.status === 429) {
+          setLocationNotice(RADAR_RATE_LIMIT_MESSAGE)
+          setIsSearching(false)
+          return
+        }
+        if (!response.ok || !Array.isArray(data?.photographers)) {
+          throw new Error(data?.error || 'Could not load nearby people. Try again.')
+        }
+
+        const foundCreators = data.photographers.filter(isRadarCreator)
+        setCreators(foundCreators)
+        radarRadiusRef.current = data.radiusUsed || 200
+        setLocationNotice(foundCreators.length
+          ? `Showing ${foundCreators.length} nearby Creator${foundCreators.length === 1 ? '' : 's'} within ${data.radiusUsed} m. Distances are rounded.`
+          : 'No one nearby yet')
+        setIsSearching(false)
+      } catch (error) {
+        setLocationNotice(error instanceof TypeError
+          ? 'Cannot reach the server. Check your connection and try again.'
+          : error.message)
+        setIsSearching(false)
+      }
+    }
+
+    requestNextRadiusRef.current = (radius) => {
+      if (radius >= 200) {
+        setLocationNotice('No one nearby yet')
+        setIsSearching(false)
+        return
+      }
+      const nextRadius = radius * 2
+      radarRadiusRef.current = nextRadius
+      setIsSearching(true)
+      setLocationNotice(`Checking within ${nextRadius} m…`)
+      socketRef.current?.emit('radar:query', {
+        radius: nextRadius,
+        searchId: radarSearchIdRef.current,
+      })
+    }
+
+    handleRadarResultsRef.current = (data) => {
+      if (!data || !Array.isArray(data.creators) ||
+          ![50, 100, 200].includes(data.radius)) return
+      if (data.radius === 50 && typeof data.searchId === 'string') {
+        radarSearchIdRef.current = data.searchId
+      } else if (data.searchId !== radarSearchIdRef.current) {
+        return
+      }
+
+      const foundCreators = data.creators.filter(isRadarCreator)
+      setCreators(foundCreators)
+      radarRadiusRef.current = data.radius
+      if (foundCreators.length) {
+        setLocationNotice(
+          `Showing ${foundCreators.length} nearby Creator${foundCreators.length === 1 ? '' : 's'} within ${data.radius} m. Distances are rounded.`,
+        )
+        setIsSearching(false)
+      } else {
+        requestNextRadiusRef.current?.(data.radius)
+      }
+    }
+
+    sendPositionRef.current = () => {
+      const position = positionRef.current
+      if (!position || !locationConsentRef.current ||
+          document.visibilityState === 'hidden') return
+
+      const socket = socketRef.current
+      if (!socket?.connected) {
+        fallbackRef.current?.(position)
+        return
+      }
+
+      const now = Date.now()
+      if (now - lastSentAtRef.current < LOCATION_UPDATE_INTERVAL_MS) return
+      lastSentAtRef.current = now
+      socket.emit('location:update', {
+        latitude: position.lat,
+        longitude: position.lng,
+        accuracy: position.accuracy,
+      }, (result) => {
+        if (result?.code === 'RATE_LIMITED') return
+        if (!result?.ok) {
+          setLocationNotice(result?.error || 'Could not update your location.')
+          setIsSearching(false)
+          return
+        }
+        if (radarRadiusRef.current === null) {
+          radarRadiusRef.current = 50
+          radarSearchIdRef.current = null
+          socket.emit('radar:query', { radius: 50 })
+        }
+      })
+    }
+
+    startWatchRef.current = () => {
+      if (!locationConsentRef.current || watchIdRef.current !== null) return
+      if (!navigator.geolocation) {
+        locationConsentRef.current = false
+        setLocationNotice('Location is not available in this browser. You can continue without radar.')
+        setIsSearching(false)
+        return
+      }
+
+      try {
+        watchIdRef.current = navigator.geolocation.watchPosition(({ coords }) => {
+          positionRef.current = {
+            lat: coords.latitude,
+            lng: coords.longitude,
+            accuracy: coords.accuracy,
+          }
+          sendPositionRef.current?.()
+        }, (error) => {
+          const message = error.code === error.PERMISSION_DENIED
+            ? 'Location permission was denied. You can continue without radar, or allow location and try again.'
+            : error.code === error.POSITION_UNAVAILABLE
+              ? 'Your location is unavailable right now. You can continue without radar and try again later.'
+              : 'Location lookup timed out. Check your connection and try again.'
+          locationConsentRef.current = false
+          positionRef.current = null
+          radarRadiusRef.current = null
+          if (watchIdRef.current !== null) {
+            navigator.geolocation.clearWatch(watchIdRef.current)
+            watchIdRef.current = null
+          }
+          socketRef.current?.emit('location:pause')
+          setLocationNotice(message)
+          setIsSearching(false)
+        }, {
+          enableHighAccuracy: true,
+          maximumAge: 0,
+          timeout: 15000,
+        })
+      } catch (error) {
+        locationConsentRef.current = false
+        setLocationNotice(error instanceof Error
+          ? `Location could not be started: ${error.message}`
+          : 'Location could not be started. You can continue without radar.')
+        setIsSearching(false)
+      }
+    }
+
+    return () => {
+      fallbackRef.current = null
+      requestNextRadiusRef.current = null
+      handleRadarResultsRef.current = null
+      sendPositionRef.current = null
+      startWatchRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    function updateAvatarPositions() {
+      if (!canvasRef.current) return
+      setAvatarPositions(layoutNearbyAvatars(
+        visibleUsers,
+        canvasRef.current,
+        createButtonRef.current,
+        navigationRef.current,
+      ))
+    }
+
+    updateAvatarPositions()
+    const observer = typeof ResizeObserver === 'undefined'
+      ? null
+      : new ResizeObserver(updateAvatarPositions)
+    if (canvasRef.current) observer?.observe(canvasRef.current)
+    if (createButtonRef.current) observer?.observe(createButtonRef.current)
+    if (navigationRef.current) observer?.observe(navigationRef.current)
+    window.addEventListener('resize', updateAvatarPositions)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', updateAvatarPositions)
+    }
+  }, [visibleUsers])
+
+  useEffect(() => {
+    const socket = io({ autoConnect: false, withCredentials: true })
+    socketRef.current = socket
+
+    socket.on('connect', () => {
+      if (locationConsentRef.current && positionRef.current) {
+        radarRadiusRef.current = null
+        radarSearchIdRef.current = null
+        sendPositionRef.current?.()
+      }
+    })
+    socket.on('disconnect', (reason) => {
+      radarRadiusRef.current = null
+      radarSearchIdRef.current = null
+      if (reason !== 'io server disconnect' && reason !== 'io client disconnect' &&
+          locationConsentRef.current && positionRef.current) {
+        fallbackRef.current?.(positionRef.current)
+      }
+    })
+    socket.on('connect_error', () => {
+      if (locationConsentRef.current && positionRef.current) {
+        fallbackRef.current?.(positionRef.current)
+      }
+    })
+    socket.on('radar:results', (data) => handleRadarResultsRef.current?.(data))
+    socket.on('radar:update', (data) => handleRadarResultsRef.current?.(data))
+    socket.on('radar:error', (data) => {
+      if (data?.code === 'LOCATION_REQUIRED') {
+        radarRadiusRef.current = null
+        sendPositionRef.current?.()
+        return
+      }
+      setLocationNotice(data?.code === 'RATE_LIMITED'
+        ? RADAR_RATE_LIMIT_MESSAGE
+        : data?.error || 'Nearby search could not be completed.')
+      setIsSearching(false)
+    })
+
+    function handleVisibilityChange() {
+      if (document.visibilityState === 'hidden') {
+        if (watchIdRef.current !== null && navigator.geolocation) {
+          navigator.geolocation.clearWatch(watchIdRef.current)
+          watchIdRef.current = null
+        }
+        positionRef.current = null
+        radarRadiusRef.current = null
+        socket.emit('location:pause')
+        setLocationNotice('Radar paused while the app is in the background.')
+        setIsSearching(false)
+      } else if (locationConsentRef.current) {
+        startWatchRef.current?.()
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    const positionTimer = window.setInterval(() => {
+      sendPositionRef.current?.()
+    }, 1000)
+    socket.connect()
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      window.clearInterval(positionTimer)
+      if (watchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current)
+        watchIdRef.current = null
+      }
+      locationConsentRef.current = false
+      positionRef.current = null
+      socket.emit('radar:stop')
+      socket.disconnect()
+      socketRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    function handleKeyDown(event) {
+      if (event.key === 'Escape') {
+        setSelectedUser(null)
+        setIsProfileOpen(false)
+        setIsFeedOpen(false)
+        setIsCreateOpen(false)
+        setBookingCreator(null)
+        setNotice('')
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [])
+
+  function findNearbyCreators() {
+    if (!user?.emailVerified) {
+      setLocationNotice('Verify your email to use nearby radar. You can continue browsing.')
+      setIsSearching(false)
+      return
+    }
+    setLocationNotice('Your location is used only to calculate rounded nearby distances.')
+    setCreators([])
+    setSelectedUser(null)
+    setIsSearching(true)
+    locationConsentRef.current = true
+    positionRef.current = null
+    radarRadiusRef.current = null
+    lastFallbackAtRef.current = 0
+    startWatchRef.current?.()
+  }
+
+  function handleNavigation(label) {
+    setNotice('')
+    setSelectedUser(null)
+    if (label === 'Map') {
+      setIsProfileOpen(false)
+      setIsChatOpen(false)
+      setIsFeedOpen(false)
+      setIsCreateOpen(false)
+      setBookingCreator(null)
+      return
+    }
+    if (label === 'Profile') {
+      setIsChatOpen(false)
+      setIsFeedOpen(false)
+      setIsCreateOpen(false)
+      setBookingCreator(null)
+      setIsProfileOpen(true)
+      return
+    }
+    if (label === 'Chat') {
+      setIsProfileOpen(false)
+      setIsFeedOpen(false)
+      setIsCreateOpen(false)
+      setBookingCreator(null)
+      setIsChatOpen(true)
+      setChatPeer(null)
+      return
+    }
+    if (label === 'Compass') {
+      setSelectedUser(null)
+      setIsProfileOpen(false)
+      setIsChatOpen(false)
+      setIsCreateOpen(false)
+      setBookingCreator(null)
+      setIsFeedOpen(true)
+      return
+    }
+    if (label === 'Create post') {
+      setIsProfileOpen(false)
+      setIsChatOpen(false)
+      setIsFeedOpen(false)
+      setIsCreateOpen(true)
+      setBookingCreator(null)
+      return
+    }
+    setIsProfileOpen(false)
+    setIsChatOpen(false)
+    setIsFeedOpen(false)
+    setIsCreateOpen(false)
+    setBookingCreator(null)
+    setNotice(`${label} will be available in a later step.`)
+  }
+
+  async function handleIdentityChanged() {
+    const session = await refreshSession()
+    if (!session.authenticated) {
+      throw new Error('Your profile changed, but the session could not be refreshed.')
+    }
+    setCreators([])
+    setSelectedUser(null)
+    radarRadiusRef.current = null
+    radarSearchIdRef.current = null
+    socketRef.current?.disconnect()
+    socketRef.current?.connect()
+    return session
+  }
+
+  const activeIdentity = user?.activeIdentity
+  const activeName = activeIdentity?.type === 'creator'
+    ? user?.creatorProfile?.businessName || activeIdentity?.businessName
+    : activeIdentity?.name || user?.username
+  const activePhotoUrl = activeIdentity?.type === 'creator'
+    ? user?.creatorProfile?.profilePhotoUrl || activeIdentity?.profilePhotoUrl
+    : activeIdentity?.photoUrl
+
+  return (
+    <main
+      className={`map-screen${selectedUser || isProfileOpen || isChatOpen
+        || isFeedOpen || isCreateOpen || bookingCreator ? ' map-screen--panel-open'
+        : ''}${isFeedOpen ? ' map-screen--compass-active' : ''}${isProfileOpen
+          ? ' map-screen--profile-active'
+          : ''}${isChatOpen ? ' map-screen--chat-active' : ''}`}
+    >
+      <div
+        className="map-canvas campus-map-bg"
+        ref={canvasRef}
+        role="region"
+        aria-label="Map showing nearby Creators"
+        onClick={(event) => {
+          if (!selectedUser ||
+              (event.target instanceof Element && event.target.closest('.map-avatar'))) {
+            return
+          }
+          setSelectedUser(null)
+        }}
+      >
+        <svg className="map-connections" aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
+          {positionedUsers.map((user) => {
+            const position = avatarPositions[user.id]
+            return (
+              <line
+                key={user.id}
+                x1="50"
+                y1="54"
+                x2={position.lineX}
+                y2={position.lineY}
+              />
+            )
+          })}
+        </svg>
+
+        <div className={`map-radar${isSearching || isSearchFocused ? ' map-radar--searching' : ''}`} aria-hidden="true">
+          {(isSearching || isSearchFocused) && <span className="map-radar__pulse" />}
+          <span className="map-radar__ring map-radar__ring--outer">
+            <span className="map-radar__label">200 m</span>
+          </span>
+          <span className="map-radar__ring map-radar__ring--middle">
+            <span className="map-radar__label">100 m</span>
+          </span>
+          <span className="map-radar__ring map-radar__ring--inner">
+            <span className="map-radar__label">50 m</span>
+          </span>
+        </div>
+
+        <div className="map-you" role="img" aria-label={`Your location as ${activeName || 'your profile'}`}>
+          <Avatar
+            className="map-you__avatar"
+            name={activeName}
+            photoUrl={activePhotoUrl}
+            role={activeIdentity?.type === 'creator' ? 'creator' : 'student'}
+          />
+        </div>
+
+        {positionedUsers.map((user) => (
+          <button
+            aria-label={`View ${user.businessName ? 'Creator' : 'Student'} ${user.businessName || user.name}, @${user.username}, about ${user.distance} meters away`}
+            aria-pressed={selectedUser?.id === user.id}
+            className={`map-avatar map-avatar--${user.businessName ? 'creator' : 'student'}${selectedUser?.id === user.id ? ' is-selected' : ''}`}
+            key={user.id}
+            style={{
+              left: avatarPositions[user.id].left,
+              top: avatarPositions[user.id].top,
+            }}
+            onClick={(event) => {
+              selectedAvatarRef.current = event.currentTarget
+              setNotice('')
+              setIsProfileOpen(false)
+              setSelectedUser((selected) => selected?.id === user.id ? null : user)
+            }}
+            type="button"
+          >
+            <Avatar
+              className="map-avatar__photo"
+              identity={user}
+              name={user.businessName || user.name}
+              role={user.businessName ? 'creator' : 'student'}
+            />
+            <span className="map-avatar__distance">{user.distance} m</span>
+            {user.businessName && (
+              <span className="map-avatar__badge" aria-hidden="true">
+                <Icon name="camera" size={12} />
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+
+      <label className="map-search">
+        <Icon name="search" size={22} />
+        <span className="sr-only">Search nearby profiles by exact username</span>
+        <input
+          onBlur={() => setIsSearchFocused(false)}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            setSelectedUser(null)
+            setNotice('')
+          }}
+          onFocus={() => setIsSearchFocused(true)}
+          placeholder="Search exact username…"
+          type="search"
+          value={query}
+        />
+      </label>
+
+      <section className="map-find-panel" aria-label="Nearby map filters">
+        <div className="map-filter-chips" aria-label="Nearby profile filters">
+          {[
+            ['all', 'All Nearby'],
+            ['creators', 'Creators'],
+          ].map(([value, label]) => (
+            <button
+              aria-pressed={mapFilter === value}
+              className={mapFilter === value ? 'is-active' : ''}
+              key={value}
+              onClick={() => setMapFilter(value)}
+              type="button"
+            >{label}</button>
+          ))}
+          <button
+            aria-describedby="map-friends-coming-soon"
+            className="map-filter-chip--disabled"
+            disabled
+            type="button"
+          >
+            Friends
+          </button>
+        </div>
+        <p className="map-filter-hint" id="map-friends-coming-soon">
+          Friends, coming soon
+        </p>
+        {user?.needsEmailVerification && (
+          <EmailVerificationNotice email={user.email} />
+        )}
+        {user?.activeIdentity?.type === 'personal' && (
+          <p>
+            {user.personalMapVisible
+              ? 'Your location is not shown to other people on the Map.'
+              : 'Only Creators who choose Available appear on the Map.'}
+          </p>
+        )}
+        <button
+          className="map-find-button"
+          type="button"
+          onClick={findNearbyCreators}
+          disabled={isSearching}
+          aria-busy={isSearching}
+        >
+          {isSearching
+            ? 'SEARCHING…'
+            : locationNotice === 'No one nearby yet'
+              ? 'TRY AGAIN'
+              : 'FIND NEARBY'}
+        </button>
+        <p className="map-find-status" role="status" aria-live="polite">
+          {locationNotice || (query && creators.length > 0 && visibleUsers.length === 0
+            ? 'No nearby profiles match that search.'
+            : '')}
+        </p>
+      </section>
+
+      {notice && <p className="map-notice" role="status">{notice}</p>}
+
+      {selectedUser && (
+        <section
+          aria-label={selectedUser.businessName || selectedUser.name}
+          className="map-user-card"
+          role="dialog"
+          tabIndex={-1}
+        >
+          <div className="map-user-card__avatar">
+            <Avatar
+              className="map-user-card__photo"
+              identity={selectedUser}
+              name={selectedUser.businessName || selectedUser.name}
+              role={selectedUser.businessName ? 'creator' : 'student'}
+            />
+          </div>
+          <div className="map-user-card__details">
+            <h2>{selectedUser.businessName || selectedUser.name}</h2>
+            <p className="map-user-card__username">@{selectedUser.username}</p>
+            <p className="map-user-card__distance">
+              {selectedUser.businessName
+                ? `${selectedUser.category} · ${selectedUser.distance} m away`
+                : `Student · ${selectedUser.distance} m away`}
+            </p>
+            {selectedUser.businessName ? (
+              <button
+                className="map-user-card__message"
+                onClick={() => {
+                  if (user?.activeIdentity?.type !== 'personal') {
+                    setNotice('Switch to your personal profile to book a Creator.')
+                    return
+                  }
+                  setBookingCreator(selectedUser)
+                }}
+                type="button"
+              >BOOK</button>
+            ) : (
+              <button
+                className="map-user-card__message"
+                onClick={() => {
+                  if (user?.activeIdentity?.type !== 'personal') {
+                    setNotice('Switch to your personal profile to chat with a Student.')
+                    return
+                  }
+                  setChatPeer(selectedUser)
+                  setSelectedUser(null)
+                  setIsChatOpen(true)
+                }}
+                type="button"
+              >CHAT</button>
+            )}
+            <button
+              className="map-user-card__report"
+              onClick={() => setReportingCreatorId(selectedUser.id)}
+              type="button"
+            >
+              REPORT PROFILE
+            </button>
+          </div>
+          <button
+            aria-label="Close profile card"
+            className="map-user-card__close"
+            ref={mapUserCardCloseRef}
+            onClick={() => setSelectedUser(null)}
+            type="button"
+          >
+            <Icon name="close" size={20} />
+          </button>
+        </section>
+      )}
+
+      {isProfileOpen && (
+        <ProfilePanel
+          user={user}
+          onCreatePost={() => setIsCreateOpen(true)}
+          onIdentityChanged={handleIdentityChanged}
+          onLogout={onLogout}
+          logoutError={logoutError}
+          isLoggingOut={isLoggingOut}
+        />
+      )}
+
+      {isChatOpen && (
+        <ChatPanel
+          user={user}
+          initialPeer={chatPeer}
+        />
+      )}
+
+      {isFeedOpen && (
+        <PostFeedPanel
+          user={user}
+          onCreatePost={(tab = 'photo') => setIsCreateOpen(tab)}
+          refreshTrigger={feedRefreshKey}
+        />
+      )}
+      {isCreateOpen && (
+        <CreatePostSheet
+          user={user}
+          initialTab={isCreateOpen === 'poll'
+            ? 'poll'
+            : isCreateOpen === 'event'
+              ? 'event'
+              : 'photo'}
+          onClose={() => setIsCreateOpen(false)}
+          onCreated={() => {
+            setIsCreateOpen(false)
+            setFeedRefreshKey((key) => key + 1)
+            setIsFeedOpen(true)
+          }}
+        />
+      )}
+      {bookingCreator && (
+        <BookingRequestSheet
+          creator={bookingCreator}
+          onClose={() => setBookingCreator(null)}
+          onCreated={() => {
+            setBookingCreator(null)
+            setNotice('Booking request sent.')
+          }}
+        />
+      )}
+      {reportingCreatorId !== null && (
+        <ReportDialog
+          targetType="profile"
+          targetId={reportingCreatorId}
+          onClose={() => setReportingCreatorId(null)}
+        />
+      )}
+
+      <nav className="map-navigation" ref={navigationRef} aria-label="Main navigation">
+        {navigation.map((item) => {
+          const isCreateButton = item.label === 'Create post'
+          const isMapActive = !isProfileOpen && !isChatOpen && !isFeedOpen &&
+            !isCreateOpen && !bookingCreator
+          const isActive = (item.label === 'Map' && isMapActive) ||
+            (item.label === 'Profile' && isProfileOpen) ||
+            (item.label === 'Chat' && isChatOpen) ||
+            (item.label === 'Compass' && isFeedOpen)
+          return (
+            <button
+              aria-current={isActive ? 'page' : undefined}
+              aria-label={item.label}
+              aria-pressed={isCreateButton ? undefined : isActive}
+              className={`map-navigation__button${isCreateButton
+                ? ' map-navigation__button--create'
+                : ''}${isActive ? ' is-active' : ''}`}
+              key={item.label}
+              onClick={() => handleNavigation(item.label)}
+              ref={isCreateButton ? createButtonRef : undefined}
+              title={item.label}
+              type="button"
+            >
+              <Icon name={item.icon} size={isCreateButton ? 22 : 20} />
+              {!isCreateButton && (
+                <span className="map-navigation__label">
+                  {item.label}
+                </span>
+              )}
+            </button>
+          )
+        })}
+      </nav>
+    </main>
+  )
+}

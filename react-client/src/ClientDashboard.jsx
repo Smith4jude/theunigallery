@@ -96,13 +96,15 @@ async function compressReferenceImage(file) {
 
 function getUploadedPhotoFileName(imageUrl) {
   const match = typeof imageUrl === 'string'
-    ? imageUrl.match(/^\/uploads\/(photo_[0-9]+\.jpg)$/)
+    ? imageUrl.match(/^\/uploads\/((?:photo_[0-9]+|portfolio_[0-9a-f-]{36})\.jpg)$/i)
     : null
   return match ? match[1] : null
 }
 
 function getInitial(name) {
-  return (String(name || 'P').trim().charAt(0) || 'P').toUpperCase()
+  const words = String(name || '').trim().split(/\s+/).filter(Boolean)
+  if (words.length > 1) return `${words[0][0]}${words[1][0]}`.toUpperCase()
+  return words[0]?.slice(0, 2).toUpperCase() || 'U'
 }
 
 function formatMessageTime(timestamp, includeDate = false) {
@@ -184,7 +186,6 @@ function ClientDashboard() {
   const [galleryError, setGalleryError] = useState('')
   const [galleryMatchFilter, setGalleryMatchFilter] = useState(null)
   const [galleryMatchStatus, setGalleryMatchStatus] = useState('')
-  const [unlockingPhotoUrls, setUnlockingPhotoUrls] = useState(() => new Set())
   const [hasReferenceImage, setHasReferenceImage] = useState(false)
   const [referenceImageFile, setReferenceImageFile] = useState(null)
   const [referenceImageConsent, setReferenceImageConsent] = useState(false)
@@ -587,7 +588,8 @@ function ClientDashboard() {
         throw new Error('The server returned an invalid photo-match response.')
       }
       const matches = data.matches.filter((fileName) =>
-        typeof fileName === 'string' && /^photo_[0-9]+\.jpg$/.test(fileName))
+        typeof fileName === 'string' &&
+        /^(?:photo_[0-9]+|portfolio_[0-9a-f-]{36})\.jpg$/i.test(fileName))
       setGalleryMatchFilter({
         photographerId: visualSearchPhotographer.id,
         fileNames: matches,
@@ -640,84 +642,6 @@ function ClientDashboard() {
     } finally {
       setIsSendingMessage(false)
     }
-  }
-
-  function setPhotoUnlocking(imageUrl, isUnlocking) {
-    setUnlockingPhotoUrls((current) => {
-      const next = new Set(current)
-      if (isUnlocking) next.add(imageUrl)
-      else next.delete(imageUrl)
-      return next
-    })
-  }
-
-  async function unlockPhoto(imageUrl, setError, refreshUnlockedItems) {
-    setError('')
-    setPhotoUnlocking(imageUrl, true)
-    try {
-      const response = await fetch('/unlock-photo', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageUrl }),
-      })
-      const data = await readJson(response, 'Could not unlock this photo.')
-      if (data.ok !== true || data.locked !== false ||
-          typeof data.fileName !== 'string' || typeof data.imageUrl !== 'string') {
-        throw new Error('The server did not confirm the photo unlock.')
-      }
-      const unlockedAt = 'clear'
-      setPhotos((current) => current.map((photo) => photo.fileName === data.fileName
-        ? { ...photo, locked: false, unlockedAt }
-        : photo))
-      setThreadMessages((current) => current.map((message) =>
-        message.imageUrl === imageUrl || message.imageUrl === data.imageUrl
-        ? { ...message, locked: false, unlockedAt }
-        : message))
-      setAiMatches((current) => current.map((match) =>
-        match.imageUrl === imageUrl || match.imageUrl === data.imageUrl
-        ? { ...match, locked: false, unlockedAt }
-        : match))
-      await refreshUnlockedItems(data, unlockedAt)
-    } catch (error) {
-      setError(error.message)
-    } finally {
-      setPhotoUnlocking(imageUrl, false)
-    }
-  }
-
-  function unlockMessagePhoto(imageUrl) {
-    void unlockPhoto(imageUrl, setThreadError, async (data, unlockedAt) => {
-      if (!selectedContact) return
-      const messages = await fetchConversationMessages(selectedContact.id)
-      setThreadMessages(messages.map((message) =>
-        message.imageUrl === data.imageUrl && message.locked !== true
-          ? { ...message, unlockedAt }
-          : message))
-    })
-  }
-
-  function unlockGalleryPhoto(photo) {
-    void unlockPhoto(
-      `/uploads/${encodeURIComponent(photo.fileName)}`,
-      setGalleryError,
-      async (data, unlockedAt) => {
-        const updatedPhotos = await fetchGalleryPhotos()
-        setPhotos(updatedPhotos.map((item) =>
-          item.fileName === data.fileName && item.locked !== true
-            ? { ...item, unlockedAt }
-            : item))
-      }
-    )
-  }
-
-  function unlockAiMatch(match) {
-    void unlockPhoto(match.imageUrl, setAiMatchesError, async (data, unlockedAt) => {
-      const matches = await fetchAiMatches()
-      setAiMatches(matches.map((item) =>
-        item.imageUrl === data.imageUrl && item.locked !== true
-          ? { ...item, unlockedAt }
-          : item))
-    })
   }
 
   async function submitBooking(event) {
@@ -778,12 +702,14 @@ function ClientDashboard() {
             <article className="card result photographer-card fade-in-up" key={photographer.id}>
               <div className="result__top">
                 <div className="photographer-card__avatar" aria-hidden="true">
-                  <span className="photographer-card__avatar-fallback">📷</span>
+                  <span className="photographer-card__avatar-fallback">
+                    {getInitial(photographer.spot)}
+                  </span>
                 </div>
                 <div className="result__body">
                   <div className="photographer-card__heading">
                     <h2 className="result__name">{photographer.spot || 'Photographer'}</h2>
-                    <span className="photographer-card__rate">Live</span>
+                    <span className="photographer-card__availability">Live</span>
                   </div>
                   <div className="result__meta">
                     <span className="distance">
@@ -928,7 +854,7 @@ function ClientDashboard() {
             <div className="page-head">
               <p className="eyebrow">YOUR PHOTOS</p>
               <h1 id="clientGalleryTitle">Gallery</h1>
-              <p className="page-head__lead">Unlock photographer photos to view and download them.</p>
+              <p className="page-head__lead">Browse and download photographer photos.</p>
             </div>
             <button
               className="client-inbox-refresh"
@@ -988,49 +914,25 @@ function ClientDashboard() {
                   <div className="client-gallery__grid">
                     {group.photos.map((photo) => {
                       const imageUrl = `/uploads/${encodeURIComponent(photo.fileName)}`
-                      const isLocked = photo.locked === true
-                      const imageSource = photo.unlockedAt
-                        ? `${imageUrl}?unlocked=${photo.unlockedAt}`
-                        : imageUrl
 
                       return (
                         <article className="client-gallery-photo" key={photo.fileName}>
                           <div className="client-gallery-photo__image-wrap">
                             <img
-                              className={`gallery-photo__image${isLocked ? ' gallery-photo__image--locked' : ''}`}
-                              src={imageSource}
-                              alt={isLocked ? 'Locked photo preview' : `Photo from ${group.spot}`}
+                              className="gallery-photo__image"
+                              src={imageUrl}
+                              alt={`Photo from ${group.spot}`}
                               loading="lazy"
-                              draggable={!isLocked}
-                              onContextMenu={isLocked ? (event) => event.preventDefault() : undefined}
-                              onDragStart={isLocked ? (event) => event.preventDefault() : undefined}
                             />
-                            {isLocked && (
-                              <div
-                                className="watermark-overlay"
-                                onContextMenu={(event) => event.preventDefault()}
-                              >
-                                <button
-                                  className="btn btn--primary client-gallery-photo__action"
-                                  type="button"
-                                  onClick={() => unlockGalleryPhoto(photo)}
-                                  disabled={unlockingPhotoUrls.has(imageUrl)}
-                                >
-                                  {unlockingPhotoUrls.has(imageUrl) ? 'Unlocking…' : '🔒 Unlock (10 GHS)'}
-                                </button>
-                              </div>
-                            )}
                           </div>
                           <div className="client-gallery-photo__details">
-                            {!isLocked && (
-                              <a
-                                className="btn btn--primary client-gallery-photo__action"
-                                href={imageSource}
-                                download={photo.fileName}
-                              >
-                                ⬇️ Download
-                              </a>
-                            )}
+                            <a
+                              className="btn btn--primary client-gallery-photo__action"
+                              href={imageUrl}
+                              download={photo.fileName}
+                            >
+                              ⬇️ Download
+                            </a>
                           </div>
                         </article>
                       )
@@ -1194,7 +1096,6 @@ function ClientDashboard() {
                       </div>
                     ) : threadMessages.length ? threadMessages.map((message) => {
                       const isOwnMessage = Number(message.fromId) === Number(user?.id)
-                      const isLocked = message.locked === true
 
                       return (
                         <article
@@ -1206,51 +1107,22 @@ function ClientDashboard() {
                           </span>
                           {message.text && <p>{message.text}</p>}
                           {message.imageUrl && (
-                            <div className={`client-chat-message__photo${isLocked ? ' is-locked' : ''}`}>
+                            <div className="client-chat-message__photo">
                               <div className="client-chat-message__image-wrap">
                                 <img
-                                  className={`chat-photo__image${isLocked ? ' chat-photo__image--locked' : ''}`}
-                                  src={message.unlockedAt
-                                    ? `${message.imageUrl}?unlocked=${message.unlockedAt}`
-                                    : message.imageUrl}
-                                  alt={isLocked ? 'Locked photo preview' : 'Photo shared in conversation'}
+                                  className="chat-photo__image"
+                                  src={message.imageUrl}
+                                  alt="Photo shared in conversation"
                                   loading="lazy"
-                                  draggable={!isLocked}
-                                  onContextMenu={isLocked ? (event) => event.preventDefault() : undefined}
-                                  onDragStart={isLocked ? (event) => event.preventDefault() : undefined}
                                 />
-                                {isLocked && (
-                                  <div
-                                    className="watermark-overlay"
-                                    onContextMenu={(event) => event.preventDefault()}
-                                  >
-                                    <button
-                                      className="client-chat-message__unlock"
-                                      type="button"
-                                      onClick={() => unlockMessagePhoto(message.imageUrl)}
-                                      disabled={unlockingPhotoUrls.has(message.imageUrl)}
-                                    >
-                                      {unlockingPhotoUrls.has(message.imageUrl)
-                                        ? 'Unlocking…'
-                                        : '🔒 Unlock (10 GHS)'}
-                                    </button>
-                                  </div>
-                                )}
                               </div>
-                              {isLocked && (
-                                <span className="client-chat-message__locked-note">Unlock to download</span>
-                              )}
-                              {!isLocked && (
-                                <a
-                                  className="client-chat-message__download"
-                                  href={message.unlockedAt
-                                    ? `${message.imageUrl}?unlocked=${message.unlockedAt}`
-                                    : message.imageUrl}
-                                  download={message.imageUrl.split('/').pop() || 'photo.jpg'}
-                                >
-                                  ⬇️ Download
-                                </a>
-                              )}
+                              <a
+                                className="client-chat-message__download"
+                                href={message.imageUrl}
+                                download={message.imageUrl.split('/').pop() || 'photo.jpg'}
+                              >
+                                ⬇️ Download
+                              </a>
                             </div>
                           )}
                           <time>{formatMessageTime(message.time)}</time>
@@ -1396,7 +1268,7 @@ function ClientDashboard() {
                 {isAiMatchesLoading ? '…' : '↻'}
               </button>
             </div>
-            <p className="status-text">Gemini can make mistakes. Review each match before unlocking.</p>
+            <p className="status-text">Gemini can make mistakes. Review each match carefully.</p>
             {aiMatchesError && <p className="client-list-error" role="alert">{aiMatchesError}</p>}
             {isAiMatchesLoading && aiMatches.length === 0 ? (
               <p className="client-inbox-note" role="status">Loading visual matches…</p>
@@ -1405,51 +1277,27 @@ function ClientDashboard() {
                 {aiMatches.map((match) => {
                   const fileName = getUploadedPhotoFileName(match.imageUrl)
                   if (!fileName) return null
-                  const isLocked = match.locked === true
-                  const imageSource = match.unlockedAt
-                    ? `${match.imageUrl}?unlocked=${match.unlockedAt}`
-                    : match.imageUrl
 
                   return (
                     <article className="client-gallery-photo" key={match.id}>
                       <div className="client-gallery-photo__image-wrap">
                         <img
-                          className={`gallery-photo__image${isLocked ? ' gallery-photo__image--locked' : ''}`}
-                          src={imageSource}
-                          alt={isLocked ? 'Locked visual match preview' : 'Visual match found by Gemini'}
+                          className="gallery-photo__image"
+                          src={match.imageUrl}
+                          alt="Visual match found by Gemini"
                           loading="lazy"
-                          draggable={!isLocked}
-                          onContextMenu={isLocked ? (event) => event.preventDefault() : undefined}
-                          onDragStart={isLocked ? (event) => event.preventDefault() : undefined}
                         />
-                        {isLocked && (
-                          <div
-                            className="watermark-overlay"
-                            onContextMenu={(event) => event.preventDefault()}
-                          >
-                            <button
-                              className="btn btn--primary client-gallery-photo__action"
-                              type="button"
-                              onClick={() => unlockAiMatch(match)}
-                              disabled={unlockingPhotoUrls.has(match.imageUrl)}
-                            >
-                              {unlockingPhotoUrls.has(match.imageUrl) ? 'Unlocking…' : '🔒 Unlock (10 GHS)'}
-                            </button>
-                          </div>
-                        )}
                       </div>
                       <div className="client-gallery-photo__details">
                         <span>{match.photographerName || 'Photographer'}</span>
                         {match.time && <time>{formatMessageTime(match.time, true)}</time>}
-                        {!isLocked && (
-                          <a
-                            className="btn btn--primary client-gallery-photo__action"
-                            href={imageSource}
-                            download={fileName}
-                          >
-                            ⬇️ Download
-                          </a>
-                        )}
+                        <a
+                          className="btn btn--primary client-gallery-photo__action"
+                          href={match.imageUrl}
+                          download={fileName}
+                        >
+                          ⬇️ Download
+                        </a>
                       </div>
                     </article>
                   )
@@ -1589,9 +1437,6 @@ function ClientDashboard() {
                   />
                 )}
                 <p className="status-text">{profile.bio || 'No profile bio provided.'}</p>
-                <p className="status-text">
-                  {profile.hourlyRate > 0 ? `GHS ${Number(profile.hourlyRate).toLocaleString()} / hr` : 'Rate not provided'}
-                </p>
                 <p className="status-text">{profile.online ? '● Online' : 'Offline'}</p>
               </>
             )}

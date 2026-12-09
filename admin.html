@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111111">
+  <title>TheUniGallery — Moderation</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Arial, sans-serif;
+      background: #100d0b;
+      color: #fff;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      min-width: 320px;
+      min-height: 100vh;
+      margin: 0;
+      background: linear-gradient(145deg, #100d0b 0%, #211208 55%, #5b2608 100%);
+    }
+
+    button, input, select, textarea { font: inherit; }
+    button { cursor: pointer; }
+
+    .admin-shell {
+      width: min(1120px, calc(100% - 32px));
+      margin: 0 auto;
+      padding: 28px 0 64px;
+    }
+
+    .admin-header, .admin-toolbar, .report-row, .report-detail__head,
+    .report-actions, .filters, .tabs {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .admin-header { justify-content: space-between; margin-bottom: 24px; }
+    .brand { color: #fff; font-weight: 900; letter-spacing: 0.1em; }
+    .eyebrow { margin: 0 0 6px; color: #ffc294; font-size: 11px; font-weight: 800; letter-spacing: 0.15em; }
+    h1 { margin: 0; font-size: clamp(26px, 5vw, 42px); }
+    h2 { margin: 0; font-size: 21px; }
+    h3 { margin: 0; font-size: 16px; }
+
+    .card {
+      margin-top: 16px;
+      padding: 20px;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 22px;
+      background: rgba(255, 255, 255, 0.08);
+      box-shadow: 0 16px 42px rgba(0, 0, 0, 0.22);
+    }
+
+    .field { display: grid; gap: 8px; }
+    .field label { font-size: 12px; font-weight: 700; }
+    .field input, .field select, .field textarea {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 12px;
+      border: 1px solid #d6c6ba;
+      border-radius: 12px;
+      background: #fff;
+      color: #17120f;
+    }
+    .field textarea { min-height: 100px; resize: vertical; }
+
+    .pill {
+      min-height: 44px;
+      padding: 0 17px;
+      border: 0;
+      border-radius: 999px;
+      background: #ff6a00;
+      color: #17120f;
+      font-size: 11px;
+      font-weight: 900;
+    }
+    .pill--secondary {
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      background: rgba(255, 255, 255, 0.1);
+      color: #fff;
+    }
+    .pill:disabled { cursor: not-allowed; opacity: 0.55; }
+    button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+      outline: 3px solid #ffb36b;
+      outline-offset: 3px;
+    }
+    button:active:not(:disabled) { transform: scale(0.97); }
+
+    .tabs { margin: 20px 0 0; }
+    .tabs button[aria-pressed="true"] { background: #fff; color: #17120f; }
+    .admin-toolbar { flex-wrap: wrap; justify-content: space-between; margin-bottom: 14px; }
+    .filters { flex-wrap: wrap; }
+    .filters label { display: grid; gap: 5px; font-size: 11px; font-weight: 700; }
+    .filters select { min-width: 150px; min-height: 42px; padding: 8px; border-radius: 11px; }
+
+    .report-list { display: grid; gap: 9px; }
+    .report-row {
+      width: 100%;
+      justify-content: space-between;
+      padding: 14px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 15px;
+      background: rgba(0, 0, 0, 0.18);
+      color: #fff;
+      text-align: left;
+    }
+    .report-row__copy { display: grid; gap: 5px; }
+    .report-row small, .muted { color: #e7d8cb; }
+    .report-detail__head { justify-content: space-between; align-items: flex-start; }
+    .report-detail__meta { display: grid; gap: 7px; margin: 14px 0; color: #f0dfd2; font-size: 13px; }
+    .snapshot {
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+      padding: 14px;
+      border-radius: 14px;
+      background: rgba(0, 0, 0, 0.28);
+      color: #fff;
+      font: 13px/1.5 ui-monospace, Consolas, monospace;
+    }
+    .snapshot-image { display: block; max-width: min(100%, 560px); max-height: 420px; margin-top: 12px; border-radius: 14px; object-fit: contain; }
+    .report-actions { flex-wrap: wrap; margin-top: 16px; }
+    .action-form { display: grid; gap: 12px; margin-top: 16px; padding-top: 16px; border-top: 1px solid rgba(255, 255, 255, 0.2); }
+    .audit-list { display: grid; gap: 9px; }
+    .audit-row { display: grid; gap: 5px; padding: 13px; border-radius: 13px; background: rgba(0, 0, 0, 0.18); font-size: 13px; }
+    .error { color: #ffd1c9; }
+    .status { min-height: 24px; color: #ffcfaa; }
+
+    @media (max-width: 640px) {
+      .admin-shell { width: min(100% - 20px, 1120px); padding-top: 18px; }
+      .card { padding: 15px; }
+      .admin-header { align-items: flex-start; }
+      .report-row { align-items: flex-start; flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <main class="admin-shell">
+    <header class="admin-header">
+      <div>
+        <p class="eyebrow">THEUNIGALLERY / MODERATION</p>
+        <h1>Community reports</h1>
+      </div>
+      <span class="brand" aria-label="Admin moderation">ADMIN</span>
+    </header>
+
+    <form id="adminTokenForm" class="card field" autocomplete="off">
+      <label for="adminTokenInput">Admin token</label>
+      <input id="adminTokenInput" type="password" autocomplete="off" required>
+      <button class="pill" type="submit">LOAD MODERATION QUEUE</button>
+      <p class="status" id="adminTokenError" role="alert"></p>
+    </form>
+
+    <section id="workspace" hidden>
+      <nav class="tabs" aria-label="Moderation sections">
+        <button class="pill" type="button" id="reportsTab" aria-pressed="true">REPORT QUEUE</button>
+        <button class="pill pill--secondary" type="button" id="auditTab" aria-pressed="false">AUDIT LOG</button>
+      </nav>
+
+      <section id="queueSection" class="card" aria-labelledby="queueTitle">
+        <div class="admin-toolbar">
+          <h2 id="queueTitle">Report queue</h2>
+          <button class="pill pill--secondary" id="refreshButton" type="button">REFRESH</button>
+        </div>
+        <div class="filters">
+          <label>Status
+            <select id="statusFilter">
+              <option value="open">Open</option>
+              <option value="">All statuses</option>
+              <option value="escalated">Escalated</option>
+              <option value="actioned">Actioned</option>
+              <option value="dismissed">Dismissed</option>
+            </select>
+          </label>
+          <label>Reason
+            <select id="reasonFilter">
+              <option value="">All reasons</option>
+              <option>harassment</option>
+              <option>impersonation</option>
+              <option>unsafe meeting</option>
+              <option>inappropriate content</option>
+              <option>spam</option>
+              <option>other</option>
+            </select>
+          </label>
+        </div>
+        <p id="queueStatus" class="status" role="status" aria-live="polite"></p>
+        <div id="reportList" class="report-list"></div>
+      </section>
+
+      <section id="detailSection" class="card" aria-labelledby="detailTitle" hidden>
+        <div class="report-detail__head">
+          <h2 id="detailTitle">Report details</h2>
+          <button class="pill pill--secondary" id="closeDetail" type="button">BACK TO QUEUE</button>
+        </div>
+        <div id="reportMeta" class="report-detail__meta"></div>
+        <h3>Reported content snapshot</h3>
+        <pre id="snapshot" class="snapshot"></pre>
+        <img id="snapshotImage" class="snapshot-image" alt="Copied evidence image" hidden>
+        <p id="detailStatus" class="status" role="status" aria-live="polite"></p>
+        <div id="reportActions" class="report-actions"></div>
+        <form id="actionForm" class="action-form" hidden>
+          <div class="field">
+            <label for="actionReason">Action reason</label>
+            <textarea id="actionReason" maxlength="500" required></textarea>
+          </div>
+          <div class="field" id="endDateField" hidden>
+            <label for="suspensionEnd">Suspension end date (optional)</label>
+            <input id="suspensionEnd" type="datetime-local">
+          </div>
+          <div class="report-actions">
+            <button class="pill" id="confirmAction" type="submit">CONFIRM ACTION</button>
+            <button class="pill pill--secondary" id="cancelAction" type="button">CANCEL</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="auditSection" class="card" aria-labelledby="auditTitle" hidden>
+        <div class="admin-toolbar">
+          <h2 id="auditTitle">Moderation audit log</h2>
+          <button class="pill pill--secondary" id="refreshAuditButton" type="button">REFRESH</button>
+        </div>
+        <p class="muted">Audit records are retained for one year.</p>
+        <p id="auditStatus" class="status" role="status" aria-live="polite"></p>
+        <div id="auditList" class="audit-list"></div>
+      </section>
+    </section>
+    <p id="adminError" class="status error" role="alert"></p>
+  </main>
+
+  <script>
+    'use strict';
+
+    let adminToken = '';
+    let currentReportId = null;
+    let pendingAction = '';
+    let evidenceObjectUrl = null;
+    const tokenForm = document.getElementById('adminTokenForm');
+    const tokenInput = document.getElementById('adminTokenInput');
+    const workspace = document.getElementById('workspace');
+    const adminError = document.getElementById('adminError');
+    const reportList = document.getElementById('reportList');
+    const detailSection = document.getElementById('detailSection');
+    const actionForm = document.getElementById('actionForm');
+
+    async function adminFetch(url, options = {}) {
+      const headers = new Headers(options.headers || {});
+      headers.set('X-Admin-Token', adminToken);
+      if (options.body) headers.set('Content-Type', 'application/json');
+      const response = await fetch(url, {
+        ...options,
+        headers,
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (response.status === 401 || response.status === 403) {
+        adminToken = '';
+        tokenForm.hidden = false;
+      }
+      return response;
+    }
+
+    async function responseJson(response) {
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.error || 'The request could not be completed.');
+      return data;
+    }
+
+    function textElement(tag, className, text) {
+      const element = document.createElement(tag);
+      if (className) element.className = className;
+      element.textContent = text == null ? '' : String(text);
+      return element;
+    }
+
+    function releaseEvidenceUrl() {
+      if (evidenceObjectUrl) URL.revokeObjectURL(evidenceObjectUrl);
+      evidenceObjectUrl = null;
+      const image = document.getElementById('snapshotImage');
+      image.removeAttribute('src');
+      image.hidden = true;
+    }
+
+    function renderReports(reports) {
+      reportList.replaceChildren();
+      if (!reports.length) {
+        reportList.appendChild(textElement('p', 'muted', 'No reports match these filters.'));
+        return;
+      }
+      reports.forEach((report) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'report-row';
+        button.setAttribute('aria-label',
+          `Open report ${report.id}, ${report.reason}, target ${report.target_display_name}`);
+        const copy = document.createElement('span');
+        copy.className = 'report-row__copy';
+        copy.append(
+          textElement('strong', '', `Report #${report.id} · ${report.reason}`),
+          textElement('small', '',
+            `Reporter #${report.reporter_id} ${report.reporter_display_name} · ` +
+            `Target #${report.target_user_id} ${report.target_display_name}`),
+          textElement('small', '',
+            `${report.target_type} ${report.target_id} · ${report.status}`),
+        );
+        button.append(copy, textElement('span', 'muted', 'OPEN'));
+        button.addEventListener('click', () => void openReport(report.id));
+        reportList.appendChild(button);
+      });
+    }
+
+    async function refreshReports() {
+      document.getElementById('queueStatus').textContent = 'Loading reports…';
+      adminError.textContent = '';
+      try {
+        const params = new URLSearchParams();
+        const status = document.getElementById('statusFilter').value;
+        const reason = document.getElementById('reasonFilter').value;
+        if (status) params.set('status', status);
+        if (reason) params.set('reason', reason);
+        const data = await responseJson(await adminFetch(`/admin/reports?${params}`));
+        if (!Array.isArray(data.reports)) throw new Error('The reports response was invalid.');
+        renderReports(data.reports);
+        document.getElementById('queueStatus').textContent =
+          `${data.reports.length} report${data.reports.length === 1 ? '' : 's'}.`;
+      } catch (error) {
+        document.getElementById('queueStatus').textContent = '';
+        adminError.textContent = error.message;
+      }
+    }
+
+    function addActionButton(label, action) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'pill' + (action === 'escalate' ? ' pill--secondary' : '');
+      button.textContent = label;
+      button.addEventListener('click', () => {
+        pendingAction = action;
+        document.getElementById('actionReason').value = '';
+        document.getElementById('endDateField').hidden = action !== 'suspend';
+        actionForm.hidden = false;
+        document.getElementById('actionReason').focus();
+      });
+      document.getElementById('reportActions').appendChild(button);
+    }
+
+    async function openReport(id) {
+      releaseEvidenceUrl();
+      currentReportId = id;
+      detailSection.hidden = false;
+      actionForm.hidden = true;
+      document.getElementById('detailStatus').textContent = 'Loading report…';
+      document.getElementById('reportActions').replaceChildren();
+      try {
+        const data = await responseJson(await adminFetch(`/admin/reports/${id}`));
+        const report = data.report;
+        const meta = document.getElementById('reportMeta');
+        meta.dataset.targetUserId = report.targetUserId;
+        meta.replaceChildren(
+          textElement('span', '', `Status: ${report.status} · Reason: ${report.reason}`),
+          textElement('span', '', `Reporter #${report.reporterId}: ${report.reporterName}`),
+          textElement('span', '', `Target #${report.targetUserId}: ${report.targetName}`),
+          textElement('span', '', `${report.targetType} ${report.targetId}`),
+        );
+        document.getElementById('snapshot').textContent = report.snapshotPurged
+          ? 'The 90-day evidence retention period has ended and the snapshot was permanently deleted.'
+          : report.snapshot
+            ? JSON.stringify(report.snapshot, null, 2)
+            : 'No snapshot is available.';
+        if (report.evidenceUrl) {
+          const response = await adminFetch(report.evidenceUrl);
+          if (response.ok) {
+            evidenceObjectUrl = URL.createObjectURL(await response.blob());
+            const image = document.getElementById('snapshotImage');
+            image.src = evidenceObjectUrl;
+            image.hidden = false;
+          }
+        }
+        document.getElementById('detailStatus').textContent = '';
+        if (report.accountSuspended) addActionButton('UNSUSPEND USER', 'unsuspend');
+        if (report.status === 'open' || report.status === 'escalated') {
+          addActionButton('DISMISS', 'dismiss');
+          if (report.targetType === 'post' || report.targetType === 'message') {
+            addActionButton('REMOVE CONTENT', 'remove_content');
+          }
+          addActionButton('SUSPEND USER', 'suspend');
+          addActionButton('ESCALATE', 'escalate');
+        }
+      } catch (error) {
+        document.getElementById('detailStatus').textContent = error.message;
+      }
+    }
+
+    async function submitReportAction(event) {
+      event.preventDefault();
+      if (!currentReportId || !pendingAction) return;
+      const reason = document.getElementById('actionReason').value.trim();
+      if (!reason) {
+        document.getElementById('detailStatus').textContent = 'An action reason is required.';
+        return;
+      }
+      if (!window.confirm(`Confirm ${pendingAction.replace('_', ' ')} for report #${currentReportId}?`)) {
+        return;
+      }
+      const body = { action: pendingAction, reason, confirmed: true };
+      if (pendingAction === 'suspend') {
+        const endDate = document.getElementById('suspensionEnd').value;
+        if (endDate) body.endsAt = new Date(endDate).toISOString();
+      }
+      document.getElementById('confirmAction').disabled = true;
+      document.getElementById('detailStatus').textContent = 'Saving action…';
+      try {
+        const actionUrl = pendingAction === 'unsuspend'
+          ? `/admin/users/${document.getElementById('reportMeta').dataset.targetUserId}/unsuspend`
+          : `/admin/reports/${currentReportId}/action`;
+        await responseJson(await adminFetch(actionUrl, {
+          method: 'POST',
+          body: JSON.stringify(pendingAction === 'unsuspend'
+            ? { reason, confirmed: true }
+            : body),
+        }));
+        actionForm.hidden = true;
+        document.getElementById('detailStatus').textContent = 'Action recorded.';
+        await openReport(currentReportId);
+        await refreshReports();
+      } catch (error) {
+        document.getElementById('detailStatus').textContent = error.message;
+      } finally {
+        document.getElementById('confirmAction').disabled = false;
+      }
+    }
+
+    async function refreshAudit() {
+      const status = document.getElementById('auditStatus');
+      status.textContent = 'Loading audit log…';
+      try {
+        const data = await responseJson(await adminFetch('/admin/audit'));
+        if (!Array.isArray(data.entries)) throw new Error('The audit response was invalid.');
+        const list = document.getElementById('auditList');
+        list.replaceChildren();
+        if (!data.entries.length) list.appendChild(textElement('p', 'muted', 'No audit actions yet.'));
+        data.entries.forEach((entry) => {
+          const row = document.createElement('article');
+          row.className = 'audit-row';
+          row.append(
+            textElement('strong', '', `${entry.action} · ${entry.target_type} #${entry.target_id}`),
+            textElement('span', '', `Admin #${entry.admin_id || 'deleted'} ${entry.admin_display_name || ''}`),
+            textElement('span', '', `Reason: ${entry.reason}`),
+            textElement('time', 'muted', new Date(entry.created_at).toLocaleString()),
+          );
+          list.appendChild(row);
+        });
+        status.textContent = `${data.entries.length} entries.`;
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    }
+
+    tokenForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      adminToken = tokenInput.value.trim();
+      tokenInput.value = '';
+      document.getElementById('adminTokenError').textContent = '';
+      if (!adminToken) return;
+      workspace.hidden = false;
+      tokenForm.hidden = true;
+      void refreshReports();
+    });
+    document.getElementById('refreshButton').addEventListener('click', () => void refreshReports());
+    document.getElementById('refreshAuditButton').addEventListener('click', () => void refreshAudit());
+    document.getElementById('statusFilter').addEventListener('change', () => void refreshReports());
+    document.getElementById('reasonFilter').addEventListener('change', () => void refreshReports());
+    document.getElementById('closeDetail').addEventListener('click', () => {
+      releaseEvidenceUrl();
+      detailSection.hidden = true;
+      currentReportId = null;
+    });
+    document.getElementById('cancelAction').addEventListener('click', () => {
+      actionForm.hidden = true;
+      pendingAction = '';
+    });
+    actionForm.addEventListener('submit', (event) => void submitReportAction(event));
+    document.getElementById('reportsTab').addEventListener('click', () => {
+      document.getElementById('reportsTab').setAttribute('aria-pressed', 'true');
+      document.getElementById('auditTab').setAttribute('aria-pressed', 'false');
+      document.getElementById('queueSection').hidden = false;
+      document.getElementById('auditSection').hidden = true;
+    });
+    document.getElementById('auditTab').addEventListener('click', () => {
+      document.getElementById('reportsTab').setAttribute('aria-pressed', 'false');
+      document.getElementById('auditTab').setAttribute('aria-pressed', 'true');
+      document.getElementById('queueSection').hidden = true;
+      detailSection.hidden = true;
+      document.getElementById('auditSection').hidden = false;
+      void refreshAudit();
+    });
+  </script>
+</body>
+</html>

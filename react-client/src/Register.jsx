@@ -1,35 +1,63 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import Brand from './components/Brand.jsx'
+import SocialIcon from './components/SocialIcon.jsx'
 
 const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/+$/, '')
 
+function isValidEmail(email) {
+  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+}
+
+function isValidPhone(phone) {
+  if (!phone) return true
+  if (phone.length > 40 || !/^\+?[0-9\s().-]+$/.test(phone)) return false
+  const digitCount = phone.replace(/\D/g, '').length
+  return digitCount >= 7 && digitCount <= 15
+}
+
 function Register() {
-  const [role, setRole] = useState('client')
+  const navigate = useNavigate()
+  const location = useLocation()
   const [showPassword, setShowPassword] = useState(false)
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState(
+    location.state?.registrationExpired
+      ? 'Your registration expired. Create a new request to continue.'
+      : '',
+  )
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   async function handleSubmit(event) {
     event.preventDefault()
     setError('')
+    setNotice('')
 
     const formData = new FormData(event.currentTarget)
     const username = String(formData.get('username') ?? '').trim()
+    const email = String(formData.get('email') ?? '').trim().toLowerCase()
     const password = String(formData.get('password') ?? '')
-    const confirmPassword = String(formData.get('confirmPassword') ?? '')
+    const phone = String(formData.get('phone') ?? '').trim()
+    const ageConsent = formData.get('ageConsent') === 'on'
 
     if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
       setError('Username must be 3–32 lowercase letters, numbers, dots, underscores, or hyphens.')
+      return
+    }
+    if (!isValidEmail(email)) {
+      setError('Enter a valid email address.')
       return
     }
     if (password.length < 8 || password.length > 128) {
       setError('Password must be between 8 and 128 characters.')
       return
     }
-    if (password !== confirmPassword) {
-      setError('Passwords do not match.')
+    if (!isValidPhone(phone)) {
+      setError('Phone must contain 7 to 15 digits and use only common phone-number punctuation.')
+      return
+    }
+    if (!ageConsent) {
+      setError('Confirm that you are 18 or older to create an account.')
       return
     }
 
@@ -41,10 +69,10 @@ function Register() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           username,
+          email,
           password,
-          role,
-          spot: String(formData.get('spot') ?? '').trim(),
-          phone: String(formData.get('phone') ?? '').trim(),
+          phone,
+          ageConsent,
         }),
       })
       let data = null
@@ -63,8 +91,16 @@ function Register() {
         !data.redirect.startsWith('//') &&
         !data.redirect.includes('\\')
         ? data.redirect
-        : '/home'
-      window.location.assign(target)
+        : '/verify-email'
+      navigate(target, {
+        replace: true,
+        state: {
+          pendingRegistration: true,
+          registrationEmail: email,
+          verificationEmailMessage: data.verificationEmailMessage || '',
+          resendCooldownSeconds: data.resendCooldownSeconds || 0,
+        },
+      })
     } catch (submitError) {
       setError(submitError instanceof TypeError
         ? 'Cannot reach the server. Check your connection.'
@@ -96,6 +132,19 @@ function Register() {
           </label>
 
           <label>
+            <span>Email</span>
+            <input
+              className="uni-input"
+              name="email"
+              type="email"
+              autoComplete="email"
+              maxLength="254"
+              required
+            />
+            <span className="uni-register__help">Used to reset your password.</span>
+          </label>
+
+          <label>
             <span>Password</span>
             <span className="uni-register__password">
               <input
@@ -121,74 +170,6 @@ function Register() {
           </label>
 
           <label>
-            <span>Confirm password</span>
-            <span className="uni-register__password">
-              <input
-                className="uni-input"
-                name="confirmPassword"
-                type={showConfirmPassword ? 'text' : 'password'}
-                autoComplete="new-password"
-                minLength="8"
-                maxLength="128"
-                required
-              />
-              <button
-                className="uni-auth__password-toggle"
-                type="button"
-                onClick={() => setShowConfirmPassword((visible) => !visible)}
-                aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                aria-pressed={showConfirmPassword}
-              >
-                {showConfirmPassword ? 'HIDE' : 'SHOW'}
-              </button>
-            </span>
-          </label>
-
-          <fieldset className="uni-register__roles">
-            <legend>Choose your role</legend>
-            <div className="uni-register__role-options">
-              <label className={role === 'photographer' ? 'uni-register__role is-selected' : 'uni-register__role'}>
-                <input
-                  type="radio"
-                  name="role"
-                  value="photographer"
-                  checked={role === 'photographer'}
-                  onChange={() => setRole('photographer')}
-                />
-                <span className="uni-register__role-copy">
-                  <span aria-hidden="true">📸</span>
-                  <strong>DIGITAL CREATOR</strong>
-                </span>
-              </label>
-              <label className={role === 'client' ? 'uni-register__role is-selected' : 'uni-register__role'}>
-                <input
-                  type="radio"
-                  name="role"
-                  value="client"
-                  checked={role === 'client'}
-                  onChange={() => setRole('client')}
-                />
-                <span className="uni-register__role-copy">
-                  <span aria-hidden="true">🎓</span>
-                  <strong>STUDENT</strong>
-                </span>
-              </label>
-            </div>
-          </fieldset>
-
-          <label hidden={role !== 'photographer'}>
-            <span>Creator or studio name</span>
-            <input
-              className="uni-input"
-              name="spot"
-              type="text"
-              maxLength="120"
-              autoComplete="organization"
-              placeholder="e.g. Campus Lens Crew"
-            />
-          </label>
-
-          <label>
             <span>Phone <span className="uni-register__help">(optional)</span></span>
             <input
               className="uni-input"
@@ -197,6 +178,12 @@ function Register() {
               maxLength="40"
               autoComplete="tel"
             />
+            <span className="uni-register__help">Only used for account security.</span>
+          </label>
+
+          <label className="uni-register__age-confirmation">
+            <input name="ageConsent" type="checkbox" required />
+            <span>I confirm that I am 18 years or older.</span>
           </label>
 
           <p className="uni-auth__error" role="alert" aria-live="polite">{error}</p>
@@ -209,8 +196,29 @@ function Register() {
             {isSubmitting ? 'CREATING ACCOUNT...' : 'CREATE ACCOUNT'}
           </button>
         </form>
-        <Link className="uni-register__login" to="/login">
-          Already have an account? <span>Log in</span>
+        <div className="uni-register__social-section">
+          <p className="uni-auth__notice" role="status">{notice}</p>
+          <div className="uni-register__social-divider"><span>or sign up with</span></div>
+          <div className="uni-auth__social uni-auth__social--login" role="group" aria-label="Social sign-up providers">
+            <button type="button" aria-label="Google sign-up, coming soon" aria-disabled="true" disabled>
+              <span className="uni-auth__social-icon"><SocialIcon provider="google" /></span>
+              <span className="uni-auth__social-label">GOOGLE</span>
+              <span className="uni-auth__social-coming-soon">Coming soon</span>
+            </button>
+            <button type="button" aria-label="Apple sign-up, coming soon" aria-disabled="true" disabled>
+              <span className="uni-auth__social-icon"><SocialIcon provider="apple" /></span>
+              <span className="uni-auth__social-label">APPLE ID</span>
+              <span className="uni-auth__social-coming-soon">Coming soon</span>
+            </button>
+            <button type="button" aria-label="Facebook sign-up, coming soon" aria-disabled="true" disabled>
+              <span className="uni-auth__social-icon"><SocialIcon provider="facebook" /></span>
+              <span className="uni-auth__social-label">FACEBOOK</span>
+              <span className="uni-auth__social-coming-soon">Coming soon</span>
+            </button>
+          </div>
+        </div>
+        <Link className="uni-auth__register" to="/login">
+          ALREADY HAVE AN ACCOUNT? <span>LOG IN</span>
         </Link>
       </section>
     </main>

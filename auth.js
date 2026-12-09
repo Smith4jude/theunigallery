@@ -79,16 +79,18 @@ function parseCookies(header) {
 
 function setSessionCookie(res, sessionId, ttlMs, rememberMe) {
   const maxAge = rememberMe ? `; Max-Age=${Math.max(0, Math.floor(ttlMs / 1000))}` : '';
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE}=${encodeURIComponent(sessionId)}; Path=/; HttpOnly; SameSite=None; Secure${maxAge}`
+    `${SESSION_COOKIE}=${encodeURIComponent(sessionId)}; Path=/; HttpOnly; SameSite=Lax${secure}${maxAge}`
   );
 }
 
 function clearSessionCookie(res) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=None; Secure; Max-Age=0`
+    `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax${secure}; Max-Age=0`
   );
 }
 

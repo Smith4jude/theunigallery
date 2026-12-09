@@ -1,15 +1,59 @@
 'use strict';
 
-require('dotenv').config();
+require('dotenv').config({ path: ['.env.local', '.env'] });
 
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const net = require('node:net');
 const { URL } = require('node:url');
+const { Server: SocketServer } = require('socket.io');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const sharp = require('sharp');
 const db = require('./db');
+const { resetCreatorLocationForPersonalSwitch } = require('./creator-location-switch');
+const {
+  ImageUploadError,
+  MAX_PORTFOLIO_INPUT_BYTES,
+  normalizeAvatarImage,
+  normalizePortfolioImage,
+  readAvatarValue,
+  writeRandomJpeg,
+} = require('./image-uploads');
+const {
+  CREATOR_NAME_MAX_LENGTH,
+  CREATOR_NAME_MIN_LENGTH,
+  RESERVED_CREATOR_NAMES,
+  creatorBusinessNameAvailable,
+  normalizeCreatorName,
+} = require('./creator-name-availability');
+const { EmailServiceError, sendEmail: deliverEmail } = require('./email-service');
+const {
+  CreatorPriceValidationError,
+  parseHourlyRateMinor: parseCreatorHourlyRateMinor,
+} = require('./creator-pricing');
+const {
+  EmailVerificationError,
+  createEmailVerificationService,
+} = require('./email-verification');
+const {
+  LOCATION_TTL_MS,
+  RADAR_CONTINUATION_WINDOW_MS,
+  RADAR_RADII,
+  RADAR_SEARCH_WINDOW_MS,
+  allowRadarContinuation,
+  allowRadarSearch,
+  allowPositionUpdate,
+  canSetAvailability,
+  createSocketAuthMiddleware,
+  getNearbyCreators,
+  hasImpossibleLocationJump,
+  parseSocketPosition,
+  parseReportedAccuracy,
+  pruneStalePositions,
+  startRadarSearch,
+} = require('./live-location');
 const {
   SESSION_COOKIE,
   hashPassword,
@@ -22,9 +66,54 @@ const {
 } = require('./auth');
 
 const PORT = Number(process.env.PORT) || 3000;
-const UPLOADS_DIR = path.join(__dirname, 'uploads');
+const PHOTO_PRESET_IDS = new Set([
+  'golden-hour',
+  'kumasi-film',
+  'studio-crisp',
+  'moody-noir',
+  'soft-pastel',
+]);
+const REGISTRATION_COOKIE = 'gpc_registration';
+const PENDING_REGISTRATION_TTL_MS = 24 * 60 * 60 * 1000;
+function normalizeIpAddress(address) {
+  if (typeof address !== 'string') return null;
+  const trimmed = address.trim().toLowerCase();
+  const normalized = trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+  return net.isIP(normalized) ? normalized : null;
+}
+const trustedProxyIpValues = String(process.env.TRUSTED_PROXY_IPS || '')
+  .split(',')
+  .map((value) => value.trim())
+  .filter(Boolean);
+const invalidTrustedProxyIp = trustedProxyIpValues.find((value) => !normalizeIpAddress(value));
+if (invalidTrustedProxyIp) {
+  throw new Error('TRUSTED_PROXY_IPS must contain only comma-separated IP addresses.');
+}
+const trustedProxyIps = new Set(trustedProxyIpValues.map(normalizeIpAddress));
+const UPLOADS_DIR = process.env.GPC_UPLOADS_DIR
+  ? path.resolve(process.env.GPC_UPLOADS_DIR)
+  : path.join(__dirname, 'uploads');
+const POST_UPLOADS_DIR = path.join(UPLOADS_DIR, 'posts');
+const MODERATION_EVIDENCE_DIR = path.join(UPLOADS_DIR, 'moderation-evidence');
 const REACT_DIST_DIR = path.join(__dirname, 'react-client', 'dist');
 const REACT_ASSET_DIR = path.join(REACT_DIST_DIR, 'assets');
+const androidGradle = fs.readFileSync(
+  path.join(__dirname, 'android', 'app', 'build.gradle'),
+  'utf8',
+);
+const appVersionMatch = androidGradle.match(/versionName\s+["']([^"']+)["']/);
+if (!appVersionMatch) throw new Error('Android versionName is missing.');
+const APP_VERSION = appVersionMatch[1];
+const SUPPORT_EMAIL = process.env.SUPPORT_EMAIL?.trim() ||
+  'theunigallery.support@gmail.com';
+if (process.env.NODE_ENV === 'production' &&
+    SUPPORT_EMAIL === 'REPLACE_WITH_SUPPORT_EMAIL') {
+  throw new Error('SUPPORT_EMAIL must be configured before starting in production.');
+}
+if (process.env.NODE_ENV !== 'test' && db.databasePath === ':memory:') {
+  throw new Error('GPC_DB_PATH=:memory: is only permitted in tests.');
+}
+const ACCOUNT_UNAVAILABLE_MESSAGE = `Account unavailable. Contact ${SUPPORT_EMAIL}.`;
 const allowedOrigins = new Set([
   ...String(process.env.CORS_ALLOWED_ORIGINS || '').split(',').map((origin) => origin.trim()).filter(Boolean),
   'capacitor://localhost',
@@ -35,6 +124,25 @@ const allowedOrigins = new Set([
   'http://127.0.0.1:3000',
   'http://127.0.0.1:5173',
 ]);
+const socketAllowedOrigins = new Set();
+if (process.env.APP_BASE_URL) {
+  const appBaseUrl = new URL(process.env.APP_BASE_URL);
+  if (!['http:', 'https:'].includes(appBaseUrl.protocol)) {
+    throw new Error('APP_BASE_URL must use HTTP or HTTPS.');
+  }
+  socketAllowedOrigins.add(appBaseUrl.origin);
+  allowedOrigins.add(appBaseUrl.origin);
+} else if (process.env.NODE_ENV === 'production') {
+  throw new Error('APP_BASE_URL is required in production.');
+}
+if (process.env.NODE_ENV !== 'production') {
+  for (const origin of [
+    'http://localhost:3000',
+    'http://localhost:5173',
+  ]) {
+    socketAllowedOrigins.add(origin);
+  }
+}
 if (process.env.CAPACITOR_SERVER_URL) {
   try {
     allowedOrigins.add(new URL(process.env.CAPACITOR_SERVER_URL).origin);
@@ -47,6 +155,9 @@ const MAX_JSON_BYTES = 50 * 1024 * 1024;
 const MAX_MATCH_PHOTOS = 40;
 const MAX_REFERENCE_IMAGE_BYTES = 6 * 1024 * 1024;
 const MAX_PROFILE_PHOTO_BYTES = 6 * 1024 * 1024;
+const MAX_POST_PHOTO_BYTES = 10 * 1024 * 1024;
+const MAX_POST_REQUEST_BYTES = Math.ceil(MAX_POST_PHOTO_BYTES * 4 / 3) + 64 * 1024;
+const MAX_PORTFOLIO_REQUEST_BYTES = Math.ceil(MAX_PORTFOLIO_INPUT_BYTES * 4 / 3) + 64 * 1024;
 const MAX_AUTO_MATCH_CLIENTS = 25;
 const AUTO_MATCH_PROMPT =
   'Compare the reference image with this gallery photo. The reference may be a person, pet, ' +
@@ -57,7 +168,16 @@ const AI_MATCH_TEXT = '🤖 AI found a match!';
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 const MATCH_WINDOW_MS = 60 * 1000;
 const MAX_LOGIN_REQUESTS = 10;
+const MAX_LOGIN_IDENTIFIER_REQUESTS = 10;
 const MAX_REGISTER_REQUESTS = 5;
+const ACCOUNT_SETTINGS_RATE_WINDOW_MS = 60 * 60 * 1000;
+const MAX_PASSWORD_CHANGES_PER_HOUR = 5;
+const MAX_PASSWORD_CHANGES_PER_IP_PER_HOUR = 20;
+const MAX_ACCOUNT_DELETIONS_PER_HOUR = 3;
+const MAX_ACCOUNT_DELETIONS_PER_IP_PER_HOUR = 10;
+const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000;
+const PASSWORD_RESET_WINDOW_MS = 60 * 60 * 1000;
+const MAX_PASSWORD_RESET_REQUESTS_PER_HOUR = 5;
 const MAX_BOOKINGS_PER_CLIENT_PER_HOUR = 3;
 const BOOKING_RATE_WINDOW_MS = 60 * 60 * 1000;
 const MAX_MATCHES_PER_USER_PER_MINUTE = 5;
@@ -66,24 +186,97 @@ const MAX_MATCHES_PER_SERVER_PER_MINUTE = 20;
 const MAX_FACE_SAVE_REQUESTS = 10;
 const MAX_CLIENT_CHAT_UPLOADS = 20;
 const MAX_PENDING_AUTO_MATCH_JOBS = 10;
+const RADAR_RATE_LIMIT_MESSAGE =
+  "You're searching a little quickly. Please wait a moment, then try again.";
+const ADMIN_RATE_WINDOW_MS = 60 * 1000;
+const MAX_ADMIN_REQUESTS_PER_MINUTE = 60;
+const MAX_SPEED_CHECK_ACCURACY_METERS = 30;
+const MAX_REJECTED_LOCATION_UPDATES_PER_MINUTE = 3;
+const REJECTED_LOCATION_UPDATE_WINDOW_MS = 60 * 1000;
+const REPORT_RATE_WINDOW_MS = 60 * 60 * 1000;
+const MAX_REPORTS_PER_USER_PER_HOUR = 5;
+const MAX_REPORTS_PER_IP_PER_HOUR = 20;
+const REPORT_DISMISSED_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const REPORT_RESOLVED_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+const REPORT_OPEN_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
+const MODERATION_AUDIT_RETENTION_MS = 365 * 24 * 60 * 60 * 1000;
+const REPORT_REASONS = new Set([
+  'harassment',
+  'impersonation',
+  'unsafe meeting',
+  'inappropriate content',
+  'spam',
+  'other',
+]);
+const CREATOR_CATEGORIES = new Set([
+  'Photographer',
+  'Videographer',
+  'Event',
+  'Portrait',
+  'Landscape',
+]);
+const CREATOR_GEAR = new Set([
+  'Camera body',
+  'Prime lens',
+  'Zoom lens',
+  'Lighting',
+  'Tripod',
+  'Drone',
+]);
+const CREATOR_MESSAGE_POLICIES = new Set([
+  'everyone',
+  'accepted_booking_clients',
+  'nobody',
+]);
+const CREATOR_NAME_CHECK_LIMIT = 30;
+const CREATOR_NAME_CHECK_WINDOW_MS = 60 * 1000;
+const PORTFOLIO_FILENAME_PATTERN =
+  /^(?:photo_[0-9]+|portfolio_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jpg$/i;
 
 const devices = [];
-const searchLog = [];
-const photos = [];
-const chatUploadFileNames = new Map();
-const messages = [];
+const availablePositions = new Map();
+const studentPositions = new Map();
+const positionUpdateTimes = new Map();
+const rejectedLocationUpdateTimes = new Map();
+const socketsByUserId = new Map();
+const removedModerationFiles = new Set();
+for (const removedFile of db.listRetainedModerationFiles(Date.now())) {
+  if (typeof removedFile.removed_file_path === 'string' &&
+      PORTFOLIO_FILENAME_PATTERN.test(removedFile.removed_file_path)) {
+    removedModerationFiles.add(removedFile.removed_file_path);
+  }
+}
 const loginRequestTimes = new Map();
+const loginIdentifierRequestTimes = new Map();
 const registerRequestTimes = new Map();
+const passwordResetIpRequestTimes = new Map();
+const passwordResetEmailRequestTimes = new Map();
+const passwordChangeUserRequestTimes = new Map();
+const passwordChangeIpRequestTimes = new Map();
+const accountDeletionUserRequestTimes = new Map();
+const accountDeletionIpRequestTimes = new Map();
 const matchRequestTimes = new Map();
 const matchIpRequestTimes = new Map();
+const radarRequestTimes = new Map();
+const radarContinuationRequestTimes = new Map();
+const radarSearches = new Map();
+const adminIpRequestTimes = new Map();
+const adminUserRequestTimes = new Map();
+const reportUserRequestTimes = new Map();
+const reportIpRequestTimes = new Map();
 const matchApiRequestTimes = [];
 const faceSaveRequestTimes = new Map();
 const chatUploadRequestTimes = new Map();
 const bookingRequestTimes = new Map();
+const creatorNameCheckTimes = new Map();
 const autoMatchJobs = [];
 let autoMatchJobRunning = false;
-let nextMessageId = 1;
 let lastPhotoTimestamp = 0;
+let io = null;
+const emailVerification = createEmailVerificationService({
+  db,
+  sendEmail: deliverEmail,
+});
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -100,12 +293,49 @@ function sendJSON(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
+function appendSetCookie(res, cookie) {
+  const existing = res.getHeader('Set-Cookie');
+  const cookies = existing
+    ? (Array.isArray(existing) ? existing : [existing])
+    : [];
+  res.setHeader('Set-Cookie', [...cookies, cookie]);
+}
+
+function setPendingRegistrationCookie(res, token) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  res.setHeader(
+    'Set-Cookie',
+    `${REGISTRATION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${secure}`,
+  );
+}
+
+function clearPendingRegistrationCookie(res) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  appendSetCookie(
+    res,
+    `${REGISTRATION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`,
+  );
+}
+
+function getPendingRegistration(req) {
+  const token = parseCookies(req.headers.cookie)[REGISTRATION_COOKIE];
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const registration = db.findPendingRegistrationByFlowTokenHash(tokenHash);
+  if (!registration) return null;
+  if (registration.expires_at <= Date.now()) {
+    db.deleteExpiredPendingRegistrations(Date.now());
+    return null;
+  }
+  return registration;
+}
+
 function redirect(res, location) {
   res.writeHead(302, { Location: location, 'Cache-Control': 'no-store' });
   res.end();
 }
 
-async function sendFile(res, filePath, contentType) {
+async function sendFile(res, filePath, contentType, extraHeaders = {}) {
   let data;
   try {
     data = await fs.promises.readFile(filePath);
@@ -122,6 +352,7 @@ async function sendFile(res, filePath, contentType) {
     'Content-Type': contentType,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
+    ...extraHeaders,
   });
   res.end(data);
 }
@@ -171,16 +402,8 @@ function parseCoordinates(latValue, lngValue) {
   return { lat, lng };
 }
 
-function haversineDistance(a, b) {
-  const earthRadiusMeters = 6371000;
-  const radians = (degrees) => degrees * Math.PI / 180;
-  const lat1 = radians(a.lat);
-  const lat2 = radians(b.lat);
-  const deltaLat = radians(b.lat - a.lat);
-  const deltaLng = radians(b.lng - a.lng);
-  const h = Math.min(1, Math.max(0, Math.sin(deltaLat / 2) ** 2 +
-    Math.cos(lat1) * Math.cos(lat2) * Math.sin(deltaLng / 2) ** 2));
-  return earthRadiusMeters * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+function hasCoordinateQuery(query) {
+  return ['lat', 'lng', 'latitude', 'longitude'].some((key) => query.has(key));
 }
 
 function isValidId(value) {
@@ -193,7 +416,6 @@ function toPublicUser(user) {
     username: user.username,
     role: user.role,
     spot: user.spot || '',
-    phone: user.phone || '',
     bio: user.bio || '',
     verified: user.verified === true || user.verified === 1,
     allowGemini: user.allowGemini === true || user.allow_gemini === 1,
@@ -204,25 +426,148 @@ function toPublicUser(user) {
   };
 }
 
-function publicDevice(device) {
+function toAccountUser(user) {
+  const emailVerified = user.email_verified === 1 || user.emailVerified === true;
+  const creatorProfile = user.creatorProfile || db.findCreatorProfileByUserId(user.id);
+  const personalIdentity = db.findPersonalIdentityByAccountId(user.id);
+  const creatorHourlyRateMinor = creatorProfile?.hourly_rate ??
+    creatorProfile?.hourlyRateMinor ?? null;
+  let creatorGear = [];
+  if (creatorProfile?.gear) {
+    try {
+      creatorGear = JSON.parse(creatorProfile.gear);
+    } catch (error) {
+      throw new Error('Stored Creator gear data is invalid.', { cause: error });
+    }
+    if (!Array.isArray(creatorGear)) {
+      throw new Error('Stored Creator gear data is invalid.');
+    }
+  }
+  const postCounts = db.getProfilePostCounts(user.id);
+  const creatorHasHourlyPrice = Number.isSafeInteger(creatorHourlyRateMinor) &&
+    creatorHourlyRateMinor > 0;
   return {
-    id: device.userId,
-    role: device.role,
-    spot: device.spot,
-    phone: device.phone,
-    bio: device.bio,
-    verified: device.verified === true,
-    allowGeminiPhotoMatching: device.allowGeminiPhotoMatching === true,
-    hourlyRate: Number(device.hourlyRate) || 0,
-    acceptBookings: device.acceptBookings === true,
-    hasProfilePhoto: device.hasProfilePhoto === true,
-    profilePhotoUrl: device.hasProfilePhoto === true ? `/photographer/${device.userId}/photo` : null,
-    lat: device.lat,
-    lng: device.lng,
-    accuracy: device.accuracy,
-    online: device.online,
-    lastSeen: device.lastSeen,
+    ...toPublicUser(user),
+    email: user.email || null,
+    needsEmail: !user.email,
+    emailVerified,
+    ageConfirmed: Number.isSafeInteger(user.age_confirmed_at) &&
+      user.age_confirmed_at > 0,
+    needsEmailVerification: !emailVerified,
+    faceMatchOptIn: user.faceMatchOptIn === true ||
+      user.face_match_opt_in === 1,
+    personalMapVisible: user.personal_map_visible === 1,
+    phone: user.phone || '',
+    creatorProfileExists: Boolean(creatorProfile),
+    creatorProfile: creatorProfile
+      ? {
+          id: creatorProfile.id || creatorProfile.identity_id,
+          businessName: creatorProfile.businessName || creatorProfile.business_name,
+          category: creatorProfile.category,
+          profilePhotoUrl: `/photographer/${creatorProfile.id || creatorProfile.identity_id}/photo`,
+          bio: creatorProfile.bio || '',
+          hourlyRateMinor: creatorHourlyRateMinor,
+          hourlyRate: creatorHourlyRateMinor === null
+            ? null
+            : creatorHourlyRateMinor / 100,
+          gear: creatorGear,
+          messagePolicy: creatorProfile.message_policy ||
+            creatorProfile.messagePolicy || 'everyone',
+          acceptBookings: creatorHasHourlyPrice && (
+            creatorProfile.acceptBookings === true ||
+            creatorProfile.acceptBookings === 1 ||
+            creatorProfile.accept_bookings === 1
+          ),
+          available: getDevice(user.id)?.available === true,
+        }
+      : null,
+    personalPostCount: postCounts.personal || 0,
+    creatorPostCount: postCounts.creator || 0,
+    personalIdentity: personalIdentity
+      ? {
+          id: personalIdentity.id,
+          type: 'personal',
+          name: user.spot || user.username,
+          username: user.username,
+          photoUrl: user.has_profile_photo || user.profile_photo
+            ? `/identity/${personalIdentity.id}/photo`
+            : null,
+        }
+      : null,
+    activeIdentity: user.activeIdentityId
+      ? {
+          id: user.activeIdentityId,
+          type: user.activeIdentityType,
+          ...(user.activeIdentityType === 'creator' && user.creatorProfile
+            ? {
+                businessName: user.creatorProfile.businessName,
+                username: user.username,
+                category: user.creatorProfile.category,
+                profilePhotoUrl: `/photographer/${user.activeIdentityId}/photo`,
+              }
+            : user.activeIdentityType === 'personal'
+              ? {
+                  name: user.spot || user.username,
+                  username: user.username,
+                  photoUrl: user.has_profile_photo
+                    ? `/identity/${user.activeIdentityId}/photo`
+                    : null,
+                }
+              : {}),
+        }
+      : null,
   };
+}
+
+function publicIdentity(identityId) {
+  const identity = db.findIdentityById(identityId);
+  if (!identity) return null;
+  if (identity.identity_type === 'creator') {
+    if (!identity.business_name || !identity.creator_profile_photo ||
+        !identity.category) return null;
+    return {
+      id: identity.id,
+      businessName: identity.business_name,
+      username: identity.username,
+      category: identity.category,
+      photoUrl: `/photographer/${identity.id}/photo`,
+    };
+  }
+  return {
+    id: identity.id,
+    type: 'personal',
+    name: identity.spot || identity.username,
+    username: identity.username,
+    photoUrl: identity.profile_photo ? `/identity/${identity.id}/photo` : null,
+  };
+}
+
+function canViewProfile(viewerAccountId, targetIdentityId) {
+  if (!isValidId(viewerAccountId) || !isValidId(targetIdentityId)) return false;
+  const targetIdentity = db.findIdentityById(targetIdentityId);
+  return Boolean(targetIdentity &&
+    !db.areUsersBlocked(viewerAccountId, targetIdentity.account_id));
+}
+
+function moderationDisplayName(userId, identityId = null) {
+  const identity = identityId ? db.findIdentityById(identityId) : null;
+  const creatorName = identity?.identity_type === 'creator'
+    ? identity.business_name
+    : null;
+  const user = db.findById(userId);
+  return creatorName || user?.spot || user?.username || 'Deleted account';
+}
+
+function stripCoordinatePairs(value) {
+  if (typeof value !== 'string') return '';
+  return value.replace(
+    /(^|[^\w])(-?(?:90(?:\.0+)?|[0-8]?\d(?:\.\d+)?))\s*[,/ ]\s*(-?(?:180(?:\.0+)?|1[0-7]\d(?:\.\d+)?|\d{1,2}(?:\.\d+)?))(?=$|[^\w])/g,
+    '$1[location removed]',
+  );
+}
+
+function containsCoordinatePair(value) {
+  return stripCoordinatePairs(value) !== value;
 }
 
 function messageSenderName(message, sender) {
@@ -239,17 +584,374 @@ function messageSenderName(message, sender) {
   return sender?.role === 'photographer' ? 'Photographer' : 'Client';
 }
 
-function photoUnlockedByClient(imageUrl, clientId) {
-  const imageMatch = typeof imageUrl === 'string'
-    ? imageUrl.match(/^\/uploads\/(photo_[0-9]+\.jpg)$/)
-    : null;
-  if (!imageMatch) return false;
-  const photo = photos.find((candidate) => candidate.fileName === imageMatch[1]);
-  return Array.isArray(photo?.unlockedBy) && photo.unlockedBy.includes(clientId);
-}
-
 function getDevice(userId) {
   return devices.find((device) => device.userId === userId);
+}
+
+function isEmailVerified(user) {
+  return user?.email_verified === 1 || user?.emailVerified === true;
+}
+
+function emailVerificationSecretConfigured() {
+  return typeof process.env.EMAIL_VERIFICATION_HMAC_KEY === 'string' &&
+    Buffer.byteLength(process.env.EMAIL_VERIFICATION_HMAC_KEY) >= 32;
+}
+
+function requireVerifiedEmail(user) {
+  if (!isEmailVerified(user)) {
+    throw new HttpError(
+      403,
+      user?.email
+        ? 'Verify your email to use this feature.'
+        : 'Add an email address and verify it to use this feature.',
+    );
+  }
+  return user;
+}
+
+function requireBrowseIdentity(req) {
+  const user = requireSession(req);
+  if (!user.role || user.role === 'admin' ||
+      !user.activeIdentityId ||
+      !['personal', 'creator'].includes(user.activeIdentityType)) {
+    throw new HttpError(403, 'Choose a profile identity before continuing.');
+  }
+  return user;
+}
+
+function verifiedRadarDevices() {
+  const verifiedDevices = [];
+  for (const device of devices) {
+    const user = db.findById(device.userId);
+    const profile = db.findCreatorProfileByUserId(device.userId);
+    const personalIdentity = db.findPersonalIdentityByAccountId(device.userId);
+    if (db.isAccountSuspended(device.userId)) {
+      device.available = false;
+      device.online = false;
+      removeAvailablePosition(device.userId);
+      removeStudentPosition(device.userId);
+      continue;
+    }
+    device.emailVerified = isEmailVerified(user);
+    device.username = user?.username || device.username;
+    device.spot = user?.spot || user?.username || device.spot;
+    device.creatorProfileId = profile?.identity_id || null;
+    device.businessName = profile?.business_name || '';
+    device.category = profile?.category || '';
+    device.hasProfilePhoto = Boolean(profile?.profile_photo);
+    device.hourlyRate = profile?.hourly_rate
+      ? profile.hourly_rate / 100
+      : 0;
+    device.personalProfileId = personalIdentity?.id || null;
+    device.personalMapVisible = Boolean(personalIdentity?.show_on_map);
+    device.hasPersonalPhoto = Boolean(user?.profile_photo);
+    device.acceptBookings = profile?.accept_bookings === 1 &&
+      Number.isSafeInteger(profile.hourly_rate) && profile.hourly_rate > 0;
+    if (!device.emailVerified) {
+      device.available = false;
+      device.online = false;
+      removeAvailablePosition(device.userId);
+      removeStudentPosition(device.userId);
+      continue;
+    }
+    if (!profile) {
+      device.available = false;
+      device.online = false;
+      removeAvailablePosition(device.userId);
+    }
+    verifiedDevices.push(device);
+  }
+  return verifiedDevices;
+}
+
+function lastKnownPositionForUser(userId) {
+  const candidates = [];
+  const device = getDevice(userId);
+  const availablePosition = availablePositions.get(userId);
+  const studentPosition = studentPositions.get(userId);
+  if (availablePosition) candidates.push(availablePosition);
+  if (studentPosition) candidates.push(studentPosition);
+  if (Number.isFinite(device?.lat) && Number.isFinite(device?.lng) &&
+      Number.isFinite(device?.lastSeen)) {
+    candidates.push({
+      lat: device.lat,
+      lng: device.lng,
+      accuracy: device.accuracy,
+      updatedAt: device.lastSeen,
+    });
+  }
+  for (const socketId of socketsByUserId.get(userId) || []) {
+    const position = io?.sockets.sockets.get(socketId)?.data.location;
+    if (position) candidates.push(position);
+  }
+  return candidates.reduce(
+    (latest, position) =>
+      !latest || position.updatedAt > latest.updatedAt ? position : latest,
+    null,
+  );
+}
+
+function createDevice(user) {
+  const creatorProfile = db.findCreatorProfileByUserId(user.id);
+  const personalIdentity = db.findPersonalIdentityByAccountId(user.id);
+  const device = {
+    userId: user.id,
+    username: user.username,
+    role: user.role,
+    spot: user.spot || user.username,
+    phone: user.phone || '',
+    bio: user.bio || '',
+    verified: user.verified === true || user.verified === 1,
+    emailVerified: isEmailVerified(user),
+    allowGeminiPhotoMatching: user.allowGemini === true || user.allow_gemini === 1,
+    hourlyRate: creatorProfile?.hourly_rate
+      ? creatorProfile.hourly_rate / 100
+      : 0,
+    acceptBookings: creatorProfile?.accept_bookings === 1 &&
+      Number.isSafeInteger(creatorProfile.hourly_rate) && creatorProfile.hourly_rate > 0,
+    hasProfilePhoto: Boolean(creatorProfile?.profile_photo),
+    personalProfileId: personalIdentity?.id || null,
+    personalMapVisible: Boolean(personalIdentity?.show_on_map),
+    hasPersonalPhoto: Boolean(user.profile_photo),
+    creatorProfileId: creatorProfile?.identity_id || null,
+    businessName: creatorProfile?.business_name || '',
+    category: creatorProfile?.category || '',
+    lat: null,
+    lng: null,
+    accuracy: null,
+    available: false,
+    online: false,
+    lastSeen: Date.now(),
+  };
+  devices.push(device);
+  return device;
+}
+
+function ensureDevice(userId) {
+  const existing = getDevice(userId);
+  const user = db.findById(userId);
+  if (!user) throw new HttpError(404, 'User profile not found');
+  if (existing) {
+    existing.emailVerified = isEmailVerified(user);
+    existing.username = user.username;
+    existing.spot = user.spot || user.username;
+    const creatorProfile = db.findCreatorProfileByUserId(userId);
+    existing.creatorProfileId = creatorProfile?.identity_id || null;
+    existing.businessName = creatorProfile?.business_name || '';
+    existing.category = creatorProfile?.category || '';
+    existing.hasProfilePhoto = Boolean(creatorProfile?.profile_photo);
+    const personalIdentity = db.findPersonalIdentityByAccountId(userId);
+    existing.personalProfileId = personalIdentity?.id || null;
+    existing.personalMapVisible = Boolean(personalIdentity?.show_on_map);
+    existing.hasPersonalPhoto = Boolean(user.profile_photo);
+    existing.acceptBookings = creatorProfile?.accept_bookings === 1 &&
+      Number.isSafeInteger(creatorProfile.hourly_rate) && creatorProfile.hourly_rate > 0;
+    return existing;
+  }
+  return createDevice(user);
+}
+
+function removeAvailablePosition(userId) {
+  const removed = availablePositions.delete(userId);
+  const device = getDevice(userId);
+  if (device) {
+    device.lat = null;
+    device.lng = null;
+    device.accuracy = null;
+  }
+  return removed;
+}
+
+function removeStudentPosition(userId) {
+  studentPositions.delete(userId);
+}
+
+function updateStudentPosition(userId, position, socketId = null) {
+  const device = getDevice(userId);
+  if (!device ||
+      !Number.isSafeInteger(device.personalProfileId) ||
+      device.personalMapVisible !== true ||
+      device.emailVerified !== true) {
+    removeStudentPosition(userId);
+    return false;
+  }
+
+  studentPositions.set(userId, {
+    lat: position.lat,
+    lng: position.lng,
+    accuracy: position.accuracy || 0,
+    updatedAt: position.updatedAt || Date.now(),
+    socketId,
+  });
+  return true;
+}
+
+function updateAvailablePosition(userId, position, socketId = null) {
+  const device = getDevice(userId);
+  if (!device || !Number.isSafeInteger(device.creatorProfileId) ||
+      device.emailVerified !== true ||
+      device.available !== true || device.online !== true) {
+    removeAvailablePosition(userId);
+    return false;
+  }
+
+  const location = {
+    lat: position.lat,
+    lng: position.lng,
+    accuracy: position.accuracy || 0,
+    updatedAt: position.updatedAt || Date.now(),
+    socketId,
+  };
+  availablePositions.set(userId, location);
+  device.lat = location.lat;
+  device.lng = location.lng;
+  device.accuracy = location.accuracy;
+  device.lastSeen = location.updatedAt;
+  return true;
+}
+
+function syncAvailablePositionFromSockets(userId) {
+  const device = getDevice(userId);
+  const socketIds = socketsByUserId.get(userId);
+  if (!device || !device.available || !socketIds || !io) {
+    removeAvailablePosition(userId);
+    return;
+  }
+
+  function syncStudentPositionFromSockets(userId) {
+    const device = getDevice(userId);
+    const socketIds = socketsByUserId.get(userId);
+    if (!device || device.personalMapVisible !== true || !socketIds || !io) {
+      removeStudentPosition(userId);
+      return;
+    }
+
+    const latest = [...socketIds]
+      .map((socketId) => io.sockets.sockets.get(socketId))
+      .filter((socket) => {
+        if (!socket?.data.location) return false;
+        const currentSession = db.findSession(socket.data.sessionId);
+        return currentSession?.user?.id === userId &&
+          currentSession.user.activeIdentityType === 'personal';
+      })
+      .map((socket) => ({ socket, position: socket.data.location }))
+      .sort((first, second) => second.position.updatedAt - first.position.updatedAt)[0];
+    if (!latest || Date.now() - latest.position.updatedAt > LOCATION_TTL_MS) {
+      removeStudentPosition(userId);
+      return;
+    }
+    updateStudentPosition(userId, latest.position, latest.socket.id);
+  }
+
+  const latest = [...socketIds]
+    .map((socketId) => io.sockets.sockets.get(socketId))
+    .filter((socket) => {
+      if (!socket?.data.location) return false;
+      const currentSession = db.findSession(socket.data.sessionId);
+      return currentSession?.user?.id === userId &&
+        currentSession.user.activeIdentityType === 'creator' &&
+        currentSession.user.creatorProfile?.id === currentSession.user.activeIdentityId;
+    })
+    .map((socket) => ({ socket, position: socket.data.location }))
+    .sort((first, second) => second.position.updatedAt - first.position.updatedAt)[0];
+  if (!latest || Date.now() - latest.position.updatedAt > LOCATION_TTL_MS) {
+    removeAvailablePosition(userId);
+    return;
+  }
+  updateAvailablePosition(userId, latest.position, latest.socket.id);
+}
+
+function getCurrentSocketUser(socket) {
+  const session = db.findSession(socket.data.sessionId);
+  if (!session?.user?.id || !session.user.role || session.user.role === 'admin' ||
+      !Number.isSafeInteger(session.user.age_confirmed_at) ||
+      session.user.age_confirmed_at <= 0 ||
+      db.isAccountSuspended(session.user.id)) {
+    socket.disconnect(true);
+    return null;
+  }
+  socket.data.user = session.user;
+  socket.data.userId = session.user.id;
+  return session.user;
+}
+
+function radarPayload(socket, radius = socket.data.radarRadius) {
+  const user = getCurrentSocketUser(socket);
+  if (!user || user.role === 'admin' || !user.activeIdentityId ||
+      !socket.data.location ||
+      Date.now() - socket.data.location.updatedAt > LOCATION_TTL_MS ||
+      !RADAR_RADII.includes(radius)) return null;
+  const radarDevices = verifiedRadarDevices();
+  return {
+    radius,
+    searchId: socket.data.radarSearchId || null,
+    creators: getNearbyCreators({
+      requesterId: user.id,
+      requesterPosition: socket.data.location,
+      radius,
+      positions: availablePositions,
+      devices: radarDevices,
+      sessionId: socket.data.sessionId,
+      isBlockedBetween: (firstId, secondId) =>
+        db.areUsersBlocked(firstId, secondId),
+    }),
+    students: [],
+  };
+}
+
+function broadcastRadarUpdates() {
+  if (!io) return;
+  for (const socket of io.sockets.sockets.values()) {
+    if (!RADAR_RADII.includes(socket.data.radarRadius)) continue;
+    const payload = radarPayload(socket);
+    if (payload) socket.emit('radar:update', payload);
+  }
+}
+
+function registerSocketForUser(socket) {
+  const userId = socket.data.userId;
+  let socketIds = socketsByUserId.get(userId);
+  if (!socketIds) {
+    socketIds = new Set();
+    socketsByUserId.set(userId, socketIds);
+  }
+  socketIds.add(socket.id);
+  socket.join(`user:${userId}`);
+}
+
+function unregisterSocketForUser(socket) {
+  const userId = socket.data.userId;
+  const socketIds = socketsByUserId.get(userId);
+  if (!socketIds) return;
+  socketIds.delete(socket.id);
+  if (socketIds.size === 0) {
+    socketsByUserId.delete(userId);
+    removeAvailablePosition(userId);
+    removeStudentPosition(userId);
+    broadcastRadarUpdates();
+    return;
+  }
+
+  if (studentPositions.get(userId)?.socketId === socket.id) {
+    syncStudentPositionFromSockets(userId);
+    broadcastRadarUpdates();
+  }
+  if (availablePositions.get(userId)?.socketId === socket.id) {
+    syncAvailablePositionFromSockets(userId);
+    broadcastRadarUpdates();
+  }
+}
+
+function pauseSocketLocation(socket) {
+  socket.data.location = null;
+  socket.data.radarRadius = null;
+  if (availablePositions.get(socket.data.userId)?.socketId === socket.id) {
+    syncAvailablePositionFromSockets(socket.data.userId);
+  }
+  if (studentPositions.get(socket.data.userId)?.socketId === socket.id) {
+    syncStudentPositionFromSockets(socket.data.userId);
+  }
+  broadcastRadarUpdates();
 }
 
 async function saveJpegUpload(imageData) {
@@ -268,8 +970,16 @@ async function saveJpegUpload(imageData) {
   }
 }
 
-function requireSession(req) {
+function requireSession(req, allowUnconfirmedAge = false) {
   if (!req.session) throw new HttpError(401, 'Please log in to continue');
+  if (db.isAccountSuspended(req.session.user.id)) {
+    throw new HttpError(403, ACCOUNT_UNAVAILABLE_MESSAGE);
+  }
+  if (!allowUnconfirmedAge &&
+      (!Number.isSafeInteger(req.session.user.age_confirmed_at) ||
+       req.session.user.age_confirmed_at <= 0)) {
+    throw new HttpError(403, 'Confirm that you are 18 or older to continue.');
+  }
   return req.session.user;
 }
 
@@ -279,17 +989,218 @@ function requireRole(req, role) {
   return user;
 }
 
+function requirePersonalIdentity(req) {
+  const user = requireVerifiedEmail(requireSession(req));
+  if (!user.role || user.role === 'admin' || user.activeIdentityType !== 'personal') {
+    throw new HttpError(403, 'Switch to your personal profile to use this feature.');
+  }
+  return user;
+}
+
+function requireActiveCreator(req) {
+  const user = requireVerifiedEmail(requireSession(req));
+  if (!user.role || user.role === 'admin' || !canSetAvailability(user)) {
+    throw new HttpError(403, 'Switch to a completed Creator profile to use this feature.');
+  }
+  return user;
+}
+
+function requireMemberIdentity(req) {
+  const user = requireVerifiedEmail(requireSession(req));
+  if (!user.role || user.role === 'admin' ||
+      !user.activeIdentityId ||
+      !['personal', 'creator'].includes(user.activeIdentityType)) {
+    throw new HttpError(403, 'Choose a profile identity before continuing.');
+  }
+  return user;
+}
+
+function disconnectSessionSockets(sessionId) {
+  if (!io) return;
+  for (const socket of io.sockets.sockets.values()) {
+    if (socket.data.sessionId === sessionId) socket.disconnect(true);
+  }
+}
+
+function disconnectUserSockets(userId) {
+  if (!io) return;
+  for (const socket of io.sockets.sockets.values()) {
+    if (socket.data.userId === userId) socket.disconnect(true);
+  }
+}
+
+function clearUserRadarSearches(userId) {
+  for (const [searchId, search] of radarSearches) {
+    if (search.userId === userId) radarSearches.delete(searchId);
+  }
+}
+
+function removeUserFromLiveNetwork(userId) {
+  const device = getDevice(userId);
+  if (device) {
+    device.available = false;
+    device.online = false;
+  }
+  db.setCreatorAvailabilityToggleRequired(userId, true);
+  removeAvailablePosition(userId);
+  clearUserRadarSearches(userId);
+  radarContinuationRequestTimes.delete(userId);
+  disconnectUserSockets(userId);
+  broadcastRadarUpdates();
+}
+
+function requireSameOriginMutation(req) {
+  requireSameOriginAdminMutation(req);
+}
+
+function requireSameOriginAdminMutation(req) {
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string') {
+    throw new HttpError(403, 'A same-origin request is required.');
+  }
+  let originValue;
+  try {
+    originValue = new URL(origin).origin;
+  } catch {
+    throw new HttpError(403, 'A same-origin request is required.');
+  }
+  const allowed = new Set(allowedOrigins);
+  if (process.env.APP_BASE_URL) {
+    allowed.add(new URL(process.env.APP_BASE_URL).origin);
+  }
+  if (!allowed.has(originValue)) {
+    throw new HttpError(403, 'A same-origin request is required.');
+  }
+}
+
+function normalizeCreatorBusinessName(value) {
+  if (typeof value !== 'string') throw new HttpError(400, 'Business name is required.');
+  const normalized = normalizeCreatorName(value);
+  if (!normalized) {
+    const key = value.trim().normalize('NFKC').toLocaleLowerCase('en-US');
+    if (RESERVED_CREATOR_NAMES.has(key)) {
+      throw new HttpError(400, 'That business name is reserved.');
+    }
+    throw new HttpError(
+      400,
+      `Business name must be ${CREATOR_NAME_MIN_LENGTH}–${CREATOR_NAME_MAX_LENGTH} characters.`,
+    );
+  }
+  return normalized;
+}
+
+function normalizeProfileDisplayName(value) {
+  if (typeof value !== 'string') {
+    throw new HttpError(400, 'Display name must be text.');
+  }
+  const displayName = value.normalize('NFC').trim().replace(/\s+/gu, ' ');
+  if (/[<>]/u.test(displayName)) {
+    throw new HttpError(400, 'Display name must be plain text.');
+  }
+  if (!/[\p{L}\p{N}]/u.test(displayName)) {
+    throw new HttpError(400, 'Display name must include a letter or number.');
+  }
+  const displayNameLength = Array.from(displayName).length;
+  if (displayNameLength < 2 || displayNameLength > 40) {
+    throw new HttpError(400, 'Display name must be 2 to 40 characters.');
+  }
+  return displayName;
+}
+
+function normalizeCreatorCategory(value, existingCategory = '') {
+  const category = typeof value === 'string' ? value.trim() : '';
+  if (!CREATOR_CATEGORIES.has(category) && category !== existingCategory) {
+    throw new HttpError(400, 'Choose one of the listed Creator categories.');
+  }
+  return category;
+}
+
+function normalizeCreatorGear(value) {
+  if (!Array.isArray(value) ||
+      value.some((item) => typeof item !== 'string' || !CREATOR_GEAR.has(item)) ||
+      new Set(value).size !== value.length) {
+    throw new HttpError(400, 'Choose only the listed gear options.');
+  }
+  return value;
+}
+
+function parseCreatorGear(value, existingGear = '[]') {
+  if (value === undefined) {
+    try {
+      return JSON.parse(existingGear || '[]');
+    } catch (error) {
+      throw new Error('Stored Creator gear data is invalid.', { cause: error });
+    }
+  }
+  return normalizeCreatorGear(value);
+}
+
+function parseHourlyRateMinor(body, currentValue = null) {
+  try {
+    return parseCreatorHourlyRateMinor(body, currentValue);
+  } catch (error) {
+    if (error instanceof CreatorPriceValidationError) {
+      throw new HttpError(400, error.message);
+    }
+    throw error;
+  }
+}
+
 function requireAdminToken(req) {
   const expected = process.env.ADMIN_TOKEN;
   const provided = req.headers['x-admin-token'];
   if (!expected) throw new HttpError(503, 'Admin access is not configured');
   if (typeof provided !== 'string') throw new HttpError(401, 'Admin authorization required');
-  const expectedBuffer = Buffer.from(expected);
-  const providedBuffer = Buffer.from(provided);
-  if (expectedBuffer.length !== providedBuffer.length ||
-      !crypto.timingSafeEqual(expectedBuffer, providedBuffer)) {
+  const expectedHash = crypto.createHash('sha256').update(expected).digest();
+  const providedHash = crypto.createHash('sha256').update(provided).digest();
+  if (!crypto.timingSafeEqual(expectedHash, providedHash)) {
     throw new HttpError(403, 'Invalid admin token');
   }
+}
+
+function requireAdminAccess(req, route, checkToken = false) {
+  const ipKey = `${route}:${requestIp(req)}`;
+  if (!takeRateLimit(
+    adminIpRequestTimes,
+    ipKey,
+    MAX_ADMIN_REQUESTS_PER_MINUTE,
+    ADMIN_RATE_WINDOW_MS,
+  )) {
+    throw new HttpError(429, 'Too many admin requests. Try again later.');
+  }
+
+  const admin = requireRole(req, 'admin');
+  if (!takeRateLimit(
+    adminUserRequestTimes,
+    `${route}:${admin.id}`,
+    MAX_ADMIN_REQUESTS_PER_MINUTE,
+    ADMIN_RATE_WINDOW_MS,
+  )) {
+    throw new HttpError(429, 'Too many admin requests. Try again later.');
+  }
+  if (checkToken) requireAdminToken(req);
+  return admin;
+}
+
+function auditAdminMessageRead(admin, report) {
+  const createdAt = Date.now();
+  db.insertModerationAudit({
+    admin_id: admin.id,
+    report_id: report.id,
+    action: 'messages.read',
+    target_type: 'message',
+    target_id: report.target_id,
+    reason: 'Admin read reported message.',
+    created_at: createdAt,
+  });
+  console.info('[ADMIN_AUDIT]', JSON.stringify({
+    adminId: admin.id,
+    reportId: report.id,
+    action: 'messages.read',
+    targetType: 'message',
+    targetId: report.target_id,
+    createdAt,
+  }));
 }
 
 function takeRateLimit(bucket, key, limit, windowMs, now = Date.now()) {
@@ -303,8 +1214,333 @@ function takeRateLimit(bucket, key, limit, windowMs, now = Date.now()) {
   return true;
 }
 
+function moderationReason(value) {
+  const reason = typeof value === 'string' ? value.trim() : '';
+  if (reason.length < 3 || reason.length > 500) {
+    throw new HttpError(400, 'Enter a reason between 3 and 500 characters.');
+  }
+  if (containsCoordinatePair(reason)) {
+    throw new HttpError(400, 'Reasons must not contain location coordinates.');
+  }
+  return reason;
+}
+
+function parseSuspensionEnd(value, now = Date.now()) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') {
+    throw new HttpError(400, 'The suspension end date is invalid.');
+  }
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp) || timestamp <= now) {
+    throw new HttpError(400, 'The suspension end date must be in the future.');
+  }
+  return timestamp;
+}
+
+function suspendAccount(
+  admin,
+  targetUser,
+  reason,
+  endsAt,
+  now = Date.now(),
+  reportAction = null,
+) {
+  if (admin.id === targetUser.id || targetUser.role === 'admin') {
+    throw new HttpError(403, 'This account cannot be suspended.');
+  }
+  db.expireAccountSuspensions(now);
+  try {
+    db.createAccountSuspensionWithAudit({
+      user_id: targetUser.id,
+      suspended_by: admin.id,
+      reason,
+      suspended_at: now,
+      ends_at: endsAt,
+    }, {
+      admin_id: admin.id,
+      report_id: reportAction?.id || null,
+      action: reportAction ? 'report.suspend' : 'user.suspend',
+      target_type: 'account',
+      target_id: String(targetUser.id),
+      reason,
+      created_at: now,
+    }, reportAction);
+  } catch (error) {
+    if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+      throw new HttpError(409, 'This account is already suspended.');
+    }
+    if (error.code === 'MODERATION_CONFLICT') {
+      throw new HttpError(409, 'The report changed. Refresh and try again.');
+    }
+    throw error;
+  }
+  db.deleteSessionsForUser(targetUser.id);
+  removeUserFromLiveNetwork(targetUser.id);
+}
+
+function unsuspendAccount(admin, targetUser, reason, now = Date.now()) {
+  const suspension = db.findActiveAccountSuspension(targetUser.id, now);
+  if (!suspension) throw new HttpError(409, 'This account is not suspended.');
+  const changed = db.updateAccountSuspensionWithAudit({
+    id: suspension.id,
+    status: 'unsuspended',
+    unsuspended_by: admin.id,
+    unsuspended_at: now,
+  }, {
+    admin_id: admin.id,
+    report_id: null,
+    action: 'user.unsuspend',
+    target_type: 'account',
+    target_id: String(targetUser.id),
+    reason,
+    created_at: now,
+  });
+  if (!changed) throw new HttpError(409, 'This account is not suspended.');
+  db.setCreatorAvailabilityToggleRequired(targetUser.id, true);
+  return suspension;
+}
+
+function allowRejectedLocationUpdate(userId, now) {
+  return takeRateLimit(
+    rejectedLocationUpdateTimes,
+    userId,
+    MAX_REJECTED_LOCATION_UPDATES_PER_MINUTE,
+    REJECTED_LOCATION_UPDATE_WINDOW_MS,
+    now,
+  );
+}
+
 function requestIp(req) {
-  return req.socket.remoteAddress || 'unknown';
+  const peerIp = normalizeIpAddress(req.socket.remoteAddress);
+  if (!peerIp || !trustedProxyIps.has(peerIp)) return peerIp || 'unknown';
+
+  const forwardedFor = req.headers['x-forwarded-for'];
+  if (typeof forwardedFor !== 'string' || forwardedFor.length > 1024) return peerIp;
+  const forwardedHops = forwardedFor.split(',').map(normalizeIpAddress);
+  if (forwardedHops.length === 0 || forwardedHops.some((ip) => !ip)) return peerIp;
+
+  for (let index = forwardedHops.length - 1; index >= 0; index -= 1) {
+    if (!trustedProxyIps.has(forwardedHops[index])) return forwardedHops[index];
+  }
+  return forwardedHops[0] || peerIp;
+}
+
+function normalizeEmail(value) {
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
+}
+
+function isValidEmail(email) {
+  return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function isValidPhone(phone) {
+  if (!phone) return true;
+  if (phone.length > 40 || !/^\+?[0-9\s().-]+$/.test(phone)) return false;
+  const digitCount = phone.replace(/\D/g, '').length;
+  return digitCount >= 7 && digitCount <= 15;
+}
+
+function passwordResetUrl(token) {
+  const configuredBase = process.env.APP_BASE_URL;
+  if (!configuredBase) throw new Error('APP_BASE_URL is required.');
+  const base = new URL(configuredBase);
+  if (!['http:', 'https:'].includes(base.protocol) ||
+      base.username || base.password || base.pathname !== '/' || base.search || base.hash ||
+      (process.env.NODE_ENV === 'production' && base.protocol !== 'https:')) {
+    throw new Error('APP_BASE_URL must be an HTTP(S) origin.');
+  }
+  const link = new URL('/reset-password', base.origin);
+  link.searchParams.set('token', token);
+  return link.toString();
+}
+
+async function sendEmail({ to, subject, text }) {
+  return deliverEmail({ to, subject, text });
+}
+
+async function sendAccountNotice(email, subject, text, label) {
+  if (!email) return false;
+  const missingEmailConfig = [];
+  if (!process.env.EMAIL_PROVIDER?.trim()) missingEmailConfig.push('EMAIL_PROVIDER');
+  if (!process.env.RESEND_API_KEY?.trim()) missingEmailConfig.push('RESEND_API_KEY');
+  if (!process.env.EMAIL_FROM?.trim()) missingEmailConfig.push('EMAIL_FROM');
+  if (missingEmailConfig.length > 0) {
+    console.warn(
+      `[AUTH] Cannot deliver the ${label.toLowerCase()} notice. Missing ${missingEmailConfig.join(', ')}.`,
+    );
+    return false;
+  }
+  try {
+    await sendEmail({ to: email, subject, text });
+    return true;
+  } catch (error) {
+    console.error(`[AUTH] ${label} succeeded, but its email notice could not be sent:`, error);
+    return false;
+  }
+}
+
+async function removeOwnedAccountFiles(files) {
+  const removed = new Set();
+  for (const file of files) {
+    if (typeof file.file_name !== 'string') continue;
+    let directory;
+    let validName = false;
+    if ((file.kind === 'avatar' || file.kind === 'creator-avatar') &&
+        /^avatar_[0-9a-f-]{36}\.jpg$/i.test(file.file_name)) {
+      directory = UPLOADS_DIR;
+      validName = true;
+    } else if (file.kind === 'avatar' || file.kind === 'creator-avatar') {
+      if (/^data:image\/(?:jpeg|png|webp);base64,/.test(file.file_name)) continue;
+      throw new Error('A registered avatar file has an invalid filename.');
+    } else if (file.kind === 'post') {
+      if (!/^[0-9a-f-]{36}\.jpg$/i.test(file.file_name)) {
+        throw new Error('A registered post file has an invalid filename.');
+      }
+      directory = POST_UPLOADS_DIR;
+      validName = true;
+    } else if (file.kind === 'upload') {
+      if (!PORTFOLIO_FILENAME_PATTERN.test(file.file_name)) {
+        throw new Error('A registered upload file has an invalid filename.');
+      }
+      directory = UPLOADS_DIR;
+      validName = true;
+    }
+    if (!validName) continue;
+
+    const filePath = path.join(directory, file.file_name);
+    if (removed.has(filePath)) continue;
+    removed.add(filePath);
+    try {
+      await fs.promises.unlink(filePath);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+}
+
+function emailVerificationFailure(error) {
+  if (error instanceof EmailServiceError) {
+    const isDevelopment = process.env.NODE_ENV === 'development';
+    if (error.code === 'EMAIL_NOT_CONFIGURED') {
+      return {
+        status: 503,
+        message: isDevelopment
+          ? `We could not send the verification email. ${error.message}`
+          : 'We could not send the verification email. Please try again later.',
+      };
+    }
+    if (error.code === 'EMAIL_PROVIDER_UNSUPPORTED') {
+      return {
+        status: 503,
+        message: isDevelopment
+          ? 'The configured email provider is unsupported. EMAIL_PROVIDER must be resend.'
+          : 'We could not send the verification email. Please try again later.',
+      };
+    }
+    return {
+      status: 503,
+      message: 'We could not send the verification email. Please try again later.',
+    };
+  }
+
+  if (!(error instanceof EmailVerificationError)) return null;
+  switch (error.code) {
+    case 'EMAIL_HASH_SECRET_NOT_CONFIGURED':
+      return {
+        status: 503,
+        message: 'Email verification is not configured. Set EMAIL_VERIFICATION_HMAC_KEY in .env.',
+      };
+    case 'EMAIL_REQUIRED':
+      return { status: 409, message: 'Add an email address before verifying it.' };
+    case 'EMAIL_CHANGE_INVALID':
+      return { status: 400, message: 'Enter a different email address.' };
+    case 'EMAIL_CHANGE_NOT_ALLOWED':
+      return { status: 409, message: 'A verified email address cannot be changed here.' };
+    case 'EMAIL_RESEND_COOLDOWN':
+      return {
+        status: 429,
+        message: 'Wait before requesting another verification code.',
+        retryAfterSeconds: error.retryAfterSeconds,
+      };
+    case 'EMAIL_SEND_RATE_LIMITED':
+      return {
+        status: 429,
+        message: 'You can request up to 5 verification codes per hour.',
+        retryAfterSeconds: error.retryAfterSeconds,
+      };
+    case 'EMAIL_CODE_EXPIRED':
+      return { status: 400, message: 'That code has expired. Request a new one.' };
+    case 'EMAIL_CODE_ATTEMPTS_EXCEEDED':
+      return { status: 429, message: 'Too many incorrect attempts. Request a new code.' };
+    case 'EMAIL_CODE_WRONG':
+    case 'EMAIL_CODE_INVALID':
+      return { status: 400, message: 'That verification code is incorrect.' };
+    case 'EMAIL_CODE_MISSING':
+      return { status: 400, message: 'Request a verification code first.' };
+    case 'EMAIL_VERIFY_STATE_CHANGED':
+      return { status: 409, message: 'Your email status changed. Refresh and try again.' };
+    default:
+      return null;
+  }
+}
+
+function respondEmailVerificationError(res, error) {
+  const failure = emailVerificationFailure(error);
+  if (!failure) return false;
+  sendJSON(res, failure.status, {
+    ok: false,
+    error: failure.message,
+    ...(failure.retryAfterSeconds
+      ? { retryAfterSeconds: failure.retryAfterSeconds }
+      : {}),
+  });
+  return true;
+}
+
+async function sendPasswordResetEmail(email) {
+  const user = db.findByEmail(email);
+  if (!user || !isEmailVerified(user)) return;
+
+  const token = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const now = Date.now();
+  db.upsertPasswordResetToken({
+    user_id: user.id,
+    token_hash: tokenHash,
+    expires_at: now + PASSWORD_RESET_TTL_MS,
+    created_at: now,
+  });
+
+  try {
+    const link = passwordResetUrl(token);
+    await sendEmail({
+      to: email,
+      subject: 'Reset your TheUniGallery password',
+      text: `Use this link within 30 minutes to reset your password:\n${link}`,
+    });
+  } catch (error) {
+    db.deletePasswordResetTokenByHash(tokenHash);
+    console.error('[AUTH] Password reset email delivery failed.', {
+      name: error instanceof Error ? error.name : 'Error',
+    });
+  }
+}
+
+function queuePasswordResetEmail(email) {
+  setImmediate(() => {
+    void sendPasswordResetEmail(email).catch((error) => {
+      console.error('[AUTH] Password reset could not be processed.', {
+        name: error instanceof Error ? error.name : 'Error',
+      });
+    });
+  });
+}
+
+function passwordResetResponse() {
+  return {
+    ok: true,
+    message: "If that email has an account, we've sent a link.",
+  };
 }
 
 function reserveGeminiRequest(now = Date.now()) {
@@ -320,6 +1556,8 @@ function reserveGeminiRequest(now = Date.now()) {
 async function waitForGeminiRequestSlot(client, photographer) {
   while (true) {
     if (db.getReferenceImage(client.id) !== client.reference_image ||
+        !db.isFaceMatchOptedIn(client.id) ||
+        db.areUsersBlocked(client.id, photographer.userId) ||
         getDevice(photographer.userId)?.allowGeminiPhotoMatching !== true) {
       return false;
     }
@@ -378,49 +1616,270 @@ function todayIsoDate(now = new Date()) {
   return local.toISOString().slice(0, 10);
 }
 
+function hasBookingTimePassed(date, time, now = Date.now()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+    return false;
+  }
+  const scheduledAt = Date.parse(`${date}T${time}:00Z`);
+  if (!Number.isFinite(scheduledAt) ||
+      new Date(scheduledAt).toISOString().slice(0, 16) !== `${date}T${time}`) {
+    return false;
+  }
+  return scheduledAt <= now;
+}
+
 function publicBooking(row) {
+  const creator = db.findCreatorProfileByUserId(row.photographer_id);
+  const unavailable = db.isAccountSuspended(row.client_id) ||
+    db.isAccountSuspended(row.photographer_id);
+  const isCompleted = Number.isSafeInteger(row.completed_at) &&
+    row.completed_at > 0;
   return {
     id: row.id,
-    clientId: row.client_id,
-    photographerId: row.photographer_id,
+    creatorId: creator?.identity_id || null,
     date: row.event_date,
     time: row.event_time,
     details: row.details,
-    status: row.status,
+    status: isCompleted ? 'completed' : row.status,
+    completedAt: isCompleted ? new Date(row.completed_at).toISOString() : null,
+    canMarkComplete: !unavailable && !isCompleted &&
+      row.status === 'accepted' &&
+      hasBookingTimePassed(row.event_date, row.event_time),
+    unavailable,
     createdAt: row.created_at,
   };
 }
 
 function pushMessage(fields) {
-  const message = { id: nextMessageId++, ...fields, time: Date.now() };
-  messages.push(message);
-  if (messages.length > 5000) messages.splice(0, messages.length - 5000);
-  return message;
+  return db.insertMessage({ ...fields, time: Date.now() });
 }
 
-// Profile photos are stored as a small square JPEG data URL in the users table.
-async function normalizeProfilePhoto(dataUrl) {
+function publicMessage(message) {
+  return {
+    id: message.id,
+    sender: publicIdentity(message.fromIdentityId),
+    recipient: publicIdentity(message.toIdentityId),
+    text: message.text,
+    imageUrl: message.imageUrl || null,
+    time: message.time,
+  };
+}
+
+async function storeAvatarPhoto(dataUrl) {
+  try {
+    const prepared = await normalizeAvatarImage(dataUrl);
+    return await writeRandomJpeg(prepared, UPLOADS_DIR, 'avatar');
+  } catch (error) {
+    if (error instanceof ImageUploadError) {
+      throw new HttpError(error.status, error.message);
+    }
+    throw error;
+  }
+}
+
+async function storePortfolioPhoto(dataUrl) {
+  try {
+    const prepared = await normalizePortfolioImage(dataUrl);
+    return await writeRandomJpeg(prepared, UPLOADS_DIR, 'portfolio');
+  } catch (error) {
+    if (error instanceof ImageUploadError) {
+      throw new HttpError(error.status, error.message);
+    }
+    throw error;
+  }
+}
+
+async function copyModerationEvidence(sourcePath) {
+  if (!sourcePath || !fs.existsSync(sourcePath)) return null;
+  await fs.promises.mkdir(MODERATION_EVIDENCE_DIR, { recursive: true });
+  const fileName = `evidence_${crypto.randomUUID()}.jpg`;
+  await fs.promises.copyFile(
+    sourcePath,
+    path.join(MODERATION_EVIDENCE_DIR, fileName),
+    fs.constants.COPYFILE_EXCL,
+  );
+  return fileName;
+}
+
+async function writeModerationEvidence(image) {
+  if (!Buffer.isBuffer(image) || image.length === 0) return null;
+  await fs.promises.mkdir(MODERATION_EVIDENCE_DIR, { recursive: true });
+  const fileName = `evidence_${crypto.randomUUID()}.jpg`;
+  await fs.promises.writeFile(
+    path.join(MODERATION_EVIDENCE_DIR, fileName),
+    image,
+    { flag: 'wx' },
+  );
+  return fileName;
+}
+
+function reportedTarget(user, targetType, targetIdValue) {
+  const targetId = String(targetIdValue || '').trim();
+  if (!targetId || targetId.length > 64) throw new HttpError(400, 'Invalid report target.');
+  if (targetType === 'profile') {
+    const identityId = Number(targetId);
+    const identity = Number.isSafeInteger(identityId) && identityId > 0
+      ? db.findIdentityById(identityId)
+      : null;
+    const profile = identity?.identity_type === 'creator'
+      ? db.findCreatorProfileByIdentityId(identityId)
+      : null;
+    if (!identity || !profile) throw new HttpError(404, 'Report target not found.');
+    const targetUser = db.findById(identity.account_id);
+    if (!targetUser) throw new HttpError(404, 'Report target not found.');
+    return {
+      id: targetId,
+      targetUserId: targetUser.id,
+      displayName: moderationDisplayName(targetUser.id, identityId),
+      snapshot: {
+        type: 'creator profile',
+        businessName: stripCoordinatePairs(profile.business_name),
+        category: stripCoordinatePairs(profile.category),
+        bio: stripCoordinatePairs(profile.bio || ''),
+      },
+      profilePhoto: profile.profile_photo,
+    };
+  }
+
+  if (targetType === 'post') {
+    const postId = Number(targetId);
+    const post = Number.isSafeInteger(postId) && postId > 0
+      ? db.findPostById(postId)
+      : null;
+    if (!post || post.removed_at !== null) throw new HttpError(404, 'Report target not found.');
+    const targetUser = db.findById(post.owner_id);
+    if (!targetUser) throw new HttpError(404, 'Report target not found.');
+    const identity = publicIdentity(post.identity_id);
+    return {
+      id: targetId,
+      targetUserId: targetUser.id,
+      displayName: moderationDisplayName(targetUser.id, post.identity_id),
+      snapshot: {
+        type: 'post',
+        identity: identity
+          ? {
+              name: stripCoordinatePairs(identity.businessName || identity.name || ''),
+              category: stripCoordinatePairs(identity.category || ''),
+            }
+          : null,
+        caption: stripCoordinatePairs(post.caption || ''),
+        createdAt: post.created_at,
+      },
+      evidenceSource: path.join(POST_UPLOADS_DIR, path.basename(post.photo_filename)),
+    };
+  }
+
+  if (targetType === 'comment') {
+    const commentId = Number(targetId);
+    const comment = Number.isSafeInteger(commentId) && commentId > 0
+      ? db.findPostComment(commentId)
+      : null;
+    if (!comment || comment.post_removed_at !== null ||
+        db.areUsersBlocked(user.id, comment.comment_owner_id) ||
+        db.areUsersBlocked(user.id, comment.post_owner_id)) {
+      throw new HttpError(404, 'Report target not found.');
+    }
+    const targetUser = db.findById(comment.comment_owner_id);
+    if (!targetUser) throw new HttpError(404, 'Report target not found.');
+    const identity = publicIdentity(comment.actor_identity_id);
+    const evidence = /^[a-f0-9-]{36}\.jpg$/.test(comment.photo_filename)
+      ? path.join(POST_UPLOADS_DIR, path.basename(comment.photo_filename))
+      : null;
+    return {
+      id: targetId,
+      targetUserId: targetUser.id,
+      displayName: moderationDisplayName(targetUser.id, comment.actor_identity_id),
+      snapshot: {
+        type: 'post comment',
+        identity: identity
+          ? {
+              name: stripCoordinatePairs(identity.businessName || identity.name || ''),
+              category: stripCoordinatePairs(identity.category || ''),
+            }
+          : null,
+        comment: stripCoordinatePairs(comment.body),
+        postCaption: stripCoordinatePairs(comment.post_caption || ''),
+      },
+      evidenceSource: evidence,
+    };
+  }
+
+  if (targetType === 'message') {
+    const messageId = Number(targetId);
+    const message = Number.isSafeInteger(messageId) && messageId > 0
+      ? db.findMessageById(messageId)
+      : null;
+    if (!message) throw new HttpError(404, 'Report target not found.');
+    if (message.fromId !== user.id && message.toId !== user.id) {
+      throw new HttpError(404, 'Report target not found.');
+    }
+    if (message.fromId === user.id) {
+      throw new HttpError(400, 'You cannot report your own message.');
+    }
+    const targetUserId = message.fromId;
+    const targetUser = db.findById(targetUserId);
+    if (!targetUser) throw new HttpError(404, 'Report target not found.');
+    const context = db.listMessagesAround(messageId, 2)
+      .map((item) => ({
+        senderId: item.fromId,
+        senderName: stripCoordinatePairs(item.senderName || item.fromName || 'User'),
+        text: stripCoordinatePairs(item.text || ''),
+        time: item.time,
+      }));
+    const imageName = typeof message.imageUrl === 'string'
+      ? message.imageUrl.match(/^\/uploads\/([^/]+)$/)?.[1]
+      : null;
+    return {
+      id: targetId,
+      targetUserId: targetUser.id,
+      displayName: moderationDisplayName(targetUser.id, message.fromIdentityId),
+      snapshot: {
+        type: 'chat message',
+        messages: context,
+      },
+      evidenceSource: imageName && PORTFOLIO_FILENAME_PATTERN.test(imageName)
+        ? path.join(UPLOADS_DIR, imageName)
+        : null,
+    };
+  }
+
+  throw new HttpError(400, 'Choose a profile, post, comment, or chat message to report.');
+}
+
+async function normalizePostPhoto(dataUrl) {
   const match = typeof dataUrl === 'string'
     ? dataUrl.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/)
     : null;
   if (!match || match[2].length % 4 === 1) {
-    throw new HttpError(400, 'profilePhoto must be a valid JPEG, PNG, or WebP data URL');
+    throw new HttpError(415, 'Choose a JPG, PNG, or WebP photo');
   }
+
   const image = Buffer.from(match[2], 'base64');
-  if (image.length === 0 || image.length > 3 * 1024 * 1024) {
-    throw new HttpError(413, 'The profile photo must be 3 MB or smaller');
+  if (image.length === 0) throw new HttpError(400, 'The selected photo is empty');
+  if (image.length > MAX_POST_PHOTO_BYTES) {
+    throw new HttpError(413, 'Photo must be 10 MB or smaller');
   }
-  let prepared;
+
+  let metadata;
   try {
-    prepared = await sharp(image, { limitInputPixels: 40000000 })
+    metadata = await sharp(image, { limitInputPixels: 40000000 }).metadata();
+  } catch {
+    throw new HttpError(400, 'The selected photo could not be decoded');
+  }
+  if (!['jpeg', 'png', 'webp'].includes(metadata.format)) {
+    throw new HttpError(415, 'Choose a JPG, PNG, or WebP photo');
+  }
+
+  try {
+    return await sharp(image, { limitInputPixels: 40000000 })
       .rotate()
-      .resize({ width: 320, height: 320, fit: 'cover' })
-      .jpeg({ quality: 78 })
+      .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
+      .jpeg({ quality: 85 })
       .toBuffer();
   } catch {
-    throw new HttpError(400, 'The profile photo could not be decoded');
+    throw new HttpError(400, 'The selected photo could not be processed');
   }
-  return `data:image/jpeg;base64,${prepared.toString('base64')}`;
 }
 
 // Reference images are stored as small JPEG data URLs so the users table stays compact.
@@ -445,30 +1904,25 @@ function isYesAnswer(text) {
 }
 
 function createAiMatchMessage(photo, photographer, client) {
+  if (!db.isFaceMatchOptedIn(client.id) ||
+      db.areUsersBlocked(client.id, photographer.userId)) return null;
   const imageUrl = `/uploads/${photo.fileName}`;
-  const duplicate = messages.some((message) =>
-    message.aiMatch === true &&
-    message.toId === client.id &&
-    message.imageUrl === imageUrl);
-  if (duplicate) return null;
+  if (db.hasAiMatchMessage(client.id, imageUrl)) return null;
 
   const senderName = photographer.spot || photographer.username || 'Photographer';
-  const message = {
-    id: nextMessageId++,
+  return db.insertMessage({
     fromId: photographer.userId,
+    fromIdentityId: photographer.creatorProfileId,
     senderName,
     fromName: senderName,
     toId: client.id,
+    toIdentityId: db.findPersonalIdentityByAccountId(client.id)?.id || null,
     toName: client.spot || client.username,
     text: AI_MATCH_TEXT,
     imageUrl,
-    locked: true,
     aiMatch: true,
     time: Date.now(),
-  };
-  messages.push(message);
-  if (messages.length > 5000) messages.splice(0, messages.length - 5000);
-  return message;
+  });
 }
 
 async function runReferenceImageAutoMatch(photo, photographer, clients) {
@@ -490,7 +1944,9 @@ async function runReferenceImageAutoMatch(photo, photographer, clients) {
       console.info(`[AUTO-MATCH] Stopped ${photo.fileName}: photographer matching permission is off.`);
       break;
     }
-    if (db.getReferenceImage(client.id) !== client.reference_image) continue;
+    if (!db.isFaceMatchOptedIn(client.id) ||
+        db.areUsersBlocked(client.id, photographer.userId) ||
+        db.getReferenceImage(client.id) !== client.reference_image) continue;
     const referenceImage = parseImageDataUrl(client.reference_image);
     if (!referenceImage) {
       console.error(`[AUTO-MATCH] Skipping invalid saved reference image for client ${client.id}.`);
@@ -504,6 +1960,8 @@ async function runReferenceImageAutoMatch(photo, photographer, clients) {
         { inlineData: { mimeType: 'image/jpeg', data: photoJpeg.toString('base64') } },
       ]);
       if (isYesAnswer(generated.response.text()) &&
+          db.isFaceMatchOptedIn(client.id) &&
+          !db.areUsersBlocked(client.id, photographer.userId) &&
           db.getReferenceImage(client.id) === client.reference_image &&
           getDevice(photographer.userId)?.allowGeminiPhotoMatching === true) {
         if (createAiMatchMessage(photo, photographer, client)) matched += 1;
@@ -567,6 +2025,7 @@ function cleanupExpiredSessions() {
   try {
     const count = db.deleteExpiredSessions(Date.now());
     if (count > 0) console.info(`[AUTH] Removed ${count} expired session(s).`);
+    db.deleteExpiredPendingRegistrations(Date.now());
   } catch (error) {
     console.error('[AUTH] Could not clean expired sessions:', error);
   }
@@ -576,9 +2035,19 @@ function cleanupRateLimitBuckets() {
   const now = Date.now();
   for (const [bucket, windowMs] of [
     [loginRequestTimes, RATE_WINDOW_MS],
+    [loginIdentifierRequestTimes, RATE_WINDOW_MS],
     [registerRequestTimes, RATE_WINDOW_MS],
+    [passwordResetIpRequestTimes, PASSWORD_RESET_WINDOW_MS],
+    [passwordResetEmailRequestTimes, PASSWORD_RESET_WINDOW_MS],
     [matchRequestTimes, MATCH_WINDOW_MS],
     [matchIpRequestTimes, MATCH_WINDOW_MS],
+    [radarRequestTimes, RADAR_SEARCH_WINDOW_MS],
+    [radarContinuationRequestTimes, RADAR_SEARCH_WINDOW_MS],
+    [rejectedLocationUpdateTimes, REJECTED_LOCATION_UPDATE_WINDOW_MS],
+    [adminIpRequestTimes, ADMIN_RATE_WINDOW_MS],
+    [adminUserRequestTimes, ADMIN_RATE_WINDOW_MS],
+    [reportUserRequestTimes, REPORT_RATE_WINDOW_MS],
+    [reportIpRequestTimes, REPORT_RATE_WINDOW_MS],
     [faceSaveRequestTimes, RATE_WINDOW_MS],
     [chatUploadRequestTimes, RATE_WINDOW_MS],
   ]) {
@@ -588,9 +2057,156 @@ function cleanupRateLimitBuckets() {
       else bucket.delete(key);
     }
   }
+  for (const [searchId, search] of radarSearches) {
+    if (now - search.startedAt > RADAR_CONTINUATION_WINDOW_MS) {
+      radarSearches.delete(searchId);
+    }
+  }
   while (matchApiRequestTimes.length &&
       now - matchApiRequestTimes[0] >= MATCH_WINDOW_MS) {
     matchApiRequestTimes.shift();
+  }
+  emailVerification.pruneRateLimits();
+  db.expireAccountSuspensions(now);
+}
+
+async function submitUserReport(req, reporter) {
+  const body = await readJSON(req);
+  if (!['profile', 'post', 'comment', 'message'].includes(body.targetType)) {
+    throw new HttpError(400, 'Choose a profile, post, comment, or chat message to report.');
+  }
+  if (!REPORT_REASONS.has(body.reason)) {
+    throw new HttpError(400, 'Choose a report reason.');
+  }
+  if (body.note !== undefined && typeof body.note !== 'string') {
+    throw new HttpError(400, 'The report note must be text.');
+  }
+  const rawNote = typeof body.note === 'string' ? body.note.trim() : '';
+  if (rawNote.length > 500) throw new HttpError(400, 'The report note is too long.');
+  const note = stripCoordinatePairs(rawNote);
+  const target = reportedTarget(reporter, body.targetType, body.targetId);
+  if (target.targetUserId === reporter.id) {
+    throw new HttpError(400, 'You cannot report your own profile or content.');
+  }
+  const targetUser = db.findById(target.targetUserId);
+  if (!targetUser || targetUser.role === 'admin') {
+    throw new HttpError(400, 'This profile or content cannot be reported.');
+  }
+  const duplicate = db.findDuplicateUserReport(
+    reporter.id,
+    body.targetType,
+    target.id,
+  );
+  const accountAllowed = takeRateLimit(
+    reportUserRequestTimes,
+    reporter.id,
+    MAX_REPORTS_PER_USER_PER_HOUR,
+    REPORT_RATE_WINDOW_MS,
+  );
+  const ipAllowed = takeRateLimit(
+    reportIpRequestTimes,
+    requestIp(req),
+    MAX_REPORTS_PER_IP_PER_HOUR,
+    REPORT_RATE_WINDOW_MS,
+  );
+  if ((!accountAllowed || !ipAllowed) && !duplicate) {
+    throw new HttpError(429, 'Too many reports. Please try again later.');
+  }
+  if (duplicate) return;
+
+  const activeIdentity = publicIdentity(reporter.activeIdentityId);
+  const reporterName = stripCoordinatePairs(
+    activeIdentity?.businessName || activeIdentity?.name || reporter.username,
+  );
+  let evidencePath = null;
+  if (target.evidenceSource) {
+    evidencePath = await copyModerationEvidence(target.evidenceSource);
+  } else if (target.profilePhoto) {
+    const photo = await readAvatarValue(target.profilePhoto, UPLOADS_DIR);
+    if (photo) evidencePath = await writeModerationEvidence(photo);
+  }
+
+  const snapshot = { ...target.snapshot, ...(note ? { reporterNote: note } : {}) };
+  const createdAt = Date.now();
+  try {
+    const saved = db.insertUserReport({
+      reporter_id: reporter.id,
+      reporter_display_name: reporterName,
+      target_type: body.targetType,
+      target_id: target.id,
+      target_user_id: target.targetUserId,
+      target_display_name: stripCoordinatePairs(target.displayName),
+      reason: body.reason,
+      note: note || null,
+      snapshot_json: JSON.stringify(snapshot),
+      evidence_path: evidencePath,
+      created_at: createdAt,
+      snapshot_expires_at: createdAt + REPORT_OPEN_RETENTION_MS,
+    });
+    if (saved.changes === 0 && evidencePath) {
+      await fs.promises.unlink(path.join(MODERATION_EVIDENCE_DIR, evidencePath))
+        .catch((error) => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+    }
+  } catch (error) {
+    if (evidencePath) {
+      await fs.promises.unlink(path.join(MODERATION_EVIDENCE_DIR, evidencePath))
+        .catch((cleanupError) => {
+          if (cleanupError.code !== 'ENOENT') {
+            console.error('[MODERATION] Could not clean duplicate evidence file.', {
+              name: cleanupError.name,
+            });
+          }
+        });
+    }
+    throw error;
+  }
+}
+
+async function cleanupModerationRetention() {
+  const now = Date.now();
+  const expiredModerationFiles = db.listExpiredModerationFiles(now);
+  for (const removedFile of expiredModerationFiles) {
+    if (typeof removedFile.removed_file_path === 'string' &&
+        PORTFOLIO_FILENAME_PATTERN.test(removedFile.removed_file_path)) {
+      await fs.promises.unlink(
+        path.join(UPLOADS_DIR, path.basename(removedFile.removed_file_path)),
+      ).catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+    }
+    db.clearRemovedModerationFile(removedFile.id);
+  }
+
+  const expiredSnapshots = db.listExpiredReportSnapshots(now);
+  for (const report of expiredSnapshots) {
+    if (report.evidence_path && /^evidence_[0-9a-f-]{36}\.jpg$/i.test(report.evidence_path)) {
+      await fs.promises.unlink(path.join(MODERATION_EVIDENCE_DIR, report.evidence_path))
+        .catch((error) => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+    }
+    db.purgeReportSnapshot(report.id, now);
+  }
+
+  const expiredPostFiles = db.listExpiredRemovedPostFiles(now);
+  for (const post of expiredPostFiles) {
+    if (/^[a-f0-9-]{36}\.jpg$/i.test(post.photo_filename)) {
+      await fs.promises.unlink(path.join(POST_UPLOADS_DIR, post.photo_filename))
+        .catch((error) => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+    }
+    db.markRemovedPostFilePurged(post.id, now);
+  }
+  const expiredAuditEntries = db.deleteOldModerationAudit(now);
+  if (expiredSnapshots.length || expiredPostFiles.length || expiredAuditEntries) {
+    console.info('[MODERATION] Retention cleanup completed.', {
+      snapshots: expiredSnapshots.length,
+      removedPostFiles: expiredPostFiles.length,
+      auditEntries: expiredAuditEntries,
+    });
   }
 }
 
@@ -617,7 +2233,147 @@ async function handleRequest(req, res) {
     return;
   }
 
+  if (pathname === '/find-expanding' && req.method === 'GET') {
+    if (hasCoordinateQuery(query)) {
+      throw new HttpError(405, 'Nearby search coordinates must be sent in a POST body.');
+    }
+    throw new HttpError(405, 'Use POST for nearby searches.');
+  }
+
+  if (pathname === '/find-expanding' && req.method === 'POST') {
+    const user = requireBrowseIdentity(req);
+    if (hasCoordinateQuery(query)) {
+      throw new HttpError(400, 'Coordinates must not be sent in the URL.');
+    }
+    if (!allowRadarSearch(radarRequestTimes, user.id)) {
+      throw new HttpError(429, RADAR_RATE_LIMIT_MESSAGE);
+    }
+    const body = await readJSON(req);
+    const { lat, lng } = parseCoordinates(body.latitude, body.longitude);
+    const start = body.start === undefined ? 50 : Number(body.start);
+    const max = body.max === undefined ? 200 : Number(body.max);
+    if (start !== 50 || max !== 200) {
+      throw new HttpError(400, 'Nearby search must expand from 50 m to a maximum of 200 m.');
+    }
+
+    const attempts = [];
+    let radius = start;
+    let found = [];
+    const now = Date.now();
+    const searchId = startRadarSearch(radarSearches, user.id, now);
+    const radarDevices = verifiedRadarDevices();
+    while (true) {
+      if (radius > 50 && !allowRadarContinuation(
+        radarSearches,
+        radarContinuationRequestTimes,
+        user.id,
+        radius,
+        searchId,
+        now,
+      )) {
+        throw new HttpError(429, RADAR_RATE_LIMIT_MESSAGE);
+      }
+      const nearby = getNearbyCreators({
+        requesterId: user.id,
+        requesterPosition: { lat, lng },
+        radius,
+        positions: availablePositions,
+        devices: radarDevices,
+        sessionId: req.session.id,
+        isBlockedBetween: (firstId, secondId) =>
+          db.areUsersBlocked(firstId, secondId),
+        now,
+      });
+      attempts.push({ radius, count: nearby.length });
+      if (nearby.length > 0) {
+        found = nearby;
+        break;
+      }
+      if (radius >= max) break;
+      radius = Math.min(radius * 2, max);
+    }
+
+    const hasNearby = found.length > 0;
+    const result = {
+      found: hasNearby,
+      radiusUsed: hasNearby ? radius : null,
+      photographers: found,
+      students: [],
+      attempts,
+    };
+    sendJSON(res, 200, result);
+    return;
+  }
+
   if (req.method === 'GET') {
+    if (pathname === '/api/app-version') {
+      sendJSON(res, 200, { version: APP_VERSION });
+      return;
+    }
+
+    if (pathname === '/api/settings') {
+      const user = requireSession(req);
+      const creator = db.findCreatorProfileByUserId(user.id);
+      sendJSON(res, 200, {
+        email: user.email || null,
+        emailVerified: isEmailVerified(user),
+        faceMatchOptIn: db.isFaceMatchOptedIn(user.id),
+        messagePolicy: creator?.message_policy || 'everyone',
+        notifications: db.getNotificationPreferences(user.id),
+        blockedUsers: db.listBlockedUsers(user.id),
+        supportEmail: SUPPORT_EMAIL,
+        appVersion: APP_VERSION,
+      });
+      return;
+    }
+
+    if (pathname === '/api/settings/notifications') {
+      const user = requireSession(req);
+      sendJSON(res, 200, { notifications: db.getNotificationPreferences(user.id) });
+      return;
+    }
+
+    if (pathname === '/api/settings/blocks') {
+      const user = requireSession(req);
+      sendJSON(res, 200, { blockedUsers: db.listBlockedUsers(user.id) });
+      return;
+    }
+
+    if (pathname === '/api/account/deletion-summary') {
+      const user = requireSession(req);
+      const futureBooking = db.hasFutureAcceptedBooking(user.id);
+      sendJSON(res, 200, {
+        canDelete: user.role !== 'admin' && !futureBooking,
+        hasAcceptedFutureBooking: futureBooking,
+        willDelete: [
+          'Your account and profile identities',
+          'Your posts, messages, and registered photo uploads',
+          'Your saved face data and active sessions',
+        ],
+        retainedEvidence:
+          'Account deletion does not delete copied report evidence. Open reports are retained for up to 12 months, dismissed reports for 30 days, and other resolved reports for 90 days.',
+        fileScope:
+          'Only files still registered to your account are included; older untracked files may remain.',
+      });
+      return;
+    }
+
+    if (pathname === '/home') {
+      if (!req.session) {
+        redirect(res, '/login');
+        return;
+      }
+      if (!Number.isSafeInteger(req.session.user.age_confirmed_at) ||
+          req.session.user.age_confirmed_at <= 0) {
+        redirect(res, '/confirm-age');
+        return;
+      }
+      if (!req.session.user.role) {
+        redirect(res, '/who-are-you');
+        return;
+      }
+    }
+
     if (pathname.startsWith('/assets/')) {
       let requestedAsset;
       try {
@@ -640,8 +2396,21 @@ async function handleRequest(req, res) {
       await sendFile(res, assetPath, assetTypes[path.extname(assetPath).toLowerCase()] || 'application/octet-stream');
       return;
     }
-    if (['/', '/index.html', '/login', '/register', '/role-select', '/home', '/client', '/photographer'].includes(pathname)) {
-      await sendFile(res, path.join(REACT_DIST_DIR, 'index.html'), 'text/html; charset=utf-8');
+    if ([
+      '/', '/index.html', '/login', '/register', '/forgot-password',
+      '/reset-password', '/add-email', '/verify-email', '/who-are-you', '/role-select',
+      '/home', '/first-post', '/creator-setup', '/settings', '/privacy-policy',
+      '/client', '/photographer',
+    ].includes(pathname)) {
+      const headers = pathname === '/reset-password'
+        ? { 'Referrer-Policy': 'no-referrer' }
+        : undefined;
+      await sendFile(
+        res,
+        path.join(REACT_DIST_DIR, 'index.html'),
+        'text/html; charset=utf-8',
+        headers
+      );
       return;
     }
     if (pathname === '/style.css') {
@@ -655,9 +2424,103 @@ async function handleRequest(req, res) {
     }
     if (pathname === '/admin') {
       if (!process.env.ADMIN_TOKEN) throw new HttpError(503, 'Admin access is not configured');
+      requireAdminAccess(req, '/admin');
       await sendFile(res, path.join(__dirname, 'admin.html'), 'text/html; charset=utf-8');
       return;
     }
+    if (pathname === '/admin/reports') {
+      requireAdminAccess(req, '/admin/reports', true);
+      const status = query.get('status');
+      const reason = query.get('reason');
+      if (status && !['open', 'dismissed', 'actioned', 'escalated'].includes(status)) {
+        throw new HttpError(400, 'Invalid report status filter.');
+      }
+      if (reason && !REPORT_REASONS.has(reason)) {
+        throw new HttpError(400, 'Invalid report reason filter.');
+      }
+      sendJSON(res, 200, { reports: db.listUserReports(status, reason) });
+      return;
+    }
+    if (pathname === '/admin/audit') {
+      requireAdminAccess(req, '/admin/audit', true);
+      sendJSON(res, 200, { entries: db.listModerationAudit() });
+      return;
+    }
+    const reportEvidenceMatch = pathname.match(
+      /^\/admin\/reports\/([0-9]+)\/evidence$/,
+    );
+    if (reportEvidenceMatch) {
+      const admin = requireAdminAccess(req, '/admin/reports/evidence', true);
+      const report = db.findUserReport(Number(reportEvidenceMatch[1]));
+      if (!report?.evidence_path ||
+          !/^evidence_[0-9a-f-]{36}\.jpg$/i.test(report.evidence_path)) {
+        throw new HttpError(404, 'Report evidence not found.');
+      }
+      const evidencePath = path.join(MODERATION_EVIDENCE_DIR, report.evidence_path);
+      if (!fs.existsSync(evidencePath)) throw new HttpError(404, 'Report evidence not found.');
+      const evidence = await fs.promises.readFile(evidencePath);
+      if (report.target_type === 'message') auditAdminMessageRead(admin, report);
+      res.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(evidence);
+      return;
+    }
+    const reportDetailMatch = pathname.match(/^\/admin\/reports\/([0-9]+)$/);
+    if (reportDetailMatch) {
+      const admin = requireAdminAccess(req, '/admin/reports/detail', true);
+      const report = db.findUserReport(Number(reportDetailMatch[1]));
+      if (!report) throw new HttpError(404, 'Report not found.');
+      let snapshot = null;
+      if (report.snapshot_json) {
+        try {
+          snapshot = JSON.parse(report.snapshot_json);
+        } catch (error) {
+          throw new Error('Stored moderation snapshot is invalid.', { cause: error });
+        }
+      }
+      if (report.target_type === 'message') auditAdminMessageRead(admin, report);
+      sendJSON(res, 200, {
+        report: {
+          id: report.id,
+          reporterId: report.reporter_id,
+          reporterName: report.reporter_display_name,
+          targetType: report.target_type,
+          targetId: report.target_id,
+          targetUserId: report.target_user_id,
+          targetName: report.target_display_name,
+          reason: report.reason,
+          status: report.status,
+          createdAt: report.created_at,
+          handledBy: report.handled_by,
+          handledAt: report.handled_at,
+          resolutionNote: report.resolution_note,
+          accountSuspended: db.isAccountSuspended(report.target_user_id),
+          snapshot,
+          snapshotPurged: report.snapshot_purged_at !== null,
+          evidenceUrl: report.evidence_path
+            ? `/admin/reports/${report.id}/evidence`
+            : null,
+        },
+      });
+      return;
+    }
+    if (pathname === '/api/registration/pending') {
+      db.deleteExpiredPendingRegistrations(Date.now());
+      const registration = getPendingRegistration(req);
+      if (!registration) {
+        throw new HttpError(401, 'Your registration has expired. Please start again.');
+      }
+      sendJSON(res, 200, {
+        ok: true,
+        email: registration.email,
+        expiresAt: registration.expires_at,
+      });
+      return;
+    }
+
     if (pathname === '/api/me' || pathname === '/api/session') {
       if (!req.session) {
         const status = pathname === '/api/session' ? 401 : 200;
@@ -667,7 +2530,7 @@ async function handleRequest(req, res) {
       sendJSON(res, 200, {
         authenticated: true,
         user: {
-          ...toPublicUser(req.session.user),
+          ...toAccountUser(req.session.user),
           hasReferenceImage: db.getReferenceImage(req.session.user.id) !== '',
           hasFaceId: db.getReferenceImage(req.session.user.id) !== '',
         },
@@ -675,121 +2538,240 @@ async function handleRequest(req, res) {
       return;
     }
 
-    if (pathname === '/devices') {
-      requireAdminToken(req);
-      sendJSON(res, 200, { devices: devices.map(publicDevice), searchLog });
+    if (pathname === '/api/posts' && req.method === 'GET') {
+      const user = requireSession(req);
+      sendJSON(res, 200, {
+        posts: db.listPosts(50, Date.now(), user.id).map((post) => ({
+          id: post.id,
+          identity: publicIdentity(post.identity_id),
+          caption: post.caption,
+          preset: post.preset,
+          createdAt: post.created_at,
+          photoUrl: `/api/posts/${post.id}/photo`,
+        })),
+      });
       return;
     }
-    if (pathname === '/admin/messages') {
-      requireAdminToken(req);
-      const recentMessages = messages.slice(-50).map((message) => {
-        const sender = getDevice(message.fromId);
-        const recipient = getDevice(message.toId);
+
+    if (pathname === '/api/feed' && req.method === 'GET') {
+      const user = requireBrowseIdentity(req);
+      const roleFilter = new URL(req.url, 'http://localhost').searchParams.get('role') ?? 'all';
+      if (!['all', 'creator', 'student'].includes(roleFilter)) {
+        throw new HttpError(400, 'Choose a valid feed role filter.');
+      }
+      const identityType = roleFilter === 'all'
+        ? null
+        : roleFilter === 'creator'
+          ? 'creator'
+          : 'personal';
+      const photos = db.listPosts(50, Date.now(), user.id, identityType).map((post) => {
+        const interactions = db.getPostInteractionSummary(
+          post.id,
+          user.id,
+          user.activeIdentityId,
+        );
         return {
-          fromName: message.senderName || sender?.spot || sender?.username || 'User',
-          senderName: message.senderName || sender?.spot || sender?.username || 'User',
-          fromRole: sender?.role || 'user',
-          toName: recipient?.spot || recipient?.username || 'User',
-          toRole: recipient?.role || 'user',
-          text: message.text,
-          time: message.time,
+          id: post.id,
+          type: 'photo',
+          identity: publicIdentity(post.identity_id),
+          caption: post.caption,
+          preset: post.preset,
+          createdAt: post.created_at,
+          photoUrl: `/api/posts/${post.id}/photo`,
+          likeCount: interactions?.like_count || 0,
+          viewerLiked: Boolean(interactions?.viewer_liked),
+          commentCount: interactions?.comment_count || 0,
         };
       });
-      sendJSON(res, 200, { messages: recentMessages });
+      const events = db.listCampusEvents(user.id, Date.now(), 50, identityType).map((event) => ({
+        id: event.id,
+        type: 'event',
+        identity: publicIdentity(event.identity_id),
+        title: event.title,
+        details: event.details,
+        startsAt: event.starts_at,
+        venue: event.venue,
+        createdAt: event.created_at,
+        goingCount: event.going_count,
+        viewerGoing: Boolean(event.viewer_going),
+      }));
+      const polls = db.listFeedPolls(user.id, Date.now(), 50, identityType).map((poll) => ({
+        id: poll.id,
+        type: 'poll',
+        identity: publicIdentity(poll.identity_id),
+        question: poll.question,
+        closesAt: poll.closes_at,
+        isOpen: poll.closes_at > Date.now(),
+        createdAt: poll.created_at,
+        viewerVoteOptionId: poll.viewer_vote,
+        options: poll.options.map((option) => ({
+          id: option.id,
+          label: option.label,
+          voteCount: option.vote_count,
+        })),
+      }));
+      const items = [...photos, ...events, ...polls]
+        .sort((left, right) =>
+          new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime())
+        .slice(0, 50);
+      sendJSON(res, 200, { items });
+      return;
+    }
+
+    if (pathname === '/api/profile/posts' && req.method === 'GET') {
+      const user = requireSession(req);
+      if (!user.activeIdentityId ||
+          !['personal', 'creator'].includes(user.activeIdentityType)) {
+        throw new HttpError(403, 'Choose a profile identity to view its posts.');
+      }
+      const posts = db.listPostsForIdentity(user.activeIdentityId, 50);
+      sendJSON(res, 200, {
+        count: db.countPostsForIdentity(user.activeIdentityId),
+        posts: posts.map((post) => ({
+          id: post.id,
+          identity: publicIdentity(post.identity_id),
+          caption: post.caption,
+          createdAt: post.created_at,
+          photoUrl: `/api/posts/${post.id}/photo`,
+        })),
+      });
+      return;
+    }
+
+    const postCommentsMatch = pathname.match(/^\/api\/posts\/([0-9]+)\/comments$/);
+    if (postCommentsMatch && req.method === 'GET') {
+      const user = requireBrowseIdentity(req);
+      const postId = Number(postCommentsMatch[1]);
+      const post = isValidId(postId) ? db.findPostById(postId) : null;
+      if (!post || post.removed_at !== null ||
+          db.isAccountSuspended(post.owner_id) ||
+          db.areUsersBlocked(user.id, post.owner_id)) {
+        throw new HttpError(404, 'Post not found.');
+      }
+      sendJSON(res, 200, {
+        comments: db.listPostComments(postId, user.id).map((comment) => ({
+          id: comment.id,
+          identity: publicIdentity(comment.actor_identity_id),
+          body: comment.body,
+          createdAt: comment.created_at,
+          canDelete: comment.account_id === user.id,
+        })),
+      });
+      return;
+    }
+
+    const postPhotoMatch = pathname.match(/^\/api\/posts\/([0-9]+)\/photo$/);
+    if (postPhotoMatch) {
+      const user = requireSession(req);
+      const postId = Number(postPhotoMatch[1]);
+      const post = isValidId(postId) ? db.findPostById(postId) : null;
+      if (!post || post.removed_at !== null ||
+          db.isAccountSuspended(post.owner_id) ||
+          db.areUsersBlocked(user.id, post.owner_id) ||
+          !/^[a-f0-9-]{36}\.jpg$/.test(post.photo_filename)) {
+        throw new HttpError(404, 'Post photo not found');
+      }
+      await sendFile(res, path.join(POST_UPLOADS_DIR, post.photo_filename), 'image/jpeg');
       return;
     }
 
     if (pathname === '/active-photographers') {
-      requireRole(req, 'client');
+      const requester = requireBrowseIdentity(req);
+      if (requester.role === 'admin') {
+        throw new HttpError(403, 'Admin accounts cannot use public Creator discovery.');
+      }
+      const radarDevices = verifiedRadarDevices();
       const now = Date.now();
       devices.forEach((device) => {
-        if (device.role === 'photographer' && device.online === true &&
-            now - device.lastSeen > 5 * 60 * 1000) {
-          device.online = false;
+        if (device.creatorProfileId && device.online === true &&
+            now - device.lastSeen > LOCATION_TTL_MS) {
+          removeAvailablePosition(device.userId);
         }
       });
-      const activePhotographers = devices
+      const activePhotographers = radarDevices
         .filter((device) =>
-          device.role === 'photographer' &&
+          device.creatorProfileId &&
+          device.emailVerified === true &&
           device.online === true &&
-          Number.isFinite(device.lat) &&
-          Number.isFinite(device.lng))
-        .map(({ userId, spot, lat, lng, accuracy, acceptBookings }) => ({
-          id: userId,
-          spot,
-          lat,
-          lng,
-          accuracy: Number.isFinite(accuracy) ? accuracy : null,
-          acceptBookings: acceptBookings === true,
+          device.available === true &&
+          availablePositions.has(device.userId) &&
+          canViewProfile(requester.id, device.creatorProfileId))
+        .map(({ creatorProfileId, businessName, category }) => ({
+          id: creatorProfileId,
+          businessName,
+          category,
+          photoUrl: `/photographer/${creatorProfileId}/photo`,
         }));
       sendJSON(res, 200, activePhotographers);
       return;
     }
 
     if (pathname === '/photos') {
-      const user = requireSession(req);
+      const user = requireBrowseIdentity(req);
       sendJSON(res, 200, {
-        photos: photos.map((photo) => ({
-          fileName: photo.fileName,
-          spot: photo.spot,
-          lat: photo.lat,
-          lng: photo.lng,
-          photographerId: photo.photographerId,
-          allowGeminiPhotoMatching:
-            getDevice(photo.photographerId)?.allowGeminiPhotoMatching === true,
-          time: photo.time,
-          locked: !photoUnlockedByClient(`/uploads/${photo.fileName}`, user.id),
-        })),
+        photos: db.listCreatorPhotosWithProfiles().flatMap((photo) => {
+          if (removedModerationFiles.has(photo.file_name) ||
+              db.isAccountSuspended(photo.owner_id) ||
+              !canViewProfile(user.id, photo.identity_id) ||
+              (user.activeIdentityType === 'creator' && photo.owner_id !== user.id)) {
+            return [];
+          }
+          return [{
+            fileName: photo.file_name,
+            creatorId: photo.identity_id,
+            businessName: photo.business_name,
+            category: photo.category,
+            creatorPhotoUrl: `/photographer/${photo.identity_id}/photo`,
+            time: photo.created_at,
+          }];
+        }),
       });
       return;
     }
 
     if (pathname === '/messages') {
-      const user = requireSession(req);
-      if (user.role === 'photographer') {
+      const user = requireMemberIdentity(req);
+      if (user.activeIdentityType === 'creator') {
         const photographerId = user.id;
+        const messages = db.listMessagesForUser(photographerId, 5000);
         const clientIds = new Set(messages
-          .filter((message) => message.toId === photographerId)
+          .filter((message) =>
+            message.toId === photographerId &&
+            isEmailVerified(db.findById(message.fromId)))
           .map((message) => message.fromId));
         const inbox = messages
           .filter((message) =>
             (message.toId === photographerId && clientIds.has(message.fromId)) ||
             (message.fromId === photographerId && clientIds.has(message.toId)))
           .slice(-500)
-          .map((message) => ({
-            ...message,
-            imageUrl: message.imageUrl || null,
-            locked: message.locked === true,
-            senderName: messageSenderName(message, getDevice(message.fromId)),
-          }));
+          .map((message) => publicMessage(message));
         sendJSON(res, 200, { messages: inbox });
         return;
       }
 
-      if (!query.has('theirId') && !query.has('photographerId')) {
+      if (!query.has('theirId') && !query.has('photographerId') &&
+          !query.has('creatorId') && !query.has('identityId')) {
         const conversations = new Map();
-        messages.forEach((message) => {
+        db.listMessagesForUser(user.id, 5000).forEach((message) => {
           if (message.fromId !== user.id && message.toId !== user.id) return;
-          const photographerId = message.fromId === user.id ? message.toId : message.fromId;
-          const photographer = db.findById(photographerId);
-          if (!photographer || photographer.role !== 'photographer') return;
-          const current = conversations.get(photographerId);
+          const peerAccountId = message.fromId === user.id ? message.toId : message.fromId;
+          const peerIdentityId = message.fromId === user.id
+            ? message.toIdentityId
+            : message.fromIdentityId;
+          const peerAccount = db.findById(peerAccountId);
+          const peerIdentity = db.findIdentityById(peerIdentityId);
+          if (!peerIdentity || !peerAccount || !isEmailVerified(peerAccount) ||
+              db.areUsersBlocked(user.id, peerAccountId)) return;
+          const current = conversations.get(peerIdentityId);
           if (!current || Number(message.id) > Number(current.lastMessage.id)) {
-            const photographerDevice = getDevice(photographerId);
-            conversations.set(photographerId, {
-              photographerId,
-              photographerName: messageSenderName(
-                { fromId: photographerId },
-                photographerDevice || photographer
-              ),
+            const identity = publicIdentity(peerIdentityId);
+            conversations.set(peerIdentityId, {
+              identityId: peerIdentityId,
+              identity,
+              creatorId: peerIdentity.identity_type === 'creator' ? peerIdentityId : null,
+              creator: identity,
               lastMessage: {
-                id: message.id,
-                fromId: message.fromId,
-                toId: message.toId,
-                text: message.text,
-                imageUrl: message.imageUrl || null,
-                time: message.time,
-                senderName: messageSenderName(message, getDevice(message.fromId)),
+                ...publicMessage(message),
               },
             });
           }
@@ -801,45 +2783,56 @@ async function handleRequest(req, res) {
         return;
       }
 
-      const theirId = Number(query.get('theirId') || query.get('photographerId'));
-      if (!isValidId(theirId) || theirId === user.id) {
+      if (query.has('identityId')) {
+        const identityId = Number(query.get('identityId'));
+        const peerIdentity = isValidId(identityId)
+          ? db.findIdentityById(identityId)
+          : null;
+        const peerAccount = peerIdentity && db.findById(peerIdentity.account_id);
+        if (!peerIdentity || !peerAccount || peerAccount.id === user.id ||
+            !isEmailVerified(peerAccount) ||
+            db.isAccountSuspended(peerAccount.id) ||
+            db.areUsersBlocked(user.id, peerAccount.id)) {
+          throw new HttpError(404, 'Conversation not found.');
+        }
+        const conversation = db.listMessagesBetween(user.id, peerAccount.id, 200)
+          .filter((message) =>
+            (message.fromIdentityId === user.activeIdentityId &&
+              message.toIdentityId === peerIdentity.id) ||
+            (message.fromIdentityId === peerIdentity.id &&
+              message.toIdentityId === user.activeIdentityId))
+          .map((message) => publicMessage(message));
+        sendJSON(res, 200, { messages: conversation });
+        return;
+      }
+
+      const creatorId = Number(query.get('creatorId') || query.get('theirId') ||
+        query.get('photographerId'));
+      const creatorProfile = isValidId(creatorId)
+        ? db.findCreatorProfileByIdentityId(creatorId)
+        : null;
+      const theirId = creatorProfile?.user_id;
+      if (!creatorProfile || theirId === user.id) {
         throw new HttpError(400, 'A valid conversation participant is required');
       }
       const recipient = db.findById(theirId);
-      if (!recipient || recipient.role !== 'photographer') {
-        throw new HttpError(404, 'Photographer not found');
+      if (!recipient ||
+          !isEmailVerified(recipient)) {
+        throw new HttpError(404, 'Creator not found');
       }
-      const conversation = messages
-        .filter((message) =>
-          (message.fromId === user.id && message.toId === theirId) ||
-          (message.fromId === theirId && message.toId === user.id))
-        .slice(-200)
-        .map((message) => ({
-          ...message,
-          imageUrl: message.imageUrl || null,
-          locked: message.locked === true &&
-            !photoUnlockedByClient(message.imageUrl, user.id),
-          senderName: messageSenderName(message, getDevice(message.fromId)),
-        }));
+      const conversation = db.listMessagesBetween(user.id, theirId, 200)
+        .map((message) => publicMessage(message));
       sendJSON(res, 200, { messages: conversation });
       return;
     }
 
     if (pathname === '/ai-matches') {
-      const client = requireRole(req, 'client');
-      const matches = messages
-        .filter((message) =>
-          message.aiMatch === true &&
-          message.toId === client.id &&
-          typeof message.imageUrl === 'string')
-        .slice(-50)
+      const client = requirePersonalIdentity(req);
+      const matches = db.listAiMatchMessages(client.id, 50)
         .map((message) => ({
           id: message.id,
-          photographerId: message.fromId,
-          photographerName: messageSenderName(message, getDevice(message.fromId)),
+          creator: publicIdentity(message.fromIdentityId),
           imageUrl: message.imageUrl,
-          locked: message.locked === true &&
-            !photoUnlockedByClient(message.imageUrl, client.id),
           text: message.text,
           time: message.time,
         }));
@@ -849,62 +2842,78 @@ async function handleRequest(req, res) {
 
     const photographerProfileMatch = pathname.match(/^\/photographer\/([0-9]+)\/profile$/);
     if (photographerProfileMatch) {
-      requireSession(req);
-      const photographerId = Number(photographerProfileMatch[1]);
-      if (!isValidId(photographerId)) {
-        throw new HttpError(400, 'A valid photographerId is required');
+      const requester = requireBrowseIdentity(req);
+      const creatorId = Number(photographerProfileMatch[1]);
+      if (!isValidId(creatorId)) {
+        throw new HttpError(400, 'A valid creatorId is required');
       }
-      const photographerUser = db.findById(photographerId);
-      if (!photographerUser || photographerUser.role !== 'photographer') {
-        throw new HttpError(404, 'Photographer not found');
+      const creator = db.findCreatorProfileByIdentityId(creatorId);
+      const creatorUser = creator && db.findById(creator.user_id);
+      if (!creator || !isEmailVerified(creatorUser) ||
+          db.isAccountSuspended(creator.user_id) ||
+          !canViewProfile(requester.id, creatorId)) {
+        throw new HttpError(404, 'Creator not found');
       }
-      const device = getDevice(photographerId);
       sendJSON(res, 200, {
-        photographer: {
-          id: photographerUser.id,
-          username: photographerUser.username,
-          spot: photographerUser.spot || photographerUser.username,
-          bio: photographerUser.bio || '',
-          verified: photographerUser.verified === 1,
-          hourlyRate: Number(photographerUser.hourly_rate) || 0,
-          acceptBookings: photographerUser.accept_bookings === 1,
-          hasProfilePhoto: photographerUser.has_profile_photo === 1,
-          profilePhotoUrl: photographerUser.has_profile_photo === 1
-            ? `/photographer/${photographerUser.id}/photo`
-            : null,
-          online: device ? device.online === true : false,
-          phone: photographerUser.phone || '',
-        },
+        creator: publicIdentity(creator.identity_id),
       });
       return;
     }
 
     const photographerPhotoMatch = pathname.match(/^\/photographer\/([0-9]+)\/photo$/);
     if (photographerPhotoMatch) {
-      requireSession(req);
-      const photographerId = Number(photographerPhotoMatch[1]);
-      const photo = isValidId(photographerId) ? db.getProfilePhoto(photographerId) : '';
-      const parsed = parseImageDataUrl(photo);
-      if (!parsed) throw new HttpError(404, 'Profile photo not found');
+      const requester = requireBrowseIdentity(req);
+      const creatorId = Number(photographerPhotoMatch[1]);
+      const creator = isValidId(creatorId)
+        ? db.findCreatorProfileByIdentityId(creatorId)
+        : null;
+      const photo = creator && !db.isAccountSuspended(creator.user_id) &&
+          canViewProfile(requester.id, creatorId)
+        ? await readAvatarValue(creator.profile_photo, UPLOADS_DIR)
+        : null;
+      if (!photo) throw new HttpError(404, 'Profile photo not found');
       res.writeHead(200, {
-        'Content-Type': parsed.mimeType,
+        'Content-Type': 'image/jpeg',
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
       });
-      res.end(parsed.data);
+      res.end(photo);
+      return;
+    }
+
+    const identityPhotoMatch = pathname.match(/^\/identity\/([0-9]+)\/photo$/);
+    if (identityPhotoMatch) {
+      const requester = requireSession(req);
+      const identityId = Number(identityPhotoMatch[1]);
+      const identity = isValidId(identityId) ? db.findIdentityById(identityId) : null;
+      if (!identity || identity.identity_type !== 'personal' ||
+          db.isAccountSuspended(identity.account_id) ||
+          identity.account_id !== requester.id) {
+        throw new HttpError(404, 'Profile photo not found');
+      }
+      const photo = await readAvatarValue(identity.profile_photo, UPLOADS_DIR);
+      if (!photo) throw new HttpError(404, 'Profile photo not found');
+      res.writeHead(200, {
+        'Content-Type': 'image/jpeg',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(photo);
       return;
     }
 
     if (pathname === '/bookings') {
-      const user = requireSession(req);
-      const bookings = user.role === 'photographer'
+      const user = requireMemberIdentity(req);
+      const bookings = user.activeIdentityType === 'creator'
         ? db.listBookingsForPhotographer(user.id).map((row) => ({
             ...publicBooking(row),
             clientName: row.client_spot || row.client_username || 'Client',
+            clientUsername: row.client_username,
           }))
         : db.listBookingsForClient(user.id).map((row) => ({
             ...publicBooking(row),
             photographerName: row.photographer_spot || row.photographer_username || 'Photographer',
+            photographerUsername: row.photographer_username,
           }));
       sendJSON(res, 200, { bookings });
       return;
@@ -912,62 +2921,65 @@ async function handleRequest(req, res) {
 
     const photographerMatch = pathname.match(/^\/photographer\/([0-9]+)$/);
     if (photographerMatch) {
-      requireRole(req, 'client');
-      const photographerId = Number(photographerMatch[1]);
-      const photographer = getDevice(photographerId);
-      if (!photographer || photographer.role !== 'photographer' || !photographer.online) {
-        throw new HttpError(404, 'Online photographer not found');
+      const requester = requireBrowseIdentity(req);
+      const creatorId = Number(photographerMatch[1]);
+      const creatorProfile = isValidId(creatorId)
+        ? db.findCreatorProfileByIdentityId(creatorId)
+        : null;
+      const creatorDevice = creatorProfile && getDevice(creatorProfile.user_id);
+      if (!creatorProfile || db.isAccountSuspended(creatorProfile.user_id) ||
+          !canViewProfile(requester.id, creatorId) ||
+          !creatorDevice ||
+          creatorDevice.available !== true ||
+          !availablePositions.has(creatorProfile.user_id)) {
+        throw new HttpError(404, 'Online creator not found');
       }
       sendJSON(res, 200, {
-        photographer: {
-          id: photographer.userId,
-          spot: photographer.spot,
-          bio: photographer.bio || '',
-          verified: photographer.verified === true,
-          allowGeminiPhotoMatching: photographer.allowGeminiPhotoMatching === true,
-          lat: photographer.lat,
-          lng: photographer.lng,
-          online: photographer.online,
-        },
+        creator: publicIdentity(creatorId),
       });
       return;
     }
 
     if (pathname.startsWith('/uploads/')) {
-      if (!req.session) {
-        throw new HttpError(403, 'Please log in to view uploaded photos');
-      }
-      const user = requireSession(req);
+      const user = requireBrowseIdentity(req);
       const fileName = pathname.slice('/uploads/'.length);
-      if (!/^photo_[0-9]+\.jpg$/.test(fileName)) {
+      if (!PORTFOLIO_FILENAME_PATTERN.test(fileName)) {
         throw new HttpError(404, 'Photo not found');
       }
-      const photo = photos.find((candidate) => candidate.fileName === fileName);
-      const chatOwnerId = chatUploadFileNames.get(fileName);
+      const photo = db.findCreatorPhotoByFileName(fileName);
+      const chatUpload = db.findChatUploadByFileName(fileName);
+      const chatOwnerId = chatUpload?.owner_id;
       const imageUrl = `/uploads/${fileName}`;
-      const relatedChat = messages.some((message) =>
-        message.imageUrl === imageUrl &&
-        (message.fromId === user.id || message.toId === user.id));
+      if (removedModerationFiles.has(fileName)) {
+        throw new HttpError(404, 'Photo not found');
+      }
+      const imageMessages = db.listMessagesWithImageForUser(imageUrl, user.id);
+      const relatedChat = imageMessages.length > 0;
+      const accessibleChat = imageMessages.some((message) => {
+        const otherUserId = message.fromId === user.id
+          ? message.toId
+          : message.fromId;
+        return !db.areUsersBlocked(user.id, otherUserId);
+      });
       if (!photo && chatOwnerId !== user.id && !relatedChat) {
         throw new HttpError(404, 'Photo not found');
       }
-
-      const isPhotographerOwner = photo &&
-        user.role === 'photographer' && photo.photographerId === user.id;
-      const isClientUnlocked = photo &&
-        user.role === 'client' && photoUnlockedByClient(imageUrl, user.id);
-      const isChatUploadOwner = chatOwnerId === user.id;
-      if (photo && !isPhotographerOwner && !isClientUnlocked) {
-        const image = await fs.promises.readFile(path.join(UPLOADS_DIR, fileName));
-        const preview = await sharp(image).blur(20).jpeg({ quality: 72 }).toBuffer();
-        res.writeHead(200, {
-          'Content-Type': 'image/jpeg',
-          'Cache-Control': 'no-store',
-          'X-Content-Type-Options': 'nosniff',
-        });
-        res.end(preview);
-        return;
+      if ((photo && !canViewProfile(user.id, photo.identity_id)) ||
+          (chatOwnerId !== undefined &&
+            db.areUsersBlocked(user.id, chatOwnerId)) ||
+          (relatedChat && !accessibleChat)) {
+        throw new HttpError(404, 'Photo not found');
       }
+      if (photo &&
+          user.activeIdentityType !== 'personal' &&
+          !(user.activeIdentityType === 'creator' && photo.owner_id === user.id)) {
+        throw new HttpError(404, 'Photo not found');
+      }
+      if ((chatOwnerId !== undefined || relatedChat) && !isEmailVerified(user)) {
+        throw new HttpError(403, 'Verify your email to view chat attachments.');
+      }
+
+      const isChatUploadOwner = chatOwnerId === user.id;
       if (!photo && !isChatUploadOwner && !relatedChat) {
         throw new HttpError(404, 'Photo not found');
       }
@@ -975,101 +2987,74 @@ async function handleRequest(req, res) {
       return;
     }
 
-    if (pathname === '/find-expanding') {
-      requireRole(req, 'client');
-      const { lat, lng } = parseCoordinates(query.get('lat'), query.get('lng'));
-      const start = query.has('start') ? Number(query.get('start')) : 50;
-      const max = query.has('max') ? Number(query.get('max')) : 5000;
-      if (!Number.isFinite(start) || start <= 0 ||
-          !Number.isFinite(max) || max <= 0 || start > max || max > 1000000) {
-        throw new HttpError(400, 'start and max must be positive radii, with start no greater than max');
-      }
-
-      const attempts = [];
-      let radius = start;
-      let found = [];
-      while (true) {
-        const nearby = devices
-          .filter((device) => device.role === 'photographer' && device.online)
-          .map((device) => ({
-            id: device.userId,
-            spot: device.spot,
-            bio: device.bio || '',
-            verified: device.verified === true,
-            allowGeminiPhotoMatching: device.allowGeminiPhotoMatching === true,
-            hourlyRate: Number(device.hourlyRate) || 0,
-            acceptBookings: device.acceptBookings === true,
-            hasProfilePhoto: device.hasProfilePhoto === true,
-            lat: device.lat,
-            lng: device.lng,
-            exactDistance: haversineDistance({ lat, lng }, device),
-          }))
-          .filter((photographer) => photographer.exactDistance <= radius)
-          .sort((a, b) => a.exactDistance - b.exactDistance)
-          .map(({ exactDistance, ...photographer }) => ({
-            ...photographer,
-            distance: Math.round(exactDistance),
-          }));
-        attempts.push({ radius, count: nearby.length });
-        if (nearby.length > 0) {
-          found = nearby;
-          break;
-        }
-        if (radius >= max) break;
-        radius = Math.min(radius * 2, max);
-      }
-
-      const result = {
-        found: found.length > 0,
-        radiusUsed: found.length > 0 ? radius : null,
-        photographers: found,
-        attempts,
-      };
-      searchLog.unshift({
-        time: new Date().toLocaleTimeString(),
-        from: { lat, lng },
-        ...result,
-      });
-      if (searchLog.length > 100) searchLog.length = 100;
-      sendJSON(res, 200, result);
-      return;
-    }
   }
 
   if (req.method === 'POST' && pathname === '/register') {
+    if (req.session) {
+      throw new HttpError(409, 'Log out before creating another account.');
+    }
     const ip = requestIp(req);
     if (!takeRateLimit(registerRequestTimes, ip, MAX_REGISTER_REQUESTS, RATE_WINDOW_MS)) {
       throw new HttpError(429, 'Too many registration attempts. Try again later.');
     }
+    if (!emailVerificationSecretConfigured()) {
+      throw new HttpError(
+        503,
+        'Email verification is not configured. Set EMAIL_VERIFICATION_HMAC_KEY in .env.',
+      );
+    }
     const body = await readJSON(req);
+    if (body.ageConsent !== true) {
+      throw new HttpError(400, 'Confirm that you are 18 or older to create an account.');
+    }
     const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+    const email = normalizeEmail(body.email);
     const password = body.password;
-    const role = body.role;
-    const spot = typeof body.spot === 'string' ? body.spot.trim().slice(0, 120) : '';
-    const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 40) : '';
+    const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
     if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
       throw new HttpError(400, 'Username must be 3–32 lowercase letters, numbers, dots, underscores, or hyphens.');
+    }
+    if (!isValidEmail(email)) {
+      throw new HttpError(400, 'Enter a valid email address.');
     }
     if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
       throw new HttpError(400, 'Password must be between 8 and 128 characters.');
     }
-    if (role !== 'photographer' && role !== 'client') {
-      throw new HttpError(400, 'Choose Photographer or Client.');
+    if (body.phone !== undefined && typeof body.phone !== 'string') {
+      throw new HttpError(400, 'Phone must be a string.');
     }
+    if (!isValidPhone(phone)) {
+      throw new HttpError(400, 'Phone must contain 7 to 15 digits and use only common phone-number punctuation.');
+    }
+    if (body.role !== undefined) {
+      throw new HttpError(400, 'Choose your role after creating your account.');
+    }
+    if (db.findByUsername(username)) {
+      throw new HttpError(409, 'That username is already taken.');
+    }
+
+    const passwordHash = await hashPassword(password);
+    const token = crypto.randomBytes(32).toString('base64url');
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    const timestamp = Date.now();
+    db.deleteExpiredPendingRegistrations(timestamp);
+    const existingEmail = Boolean(db.findByEmail(email));
     try {
-      const passwordHash = await hashPassword(password);
-      const userId = db.insertUser({
+      db.upsertPendingRegistration({
+        email,
         username,
         password_hash: passwordHash,
-        role,
-        spot: spot || username,
         phone,
-      });
-      const user = db.findById(Number(userId));
-      createSession(res, user, false);
-      sendJSON(res, 201, {
-        ok: true,
-        redirect: '/home',
+        flow_token_hash: tokenHash,
+        existing_email: existingEmail ? 1 : 0,
+        age_confirmed_at: timestamp,
+        code_hash: null,
+        salt: null,
+        code_expires_at: null,
+        attempts: 0,
+        last_sent_at: null,
+        expires_at: timestamp + PENDING_REGISTRATION_TTL_MS,
+        created_at: timestamp,
       });
     } catch (error) {
       if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
@@ -1077,6 +3062,472 @@ async function handleRequest(req, res) {
       }
       throw error;
     }
+    setPendingRegistrationCookie(res, token);
+    const registration = db.findPendingRegistrationByFlowTokenHash(tokenHash);
+    if (!registration) throw new Error('Pending registration could not be loaded.');
+    try {
+      await emailVerification.sendPendingRegistrationCode(registration, ip);
+    } catch (error) {
+      if (error instanceof EmailVerificationError &&
+          ['EMAIL_SEND_RATE_LIMITED', 'EMAIL_RESEND_COOLDOWN'].includes(error.code)) {
+        sendJSON(res, 202, {
+          ok: true,
+          redirect: '/verify-email',
+          verificationEmailMessage: 'If this address can be used, check your inbox for next steps.',
+          resendCooldownSeconds: 60,
+        });
+        return;
+      }
+      if (existingEmail && process.env.NODE_ENV === 'development' &&
+          error instanceof EmailServiceError && error.code === 'EMAIL_NOT_CONFIGURED') {
+        sendJSON(res, 202, {
+          ok: true,
+          redirect: '/verify-email',
+          verificationEmailMessage: 'If this address can be used, check your inbox for next steps.',
+          resendCooldownSeconds: 60,
+        });
+        return;
+      }
+      const failure = emailVerificationFailure(error);
+      if (!failure) throw error;
+      sendJSON(res, failure.status, {
+        ok: false,
+        error: 'We could not send email instructions. Please try again later.',
+      });
+      return;
+    }
+
+    sendJSON(res, 202, {
+      ok: true,
+      redirect: '/verify-email',
+      verificationEmailMessage: 'If this address can be used, check your inbox for next steps.',
+      resendCooldownSeconds: 60,
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/role') {
+    const user = requireSession(req);
+    requireVerifiedEmail(user);
+    if (user.role === 'admin') {
+      throw new HttpError(403, 'Admin accounts cannot select a user role.');
+    }
+    if (user.role !== null) {
+      throw new HttpError(409, 'Your role has already been selected.');
+    }
+
+    const body = await readJSON(req);
+    if (body.role !== 'student' && body.role !== 'creator') {
+      throw new HttpError(400, 'Role must be student or creator.');
+    }
+
+    const storedRole = body.role === 'student' ? 'client' : 'photographer';
+    if (db.setUserRole(user.id, storedRole) !== 1) {
+      throw new HttpError(409, 'Your role could not be saved.');
+    }
+
+    sendJSON(res, 200, {
+      ok: true,
+      user: toAccountUser(db.findSession(req.session.id)?.user),
+      next: body.role === 'creator' ? 'creator-setup' : 'personal-profile',
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/creator-profile') {
+    const user = requireVerifiedEmail(requireSession(req));
+    if (user.role === 'admin' || user.role === null) {
+      throw new HttpError(403, 'Choose Student or Digital Creator before creator setup.');
+    }
+    const body = await readJSON(req, MAX_PROFILE_PHOTO_BYTES);
+    const profileName = normalizeProfileDisplayName(body.businessName);
+    const { businessName, key: businessNameKey } =
+      normalizeCreatorBusinessName(profileName);
+    const existing = db.findCreatorProfileByUserId(user.id);
+    const category = normalizeCreatorCategory(body.category, existing?.category || '');
+    const bio = body.bio === undefined
+      ? (existing?.bio || '')
+      : typeof body.bio === 'string'
+        ? body.bio.trim()
+        : null;
+    if (bio === null || bio.length > 500) {
+      throw new HttpError(400, 'Bio must be text no longer than 500 characters.');
+    }
+    const hourlyRateMinor = parseHourlyRateMinor(body, existing?.hourly_rate ?? null);
+    const gear = JSON.stringify(parseCreatorGear(body.gear, existing?.gear || '[]'));
+    let acceptBookings = existing?.accept_bookings === 1;
+    if (body.acceptBookings !== undefined) {
+      if (typeof body.acceptBookings !== 'boolean') {
+        throw new HttpError(400, 'acceptBookings must be a boolean.');
+      }
+      acceptBookings = body.acceptBookings;
+    }
+    if (acceptBookings && hourlyRateMinor === null) {
+      throw new HttpError(400, 'Set an hourly price before accepting bookings.');
+    }
+    let profilePhoto = existing?.profile_photo || '';
+    if (body.profilePhoto !== undefined) {
+      profilePhoto = await storeAvatarPhoto(body.profilePhoto);
+    }
+    if (!profilePhoto) {
+      throw new HttpError(400, 'A Creator profile photo is required.');
+    }
+    let creatorProfile;
+    try {
+      creatorProfile = db.saveCreatorProfile({
+        user_id: user.id,
+        business_name: businessName,
+        business_name_key: businessNameKey,
+        profile_photo: profilePhoto,
+        category,
+        bio,
+        hourly_rate: hourlyRateMinor,
+        accept_bookings: acceptBookings ? 1 : 0,
+        gear,
+      });
+    } catch (error) {
+      if (error.code === 'PROFILE_NAME_DAILY_LIMIT') {
+        throw new HttpError(
+          429,
+          'You can change your display name up to 3 times per UTC day. Try again tomorrow.',
+        );
+      }
+      if (error.code === 'SQLITE_CONSTRAINT_UNIQUE' &&
+          String(error.message).includes('business_name_key')) {
+        throw new HttpError(409, 'That business name is already in use.');
+      }
+      throw error;
+    }
+    if (!creatorProfile ||
+        db.setSessionIdentity(req.session.id, user.id, creatorProfile.identity_id) !== 1) {
+      throw new Error('Creator profile could not be activated for this session.');
+    }
+    removeStudentPosition(user.id);
+
+    const device = getDevice(user.id);
+    if (device) {
+      device.creatorProfileId = creatorProfile.identity_id;
+      device.businessName = creatorProfile.business_name;
+      device.category = creatorProfile.category;
+      device.hasProfilePhoto = true;
+      device.hourlyRate = creatorProfile.hourly_rate
+        ? creatorProfile.hourly_rate / 100
+        : 0;
+      device.acceptBookings = creatorProfile.accept_bookings === 1 &&
+        Number.isSafeInteger(creatorProfile.hourly_rate) &&
+        creatorProfile.hourly_rate > 0;
+      if (!existing) {
+        device.available = false;
+        device.online = false;
+        removeAvailablePosition(user.id);
+      }
+    }
+    broadcastRadarUpdates();
+    sendJSON(res, 200, {
+      ok: true,
+      creator: publicIdentity(creatorProfile.identity_id),
+      activeIdentity: {
+        id: creatorProfile.identity_id,
+        type: 'creator',
+      },
+      available: device?.available === true,
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/creator-profile/name-availability') {
+    const user = requireVerifiedEmail(requireSession(req));
+    if (user.role === 'admin' || user.role === null) {
+      throw new HttpError(403, 'Choose Student or Digital Creator before creator setup.');
+    }
+    const accountAllowed = takeRateLimit(
+      creatorNameCheckTimes,
+      `user:${user.id}`,
+      CREATOR_NAME_CHECK_LIMIT,
+      CREATOR_NAME_CHECK_WINDOW_MS,
+    );
+    const ipAllowed = takeRateLimit(
+      creatorNameCheckTimes,
+      `ip:${requestIp(req)}`,
+      CREATOR_NAME_CHECK_LIMIT,
+      CREATOR_NAME_CHECK_WINDOW_MS,
+    );
+    if (!accountAllowed || !ipAllowed) {
+      throw new HttpError(429, 'Too many business-name checks. Try again shortly.');
+    }
+    const body = await readJSON(req);
+    sendJSON(res, 200, {
+      ok: true,
+      available: creatorBusinessNameAvailable(
+        body.businessName,
+        user.id,
+        (key, userId) => db.isCreatorBusinessNameAvailable(key, userId),
+      ),
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/creator-profile/bookings') {
+    const user = requireActiveCreator(req);
+    const body = await readJSON(req);
+    if (typeof body.acceptBookings !== 'boolean') {
+      throw new HttpError(400, 'acceptBookings must be a boolean.');
+    }
+    const creatorProfile = db.findCreatorProfileByUserId(user.id);
+    if (!creatorProfile) {
+      throw new HttpError(409, 'Complete Creator setup before changing bookings.');
+    }
+    if (body.acceptBookings &&
+        (!Number.isSafeInteger(creatorProfile.hourly_rate) ||
+          creatorProfile.hourly_rate < 1)) {
+      throw new HttpError(400, 'Set an hourly price before accepting bookings.');
+    }
+    if (db.updateCreatorBookingAcceptance(user.id, body.acceptBookings) !== 1) {
+      throw new Error('Creator booking settings could not be saved.');
+    }
+    const device = getDevice(user.id);
+    if (device) device.acceptBookings = body.acceptBookings;
+    sendJSON(res, 200, { ok: true, acceptBookings: body.acceptBookings });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/identity') {
+    const user = requireSession(req);
+    if (!user.role || user.role === 'admin') {
+      throw new HttpError(403, 'This account cannot switch profile identities.');
+    }
+    const body = await readJSON(req);
+    if (body.identityType !== 'personal' && body.identityType !== 'creator') {
+      throw new HttpError(400, 'identityType must be personal or creator.');
+    }
+    if (body.identityType === 'creator') requireVerifiedEmail(user);
+    const identity = body.identityType === 'personal'
+      ? db.findPersonalIdentityByAccountId(user.id)
+      : db.findCreatorProfileByUserId(user.id);
+    if (!identity) {
+      throw new HttpError(409, 'Complete Creator setup before switching to Creator.');
+    }
+    const identityId = body.identityType === 'personal'
+      ? identity.id
+      : identity.identity_id;
+    const identityChanged = user.activeIdentityId !== identityId;
+    if (db.setSessionIdentity(req.session.id, user.id, identityId) !== 1) {
+      throw new HttpError(409, 'The requested profile identity is unavailable.');
+    }
+    if (identityChanged) {
+      removeStudentPosition(user.id);
+      if (body.identityType === 'personal' &&
+          user.activeIdentityType === 'creator') {
+        resetCreatorLocationForPersonalSwitch({
+          userId: user.id,
+          sessionId: req.session.id,
+          devices,
+          availablePositions,
+          socketsByUserId,
+          io,
+          radarSearches,
+          radarContinuationRequestTimes,
+          disconnectSessionSockets,
+          broadcastRadarUpdates,
+        });
+      } else {
+        disconnectSessionSockets(req.session.id);
+        for (const [searchId, search] of radarSearches) {
+          if (search.userId === user.id) radarSearches.delete(searchId);
+        }
+        radarContinuationRequestTimes.delete(user.id);
+      }
+    }
+    const activeIdentity = publicIdentity(identityId);
+    sendJSON(res, 200, {
+      ok: true,
+      activeIdentity,
+      available: getDevice(user.id)?.available === true,
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/email-verification/resend') {
+    if (!req.session) {
+      if (!emailVerificationSecretConfigured()) {
+        throw new HttpError(503, 'Email verification is not configured. Please try again later.');
+      }
+      db.deleteExpiredPendingRegistrations(Date.now());
+      const registration = getPendingRegistration(req);
+      if (!registration) {
+        throw new HttpError(401, 'Your registration has expired. Please start again.');
+      }
+      if (!Number.isSafeInteger(registration.age_confirmed_at) ||
+          registration.age_confirmed_at <= 0) {
+        throw new HttpError(
+          409,
+          'This registration needs age confirmation. Please create a new account request.',
+        );
+      }
+      try {
+        await emailVerification.sendPendingRegistrationCode(registration, requestIp(req));
+      } catch (error) {
+        if (registration.existing_email === 1 &&
+            process.env.NODE_ENV === 'development' &&
+            error instanceof EmailServiceError &&
+            error.code === 'EMAIL_NOT_CONFIGURED') {
+          sendJSON(res, 200, {
+            ok: true,
+            emailVerified: false,
+            cooldownSeconds: 60,
+            message: 'If this address can be used, check your inbox for next steps.',
+          });
+          return;
+        }
+        if (!respondEmailVerificationError(res, error)) throw error;
+        return;
+      }
+      sendJSON(res, 200, {
+        ok: true,
+        emailVerified: false,
+        cooldownSeconds: 60,
+        message: 'If this address can be used, check your inbox for next steps.',
+      });
+      return;
+    }
+
+    const user = requireSession(req);
+    if (!user.email) throw new HttpError(409, 'Add an email address before verifying it.');
+    if (isEmailVerified(user)) {
+      sendJSON(res, 200, { ok: true, emailVerified: true, cooldownSeconds: 0 });
+      return;
+    }
+    try {
+      const result = await emailVerification.sendCode(user, requestIp(req));
+      sendJSON(res, 200, {
+        ok: true,
+        emailVerified: false,
+        cooldownSeconds: result.cooldownSeconds,
+      });
+    } catch (error) {
+      if (!respondEmailVerificationError(res, error)) throw error;
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/email-verification/verify') {
+    const body = await readJSON(req);
+    if (!req.session) {
+      if (!emailVerificationSecretConfigured()) {
+        throw new HttpError(503, 'Email verification is not configured. Please try again later.');
+      }
+      const registration = getPendingRegistration(req);
+      if (!registration) {
+        throw new HttpError(401, 'Your registration has expired. Please start again.');
+      }
+      try {
+        const userId = await emailVerification.verifyPendingRegistration(
+          parseCookies(req.headers.cookie)[REGISTRATION_COOKIE],
+          body.code,
+        );
+        const user = db.findById(userId);
+        if (!user) throw new Error('Verified registration user could not be loaded.');
+        createSession(res, user, false);
+        clearPendingRegistrationCookie(res);
+        sendJSON(res, 200, {
+          ok: true,
+          emailVerified: true,
+          registered: true,
+          redirect: '/who-are-you',
+        });
+      } catch (error) {
+        if (error instanceof EmailVerificationError) {
+          const failure = emailVerificationFailure(error);
+          if (!failure) throw error;
+          sendJSON(res, error.code === 'EMAIL_CODE_ATTEMPTS_EXCEEDED' ? 429 : failure.status, {
+            ok: false,
+            error: error.code === 'EMAIL_CODE_ATTEMPTS_EXCEEDED'
+              ? 'Too many incorrect attempts. Request a new code.'
+              : 'That code is invalid or expired. Request a new code or start again.',
+          });
+          return;
+        }
+        throw error;
+      }
+      return;
+    }
+
+    const user = requireSession(req);
+    if (!user.email) throw new HttpError(409, 'Add an email address before verifying it.');
+    if (isEmailVerified(user)) {
+      sendJSON(res, 200, { ok: true, emailVerified: true });
+      return;
+    }
+    try {
+      await emailVerification.verifyCode(user.id, body.code);
+    } catch (error) {
+      if (!respondEmailVerificationError(res, error)) throw error;
+      return;
+    }
+
+    const device = getDevice(user.id);
+    if (device) device.emailVerified = true;
+    broadcastRadarUpdates();
+    sendJSON(res, 200, { ok: true, emailVerified: true });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/registration/email') {
+    if (req.session) throw new HttpError(409, 'This registration flow has already completed.');
+    if (!emailVerificationSecretConfigured()) {
+      throw new HttpError(503, 'Email verification is not configured. Please try again later.');
+    }
+    const registration = getPendingRegistration(req);
+    if (!registration) {
+      throw new HttpError(401, 'Your registration has expired. Please start again.');
+    }
+    const body = await readJSON(req);
+    const email = normalizeEmail(body.email);
+    if (!isValidEmail(email)) throw new HttpError(400, 'Enter a valid email address.');
+    if (email === registration.email.toLowerCase()) {
+      throw new HttpError(400, 'Enter a different email address.');
+    }
+    try {
+      await emailVerification.changePendingRegistrationEmail(
+        registration,
+        email,
+        requestIp(req),
+      );
+    } catch (error) {
+      if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+        throw new HttpError(409, 'That email address cannot be used.');
+      }
+      if (error instanceof EmailVerificationError &&
+          ['EMAIL_SEND_RATE_LIMITED', 'EMAIL_RESEND_COOLDOWN'].includes(error.code)) {
+        if (!respondEmailVerificationError(res, error)) throw error;
+        return;
+      }
+      if (getPendingRegistration(req)?.existing_email === 1 &&
+          process.env.NODE_ENV === 'development' &&
+          error instanceof EmailServiceError &&
+          error.code === 'EMAIL_NOT_CONFIGURED') {
+        sendJSON(res, 200, {
+          ok: true,
+          emailChanged: true,
+          cooldownSeconds: 60,
+          message: 'If this address can be used, check your inbox for next steps.',
+        });
+        return;
+      }
+      const failure = emailVerificationFailure(error);
+      if (!failure) throw error;
+      sendJSON(res, failure.status, {
+        ok: false,
+        error: 'We could not send email instructions. Please try again later.',
+      });
+      return;
+    }
+    sendJSON(res, 200, {
+      ok: true,
+      emailChanged: true,
+      cooldownSeconds: 60,
+      message: 'If this address can be used, check your inbox for next steps.',
+    });
     return;
   }
 
@@ -1086,22 +3537,75 @@ async function handleRequest(req, res) {
       throw new HttpError(429, 'Too many login attempts. Try again later.');
     }
     const body = await readJSON(req);
-    const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+    const identifier = typeof body.username === 'string'
+      ? body.username.trim().toLowerCase()
+      : '';
+    const identifierKey = crypto.createHash('sha256').update(identifier).digest('hex');
+    if (!takeRateLimit(
+      loginIdentifierRequestTimes,
+      identifierKey,
+      MAX_LOGIN_IDENTIFIER_REQUESTS,
+      RATE_WINDOW_MS,
+    )) {
+      throw new HttpError(429, 'Too many login attempts. Try again later.');
+    }
     const password = body.password;
-    if (typeof password !== 'string' || password.length > 128) {
-      throw new HttpError(400, 'Invalid username or password.');
+    if (typeof password !== 'string' || password.length > 128 || identifier.length > 254) {
+      throw new HttpError(401, 'Username or password is wrong.');
     }
     if (body.remember !== undefined && typeof body.remember !== 'boolean') {
       throw new HttpError(400, 'remember must be a boolean');
     }
-    const user = db.findByUsername(username);
+    const user = db.findByLoginIdentifier(identifier);
     if (!user || !(await verifyPassword(password, user.password_hash))) {
-      throw new HttpError(401, 'Invalid username or password.');
+      throw new HttpError(401, 'Username or password is wrong.');
+    }
+    if (db.isAccountSuspended(user.id)) {
+      throw new HttpError(403, ACCOUNT_UNAVAILABLE_MESSAGE);
     }
     createSession(res, user, body.remember === true);
     sendJSON(res, 200, {
       ok: true,
-      redirect: '/home',
+      redirect: !Number.isSafeInteger(user.age_confirmed_at) ||
+        user.age_confirmed_at <= 0
+        ? '/confirm-age'
+        : user.role !== null
+          ? '/home'
+          : isEmailVerified(user)
+            ? '/who-are-you'
+            : user.email
+              ? '/verify-email'
+              : '/home',
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/account/age-confirm') {
+    requireSameOriginMutation(req);
+    const user = requireSession(req, true);
+    const body = await readJSON(req);
+    if (body.confirmed !== true) {
+      throw new HttpError(400, 'Confirm that you are 18 or older to continue.');
+    }
+    if (!Number.isSafeInteger(user.age_confirmed_at) || user.age_confirmed_at <= 0) {
+      db.confirmUserAge(user.id, Date.now());
+    }
+    const updatedSession = db.findSession(req.session.id);
+    if (!updatedSession) throw new HttpError(401, 'Please log in to continue');
+    const updatedUser = updatedSession.user;
+    if (!Number.isSafeInteger(updatedUser.age_confirmed_at) ||
+        updatedUser.age_confirmed_at <= 0) {
+      throw new HttpError(409, 'Your age confirmation could not be saved. Please try again.');
+    }
+    sendJSON(res, 200, {
+      ok: true,
+      redirect: updatedUser.role !== null
+        ? '/home'
+        : isEmailVerified(updatedUser)
+          ? '/who-are-you'
+          : updatedUser.email
+            ? '/verify-email'
+            : '/home',
     });
     return;
   }
@@ -1109,127 +3613,1103 @@ async function handleRequest(req, res) {
   if (req.method === 'POST' && pathname === '/logout') {
     if (req.session) db.deleteSession(req.session.id);
     const user = req.session?.user;
-    if (user && user.role === 'photographer') {
-      const device = getDevice(user.id);
-      if (device) {
-        device.online = false;
-        device.lastSeen = Date.now();
+    if (req.session) disconnectSessionSockets(req.session.id);
+    if (user) {
+      for (const [searchId, search] of radarSearches) {
+        if (search.userId === user.id) radarSearches.delete(searchId);
       }
     }
+    broadcastRadarUpdates();
     clearSessionCookie(res);
     sendJSON(res, 200, { ok: true, redirect: '/' });
     return;
   }
 
+  if (req.method === 'POST' && pathname === '/api/password-reset') {
+    const body = await readJSON(req);
+    const email = normalizeEmail(body.email);
+    if (!isValidEmail(email)) {
+      throw new HttpError(400, 'Enter a valid email address.');
+    }
+
+    const ipAllowed = takeRateLimit(
+      passwordResetIpRequestTimes,
+      requestIp(req),
+      MAX_PASSWORD_RESET_REQUESTS_PER_HOUR,
+      PASSWORD_RESET_WINDOW_MS,
+    );
+    const emailKey = crypto.createHash('sha256').update(email).digest('hex');
+    const emailAllowed = takeRateLimit(
+      passwordResetEmailRequestTimes,
+      emailKey,
+      MAX_PASSWORD_RESET_REQUESTS_PER_HOUR,
+      PASSWORD_RESET_WINDOW_MS,
+    );
+    if (!ipAllowed || !emailAllowed) {
+      sendJSON(res, 200, passwordResetResponse());
+      return;
+    }
+
+    queuePasswordResetEmail(email);
+    sendJSON(res, 200, passwordResetResponse());
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/password-reset/confirm') {
+    const body = await readJSON(req);
+    const token = typeof body.token === 'string' ? body.token : '';
+    const newPassword = body.newPassword;
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
+      throw new HttpError(400, 'This reset link is invalid or has expired.');
+    }
+    if (typeof newPassword !== 'string' ||
+        newPassword.length < 8 || newPassword.length > 128) {
+      throw new HttpError(400, 'Password must be between 8 and 128 characters.');
+    }
+
+    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+    if (!db.findValidPasswordResetToken(tokenHash, Date.now())) {
+      throw new HttpError(400, 'This reset link is invalid or has expired.');
+    }
+    const passwordHash = await hashPassword(newPassword);
+    if (!db.consumePasswordReset(tokenHash, passwordHash, Date.now())) {
+      throw new HttpError(400, 'This reset link is invalid or has expired.');
+    }
+
+    clearSessionCookie(res);
+    sendJSON(res, 200, { ok: true });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/reports') {
+    requireSameOriginMutation(req);
+    const reporter = requireSession(req);
+    if (!reporter.role || reporter.role === 'admin' ||
+        !reporter.activeIdentityId ||
+        !['personal', 'creator'].includes(reporter.activeIdentityType)) {
+      throw new HttpError(403, 'Choose a profile identity before reporting content.');
+    }
+    await submitUserReport(req, reporter);
+    sendJSON(res, 200, { ok: true, message: "Thanks, we'll review this" });
+    return;
+  }
+
+  const adminUserActionMatch = pathname.match(
+    /^\/admin\/users\/([0-9]+)\/(suspend|unsuspend)$/,
+  );
+  if (req.method === 'POST' && adminUserActionMatch) {
+    const route = `/admin/users/${adminUserActionMatch[2]}`;
+    const admin = requireAdminAccess(req, route, true);
+    requireSameOriginAdminMutation(req);
+    const body = await readJSON(req);
+    if (body.confirmed !== true) {
+      throw new HttpError(400, 'Confirm this moderation action before continuing.');
+    }
+    const reason = moderationReason(body.reason);
+    const targetId = Number(adminUserActionMatch[1]);
+    const targetUser = isValidId(targetId) ? db.findById(targetId) : null;
+    if (!targetUser) throw new HttpError(404, 'User not found.');
+    if (targetUser.role === 'admin') {
+      throw new HttpError(403, 'Admin accounts cannot be suspended.');
+    }
+    if (adminUserActionMatch[2] === 'suspend') {
+      suspendAccount(admin, targetUser, reason, parseSuspensionEnd(body.endsAt));
+    } else {
+      unsuspendAccount(admin, targetUser, reason);
+    }
+    sendJSON(res, 200, { ok: true });
+    return;
+  }
+
+  const adminReportActionMatch = pathname.match(
+    /^\/admin\/reports\/([0-9]+)\/action$/,
+  );
+  if (req.method === 'POST' && adminReportActionMatch) {
+    const admin = requireAdminAccess(req, '/admin/reports/action', true);
+    requireSameOriginAdminMutation(req);
+    const reportId = Number(adminReportActionMatch[1]);
+    const report = isValidId(reportId) ? db.findUserReport(reportId) : null;
+    if (!report) throw new HttpError(404, 'Report not found.');
+    if (!['open', 'escalated'].includes(report.status)) {
+      throw new HttpError(409, 'This report has already been resolved.');
+    }
+    const body = await readJSON(req);
+    if (body.confirmed !== true) {
+      throw new HttpError(400, 'Confirm this moderation action before continuing.');
+    }
+    const reason = moderationReason(body.reason);
+    const now = Date.now();
+    const action = body.action;
+    if (!['dismiss', 'remove_content', 'suspend', 'escalate'].includes(action)) {
+      throw new HttpError(400, 'Choose a valid moderation action.');
+    }
+    const resolved = action !== 'escalate';
+    const reportAction = {
+      id: report.id,
+      status: action === 'dismiss'
+        ? 'dismissed'
+        : action === 'escalate'
+          ? 'escalated'
+          : 'actioned',
+      handled_by: admin.id,
+      handled_at: now,
+      resolution_note: reason,
+      resolved_at: resolved ? now : null,
+      snapshot_expires_at: resolved
+        ? now + (action === 'dismiss'
+          ? REPORT_DISMISSED_RETENTION_MS
+          : REPORT_RESOLVED_RETENTION_MS)
+        : report.snapshot_expires_at || report.created_at + REPORT_OPEN_RETENTION_MS,
+      removed_file_path: null,
+    };
+
+    if (action === 'suspend') {
+      const targetUser = db.findById(report.target_user_id);
+      if (!targetUser) throw new HttpError(404, 'Reported user not found.');
+      suspendAccount(
+        admin,
+        targetUser,
+        reason,
+        parseSuspensionEnd(body.endsAt, now),
+        now,
+        reportAction,
+      );
+    } else {
+      let removePost = null;
+      let removeComment = null;
+      let removedMessageImage = null;
+      if (action === 'remove_content') {
+        if (report.target_type === 'post') {
+          const postId = Number(report.target_id);
+          const post = isValidId(postId) ? db.findPostById(postId) : null;
+          if (!post || post.removed_at !== null) {
+            throw new HttpError(409, 'The reported post is no longer available.');
+          }
+          removePost = {
+            id: postId,
+            removed_at: now,
+            removed_reason: reason,
+          };
+        } else if (report.target_type === 'comment') {
+          const commentId = Number(report.target_id);
+          const comment = isValidId(commentId) ? db.findPostComment(commentId) : null;
+          if (!comment || comment.post_removed_at !== null) {
+            throw new HttpError(409, 'The reported comment is no longer available.');
+          }
+          removeComment = { id: commentId };
+        } else if (report.target_type === 'message') {
+          const message = db.findMessageById(Number(report.target_id));
+          const imageName = typeof message?.imageUrl === 'string'
+            ? message.imageUrl.match(/^\/uploads\/([^/]+)$/)?.[1]
+            : null;
+          if (imageName && PORTFOLIO_FILENAME_PATTERN.test(imageName)) {
+            removedMessageImage = imageName;
+            reportAction.removed_file_path = imageName;
+          }
+        } else {
+          throw new HttpError(409, 'This report does not contain removable content.');
+        }
+      }
+
+      const audit = {
+        admin_id: admin.id,
+        report_id: report.id,
+        action: `report.${action}`,
+        target_type: report.target_type,
+        target_id: report.target_id,
+        reason,
+        created_at: now,
+      };
+      try {
+        const updated = db.recordUserReportAction({
+          reportAction,
+          audit,
+          removePost,
+          removeComment,
+        });
+        if (!updated) throw new HttpError(409, 'The reported content is no longer available.');
+      } catch (error) {
+        if (error.code === 'MODERATION_CONFLICT') {
+          throw new HttpError(409, 'The report changed. Refresh and try again.');
+        }
+        throw error;
+      }
+
+      if (action === 'remove_content' && report.target_type === 'message') {
+        const messageId = Number(report.target_id);
+        const removedMessage = db.findMessageById(messageId);
+        if (removedMessage) {
+          db.deleteMessage(messageId);
+          const imageName = typeof removedMessage.imageUrl === 'string'
+            ? removedMessage.imageUrl.match(/^\/uploads\/([^/]+)$/)?.[1]
+            : null;
+          if (imageName && imageName === removedMessageImage) {
+            removedModerationFiles.add(removedMessageImage);
+            db.deleteChatUpload(removedMessageImage);
+            db.deleteCreatorPhoto(removedMessageImage);
+          }
+        }
+      }
+    }
+    broadcastRadarUpdates();
+    sendJSON(res, 200, { ok: true });
+    return;
+  }
+
+  const postLikeMatch = pathname.match(/^\/api\/posts\/([0-9]+)\/likes$/);
+  if ((req.method === 'POST' || req.method === 'DELETE') && postLikeMatch) {
+    requireSameOriginMutation(req);
+    const actor = requireMemberIdentity(req);
+    const postId = Number(postLikeMatch[1]);
+    const post = isValidId(postId) ? db.findPostById(postId) : null;
+    if (!post || post.removed_at !== null ||
+        db.isAccountSuspended(post.owner_id) ||
+        db.areUsersBlocked(actor.id, post.owner_id)) {
+      throw new HttpError(404, 'Post not found.');
+    }
+    db.setPostLike(
+      postId,
+      actor.activeIdentityId,
+      actor.activeIdentityType,
+      req.method === 'POST',
+    );
+    const summary = db.getPostInteractionSummary(
+      postId,
+      actor.id,
+      actor.activeIdentityId,
+    );
+    sendJSON(res, 200, {
+      ok: true,
+      liked: req.method === 'POST',
+      likeCount: summary.like_count,
+    });
+    return;
+  }
+
+  const postCommentCreateMatch = pathname.match(/^\/api\/posts\/([0-9]+)\/comments$/);
+  if (req.method === 'POST' && postCommentCreateMatch) {
+    requireSameOriginMutation(req);
+    const actor = requireMemberIdentity(req);
+    const postId = Number(postCommentCreateMatch[1]);
+    const post = isValidId(postId) ? db.findPostById(postId) : null;
+    if (!post || post.removed_at !== null ||
+        db.isAccountSuspended(post.owner_id) ||
+        db.areUsersBlocked(actor.id, post.owner_id)) {
+      throw new HttpError(404, 'Post not found.');
+    }
+    const body = await readJSON(req);
+    const commentBody = typeof body.body === 'string' ? body.body.trim() : '';
+    if (commentBody.length < 1 || commentBody.length > 1000) {
+      throw new HttpError(400, 'Comment must be between 1 and 1000 characters.');
+    }
+    const commentId = db.insertPostComment({
+      post_id: postId,
+      identity_id: actor.activeIdentityId,
+      identity_type: actor.activeIdentityType,
+      body: commentBody,
+    });
+    const comment = db.findPostComment(commentId);
+    sendJSON(res, 201, {
+      ok: true,
+      comment: {
+        id: comment.id,
+        identity: publicIdentity(comment.actor_identity_id),
+        body: comment.body,
+        createdAt: comment.created_at,
+        canDelete: true,
+      },
+    });
+    return;
+  }
+
+  const postCommentDeleteMatch = pathname.match(
+    /^\/api\/posts\/([0-9]+)\/comments\/([0-9]+)$/,
+  );
+  if (req.method === 'DELETE' && postCommentDeleteMatch) {
+    requireSameOriginMutation(req);
+    const actor = requireMemberIdentity(req);
+    const postId = Number(postCommentDeleteMatch[1]);
+    const commentId = Number(postCommentDeleteMatch[2]);
+    const post = isValidId(postId) ? db.findPostById(postId) : null;
+    const comment = isValidId(commentId) ? db.findPostComment(commentId) : null;
+    if (!post || post.removed_at !== null || !comment || comment.post_id !== postId ||
+        comment.comment_owner_id !== actor.id) {
+      throw new HttpError(404, 'Comment not found.');
+    }
+    db.deletePostCommentForAccount(commentId, actor.id);
+    sendJSON(res, 200, { ok: true });
+    return;
+  }
+
   if (req.method === 'POST') {
     const user = requireSession(req);
+    if (pathname === '/api/events') {
+      requireSameOriginMutation(req);
+      const author = requireMemberIdentity(req);
+      const body = await readJSON(req);
+      const title = typeof body.title === 'string' ? body.title.trim() : '';
+      const details = typeof body.details === 'string' ? body.details.trim() : '';
+      const venue = typeof body.venue === 'string' ? body.venue.trim() : '';
+      const startsAt = typeof body.startsAt === 'string'
+        ? Date.parse(body.startsAt)
+        : NaN;
+      if (title.length < 1 || title.length > 120) {
+        throw new HttpError(400, 'Event title must be between 1 and 120 characters.');
+      }
+      if (details.length > 1000) {
+        throw new HttpError(400, 'Event details must be 1000 characters or fewer.');
+      }
+      if (!Number.isFinite(startsAt) || startsAt <= Date.now()) {
+        throw new HttpError(400, 'Choose a future event date and time.');
+      }
+      if (venue.length < 1 || venue.length > 160) {
+        throw new HttpError(400, 'Event venue must be between 1 and 160 characters.');
+      }
+      const eventId = db.insertCampusEvent({
+        owner_id: author.id,
+        identity_id: author.activeIdentityId,
+        identity_type: author.activeIdentityType,
+        title,
+        details,
+        starts_at: startsAt,
+        venue,
+        created_at: Date.now(),
+      });
+      sendJSON(res, 201, { ok: true, eventId });
+      return;
+    }
+
+    const eventRsvpMatch = pathname.match(/^\/api\/events\/([0-9]+)\/rsvp$/);
+    if (eventRsvpMatch) {
+      requireSameOriginMutation(req);
+      const attendee = requireMemberIdentity(req);
+      const eventId = Number(eventRsvpMatch[1]);
+      const event = isValidId(eventId) ? db.findCampusEvent(eventId) : null;
+      if (!event || db.areUsersBlocked(attendee.id, event.owner_id)) {
+        throw new HttpError(404, 'Event not found.');
+      }
+      const body = await readJSON(req);
+      if (typeof body.going !== 'boolean') {
+        throw new HttpError(400, 'going must be a boolean.');
+      }
+      db.setCampusEventRsvp(eventId, attendee.id, body.going);
+      const updated = db.listCampusEvents(attendee.id)
+        .find((item) => item.id === eventId);
+      sendJSON(res, 200, {
+        ok: true,
+        going: Boolean(updated?.viewer_going),
+        goingCount: updated?.going_count ?? 0,
+      });
+      return;
+    }
+
+    if (pathname === '/api/polls') {
+      requireSameOriginMutation(req);
+      const author = requireMemberIdentity(req);
+      const body = await readJSON(req);
+      const question = typeof body.question === 'string' ? body.question.trim() : '';
+      const options = Array.isArray(body.options)
+        ? body.options.map((option) => typeof option === 'string' ? option.trim() : '')
+        : [];
+      const closesAt = typeof body.closesAt === 'string'
+        ? Date.parse(body.closesAt)
+        : NaN;
+      if (question.length < 1 || question.length > 280) {
+        throw new HttpError(400, 'Poll question must be between 1 and 280 characters.');
+      }
+      if (options.length < 2 || options.length > 6 ||
+          options.some((option) => option.length < 1 || option.length > 100) ||
+          new Set(options.map((option) => option.toLocaleLowerCase())).size !== options.length) {
+        throw new HttpError(400, 'Add 2 to 6 unique poll options, each up to 100 characters.');
+      }
+      if (!Number.isFinite(closesAt) || closesAt <= Date.now()) {
+        throw new HttpError(400, 'Choose a future poll closing time.');
+      }
+      const pollId = db.createFeedPoll({
+        owner_id: author.id,
+        identity_id: author.activeIdentityId,
+        identity_type: author.activeIdentityType,
+        question,
+        closes_at: closesAt,
+        created_at: Date.now(),
+      }, options);
+      sendJSON(res, 201, { ok: true, pollId });
+      return;
+    }
+
+    const pollVoteMatch = pathname.match(/^\/api\/polls\/([0-9]+)\/votes$/);
+    if (pollVoteMatch) {
+      requireSameOriginMutation(req);
+      const voter = requireMemberIdentity(req);
+      const pollId = Number(pollVoteMatch[1]);
+      const poll = isValidId(pollId) ? db.findFeedPoll(pollId) : null;
+      if (!poll || db.areUsersBlocked(voter.id, poll.owner_id)) {
+        throw new HttpError(404, 'Poll not found.');
+      }
+      if (poll.closes_at <= Date.now()) {
+        throw new HttpError(409, 'Voting is closed for this poll.');
+      }
+      const body = await readJSON(req);
+      const optionId = Number(body.optionId);
+      if (!isValidId(optionId) || !db.findFeedPollOption(optionId, pollId)) {
+        throw new HttpError(400, 'Choose an option from this poll.');
+      }
+      db.voteFeedPoll(pollId, optionId, voter.id);
+      sendJSON(res, 200, { ok: true });
+      return;
+    }
+
+    if (pathname === '/api/settings/notifications') {
+      requireSameOriginMutation(req);
+      const body = await readJSON(req);
+      const current = db.getNotificationPreferences(user.id);
+      const next = { ...current };
+      for (const key of ['messages', 'bookings', 'likes', 'comments']) {
+        if (body[key] === undefined) continue;
+        if (typeof body[key] !== 'boolean') {
+          throw new HttpError(400, `${key} must be a boolean.`);
+        }
+        next[key] = body[key];
+      }
+      if (db.saveNotificationPreferences(user.id, next) !== 1) {
+        throw new Error('Notification preferences could not be saved.');
+      }
+      sendJSON(res, 200, { ok: true, notifications: next });
+      return;
+    }
+
+    if (pathname === '/api/settings/privacy') {
+      requireSameOriginMutation(req);
+      const body = await readJSON(req);
+      if (body.faceMatchOptIn !== undefined) {
+        if (typeof body.faceMatchOptIn !== 'boolean') {
+          throw new HttpError(400, 'faceMatchOptIn must be a boolean.');
+        }
+        if (db.setFaceMatchOptIn(user.id, body.faceMatchOptIn) !== 1) {
+          throw new HttpError(404, 'Your account could not be updated.');
+        }
+      }
+      if (body.messagePolicy !== undefined) {
+        if (typeof body.messagePolicy !== 'string' ||
+            !CREATOR_MESSAGE_POLICIES.has(body.messagePolicy)) {
+          throw new HttpError(400, 'Choose a valid Creator message policy.');
+        }
+        if (!db.findCreatorProfileByUserId(user.id) ||
+            db.setCreatorMessagePolicy(user.id, body.messagePolicy) !== 1) {
+          throw new HttpError(409, 'Complete Creator setup before changing message policy.');
+        }
+      }
+      sendJSON(res, 200, {
+        ok: true,
+        faceMatchOptIn: db.isFaceMatchOptedIn(user.id),
+        messagePolicy: db.findCreatorProfileByUserId(user.id)?.message_policy || 'everyone',
+      });
+      return;
+    }
+
+    if (pathname === '/api/settings/blocks') {
+      requireSameOriginMutation(req);
+      const body = await readJSON(req);
+      const targetId = Number(body.userId);
+      const target = isValidId(targetId) ? db.findById(targetId) : null;
+      if (!target || targetId === user.id || target.role === 'admin') {
+        throw new HttpError(400, 'Choose a valid user to block.');
+      }
+      db.addUserBlock(user.id, targetId);
+      clearUserRadarSearches(user.id);
+      clearUserRadarSearches(targetId);
+      broadcastRadarUpdates();
+      sendJSON(res, 200, { ok: true, blockedUsers: db.listBlockedUsers(user.id) });
+      return;
+    }
+
+    const unblockMatch = pathname.match(/^\/api\/settings\/blocks\/([0-9]+)\/remove$/);
+    if (unblockMatch) {
+      requireSameOriginMutation(req);
+      const targetId = Number(unblockMatch[1]);
+      if (!isValidId(targetId)) throw new HttpError(400, 'Invalid blocked user.');
+      db.removeUserBlock(user.id, targetId);
+      clearUserRadarSearches(user.id);
+      clearUserRadarSearches(targetId);
+      broadcastRadarUpdates();
+      sendJSON(res, 200, { ok: true, blockedUsers: db.listBlockedUsers(user.id) });
+      return;
+    }
+
+    if (pathname === '/api/settings/password') {
+      requireSameOriginMutation(req);
+      const ip = requestIp(req);
+      const userAllowed = takeRateLimit(
+        passwordChangeUserRequestTimes,
+        user.id,
+        MAX_PASSWORD_CHANGES_PER_HOUR,
+        ACCOUNT_SETTINGS_RATE_WINDOW_MS,
+      );
+      const ipAllowed = takeRateLimit(
+        passwordChangeIpRequestTimes,
+        ip,
+        MAX_PASSWORD_CHANGES_PER_IP_PER_HOUR,
+        ACCOUNT_SETTINGS_RATE_WINDOW_MS,
+      );
+      if (!userAllowed || !ipAllowed) {
+        throw new HttpError(429, 'Too many password changes. Try again later.');
+      }
+      const body = await readJSON(req);
+      const currentPassword = body.currentPassword;
+      const newPassword = body.newPassword;
+      if (typeof currentPassword !== 'string' || currentPassword.length > 128 ||
+          typeof newPassword !== 'string' || newPassword.length < 8 ||
+          newPassword.length > 128) {
+        throw new HttpError(400, 'Enter your current password and a new password of 8 to 128 characters.');
+      }
+      const passwordHash = db.findPasswordHash(user.id);
+      if (!passwordHash || !(await verifyPassword(currentPassword, passwordHash))) {
+        throw new HttpError(401, 'Current password is incorrect.');
+      }
+      const nextPasswordHash = await hashPassword(newPassword);
+      if (!db.updatePasswordAndDeleteOtherSessions(
+        user.id,
+        req.session.id,
+        nextPasswordHash,
+      )) {
+        throw new HttpError(404, 'Your account could not be updated.');
+      }
+      const noticeAccount = db.findById(user.id);
+      const noticeSent = await sendAccountNotice(
+        isEmailVerified(noticeAccount) ? noticeAccount.email : null,
+        'Your TheUniGallery password was changed',
+        'Your TheUniGallery password was changed. If you did not make this change, contact support.',
+        'Password change',
+      );
+      sendJSON(res, 200, { ok: true, noticeSent });
+      return;
+    }
+
+    if (pathname === '/api/settings/face-data/delete') {
+      requireSameOriginMutation(req);
+      if (db.setFaceMatchOptIn(user.id, false) !== 1 ||
+          db.setReferenceImage(user.id, '') !== 1) {
+        throw new HttpError(404, 'Your face data could not be updated.');
+      }
+      sendJSON(res, 200, { ok: true, faceMatchOptIn: false, hasFaceData: false });
+      return;
+    }
+
+    if (pathname === '/api/account/delete') {
+      requireSameOriginMutation(req);
+      const ip = requestIp(req);
+      const userAllowed = takeRateLimit(
+        accountDeletionUserRequestTimes,
+        user.id,
+        MAX_ACCOUNT_DELETIONS_PER_HOUR,
+        ACCOUNT_SETTINGS_RATE_WINDOW_MS,
+      );
+      const ipAllowed = takeRateLimit(
+        accountDeletionIpRequestTimes,
+        ip,
+        MAX_ACCOUNT_DELETIONS_PER_IP_PER_HOUR,
+        ACCOUNT_SETTINGS_RATE_WINDOW_MS,
+      );
+      if (!userAllowed || !ipAllowed) {
+        throw new HttpError(429, 'Too many deletion attempts. Try again later.');
+      }
+      if (user.role === 'admin') {
+        throw new HttpError(403, 'Admin accounts cannot be deleted here.');
+      }
+      const body = await readJSON(req);
+      if (body.confirmed !== true || typeof body.password !== 'string' ||
+          body.password.length > 128) {
+        throw new HttpError(400, 'Confirm account deletion and enter your password.');
+      }
+      const passwordHash = db.findPasswordHash(user.id);
+      if (!passwordHash || !(await verifyPassword(body.password, passwordHash))) {
+        throw new HttpError(401, 'Password is incorrect.');
+      }
+      if (db.hasFutureAcceptedBooking(user.id)) {
+        throw new HttpError(409, 'Resolve your accepted future bookings before deleting your account.');
+      }
+      const account = db.findById(user.id);
+      const ownedFiles = db.listOwnedFilesForAccount(user.id);
+      if (!db.deleteAccount(user.id)) {
+        throw new HttpError(409, 'Your account could not be deleted.');
+      }
+      disconnectUserSockets(user.id);
+      removeAvailablePosition(user.id);
+      removeStudentPosition(user.id);
+      clearUserRadarSearches(user.id);
+      radarContinuationRequestTimes.delete(user.id);
+      const device = getDevice(user.id);
+      if (device) {
+        devices.splice(devices.indexOf(device), 1);
+      }
+      broadcastRadarUpdates();
+      let filesDeleted = true;
+      try {
+        await removeOwnedAccountFiles(ownedFiles);
+      } catch (error) {
+        filesDeleted = false;
+        console.error(`[ACCOUNT] Account ${user.id} was deleted, but some registered files remain:`, error);
+      }
+      clearSessionCookie(res);
+      const noticeSent = await sendAccountNotice(
+        isEmailVerified(account) ? account.email : null,
+        'Your TheUniGallery account was deleted',
+        'Your TheUniGallery account has been deleted. If you did not request this, contact support.',
+        'Account deletion',
+      );
+      sendJSON(res, 200, { ok: true, filesDeleted, noticeSent });
+      return;
+    }
+
+    if (pathname === '/api/profile') {
+      requireSameOriginMutation(req);
+      const profileUser = requireBrowseIdentity(req);
+      const body = await readJSON(req);
+      if (typeof body.bio !== 'string') {
+        throw new HttpError(400, 'Bio must be text.');
+      }
+      const displayName = normalizeProfileDisplayName(body.displayName);
+      const bio = body.bio.trim();
+      if (Array.from(bio).length > 200) {
+        throw new HttpError(400, 'Bio must be 200 characters or fewer.');
+      }
+
+      let updated;
+      try {
+        if (profileUser.activeIdentityType === 'creator') {
+          const creatorProfile = db.findCreatorProfileByUserId(profileUser.id);
+          if (!creatorProfile) {
+            throw new HttpError(409, 'Complete Creator setup before editing this profile.');
+          }
+          const normalized = normalizeCreatorBusinessName(displayName);
+          if (!db.isCreatorBusinessNameAvailable(normalized.key, profileUser.id)) {
+            throw new HttpError(409, 'That business name is already in use.');
+          }
+          updated = db.updateProfileWithDailyNameLimit({
+            identity_type: 'creator',
+            user_id: profileUser.id,
+            display_name: normalized.businessName,
+            business_name_key: normalized.key,
+            bio,
+          });
+        } else {
+          updated = db.updateProfileWithDailyNameLimit({
+            identity_type: 'personal',
+            user_id: profileUser.id,
+            display_name: displayName,
+            bio,
+          });
+        }
+      } catch (error) {
+        if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+          throw new HttpError(409, 'That display name is already in use.');
+        }
+        throw error;
+      }
+      if (updated.dailyLimitReached) {
+        throw new HttpError(
+          429,
+          'You can change your display name up to 3 times per UTC day. Try again tomorrow.',
+        );
+      }
+      if (updated.changes !== 1) {
+        throw new HttpError(404, 'Your profile could not be updated.');
+      }
+      sendJSON(res, 200, { ok: true });
+      return;
+    }
+
+    if (pathname === '/api/map-visibility') {
+      requireSameOriginMutation(req);
+      const personal = requireVerifiedEmail(requirePersonalIdentity(req));
+      const body = await readJSON(req);
+      if (typeof body.visible !== 'boolean') {
+        throw new HttpError(400, 'visible must be a boolean');
+      }
+      if (body.visible) {
+        throw new HttpError(403, 'Student map visibility is disabled.');
+      }
+      const changed = db.setPersonalMapVisibility(
+        personal.activeIdentityId,
+        personal.id,
+        body.visible,
+      );
+      if (changed !== 1) {
+        throw new HttpError(404, 'Personal profile not found.');
+      }
+      const device = ensureDevice(personal.id);
+      device.personalMapVisible = body.visible;
+      if (!body.visible) removeStudentPosition(personal.id);
+      broadcastRadarUpdates();
+      sendJSON(res, 200, { ok: true, visible: body.visible });
+      return;
+    }
+
+    if (pathname === '/api/availability') {
+      const creator = requireActiveCreator(req);
+      const body = await readJSON(req);
+      if (typeof body.available !== 'boolean') {
+        throw new HttpError(400, 'available must be a boolean');
+      }
+      const device = ensureDevice(creator.id);
+      device.available = body.available;
+      device.online = body.available;
+      device.lastSeen = Date.now();
+      if (body.available) {
+        db.setCreatorAvailabilityToggleRequired(user.id, false);
+        syncAvailablePositionFromSockets(user.id);
+      } else {
+        removeAvailablePosition(user.id);
+      }
+      broadcastRadarUpdates();
+      sendJSON(res, 200, { ok: true, available: device.available });
+      return;
+    }
+
+    if (pathname === '/api/account/email') {
+      const body = await readJSON(req);
+      const email = normalizeEmail(body.email);
+      if (!isValidEmail(email)) {
+        throw new HttpError(400, 'Enter a valid email address.');
+      }
+      const currentUser = db.findById(user.id);
+      if (currentUser?.email) {
+        if (isEmailVerified(currentUser)) {
+          throw new HttpError(409, 'A verified email address cannot be changed here.');
+        }
+        if (currentUser.email.toLowerCase() === email) {
+          throw new HttpError(400, 'Enter a different email address.');
+        }
+
+        let verificationEmailSent = false;
+        let verificationEmailMessage = '';
+        let emailChanged = false;
+        try {
+          const result = await emailVerification.changeEmail(
+            currentUser,
+            email,
+            requestIp(req),
+          );
+          emailChanged = true;
+          verificationEmailSent = !result.alreadyVerified;
+        } catch (error) {
+          if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+            throw new HttpError(409, 'That email is already in use.');
+          }
+          if (error instanceof EmailVerificationError &&
+              ['EMAIL_RESEND_COOLDOWN', 'EMAIL_SEND_RATE_LIMITED'].includes(error.code)) {
+            respondEmailVerificationError(res, error);
+            return;
+          }
+          if (error instanceof EmailVerificationError) {
+            respondEmailVerificationError(res, error);
+            return;
+          }
+          const failure = emailVerificationFailure(error);
+          if (!failure) throw error;
+          verificationEmailMessage = failure.message;
+          emailChanged = db.findById(user.id)?.email === email;
+        }
+        const verificationRecord = emailChanged
+          ? db.findEmailVerificationCode(user.id)
+          : null;
+        const resendCooldownSeconds = verificationEmailSent
+          ? 60
+          : verificationRecord
+            ? Math.max(0, Math.ceil(
+              (verificationRecord.last_sent_at + 60 * 1000 - Date.now()) / 1000,
+            ))
+            : 0;
+        sendJSON(res, 200, {
+          ok: true,
+          emailChanged,
+          verificationEmailSent,
+          verificationEmailMessage,
+          resendCooldownSeconds,
+        });
+        return;
+      }
+
+      let updated;
+      try {
+        updated = db.setUserEmail(user.id, email);
+      } catch (error) {
+        if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+          throw new HttpError(409, 'That email is already in use.');
+        }
+        throw error;
+      }
+      if (updated !== 1) {
+        throw new HttpError(404, 'Your account could not be updated.');
+      }
+      const updatedUser = db.findById(user.id);
+      let verificationEmailSent = false;
+      let verificationEmailMessage = '';
+      try {
+        const result = await emailVerification.sendCode(updatedUser, requestIp(req));
+        verificationEmailSent = !result.alreadyVerified;
+      } catch (error) {
+        const failure = emailVerificationFailure(error);
+        if (!failure) throw error;
+        verificationEmailMessage = failure.message;
+      }
+      sendJSON(res, 200, {
+        ok: true,
+        redirect: '/verify-email',
+        verificationEmailSent,
+        verificationEmailMessage,
+        resendCooldownSeconds: verificationEmailSent ? 60 : 0,
+      });
+      return;
+    }
+
+    if (pathname === '/api/posts') {
+      requireVerifiedEmail(user);
+      const body = await readJSON(req, MAX_POST_REQUEST_BYTES);
+      if (!user.role || user.role === 'admin' ||
+          !user.activeIdentityId ||
+          !['personal', 'creator'].includes(user.activeIdentityType)) {
+        throw new HttpError(403, 'Choose a profile identity before posting.');
+      }
+      if (typeof body.photo !== 'string') {
+        throw new HttpError(400, 'A post photo is required');
+      }
+      if (body.caption !== undefined && typeof body.caption !== 'string') {
+        throw new HttpError(400, 'Caption must be text');
+      }
+      if (body.preset !== undefined &&
+          (typeof body.preset !== 'string' || !PHOTO_PRESET_IDS.has(body.preset))) {
+        throw new HttpError(400, 'Choose a valid photo preset.');
+      }
+      const caption = typeof body.caption === 'string' ? body.caption.trim() : '';
+      const preset = typeof body.preset === 'string' ? body.preset : '';
+      if (caption.length > 280) {
+        throw new HttpError(400, 'Caption must be 280 characters or fewer');
+      }
+
+      const normalizedPhoto = await normalizePostPhoto(body.photo);
+      const photoFilename = `${crypto.randomUUID()}.jpg`;
+      await fs.promises.mkdir(POST_UPLOADS_DIR, { recursive: true });
+      await fs.promises.writeFile(
+        path.join(POST_UPLOADS_DIR, photoFilename),
+        normalizedPhoto,
+        { flag: 'wx' }
+      );
+
+      let postId;
+      try {
+        postId = db.insertPost({
+          owner_id: user.id,
+          identity_id: user.activeIdentityId,
+          identity_type: user.activeIdentityType,
+          photo_filename: photoFilename,
+          caption,
+          preset,
+        });
+      } catch (error) {
+        try {
+          await fs.promises.unlink(path.join(POST_UPLOADS_DIR, photoFilename));
+        } catch (cleanupError) {
+          console.error('[POSTS] Could not remove an unsaved post photo:', cleanupError);
+        }
+        throw error;
+      }
+
+      const post = db.findPostById(postId);
+      if (!post) throw new Error('Saved post could not be read back');
+      sendJSON(res, 201, {
+        ok: true,
+        post: {
+          id: post.id,
+          identity: publicIdentity(post.identity_id),
+          caption: post.caption,
+          preset: post.preset,
+          createdAt: post.created_at,
+          photoUrl: `/api/posts/${post.id}/photo`,
+        },
+      });
+      return;
+    }
+    if (pathname === '/profile/photo') {
+      requireSameOriginMutation(req);
+      const photoUser = requireBrowseIdentity(req);
+      if (photoUser.activeIdentityType === 'creator') {
+        requireActiveCreator(req);
+      } else {
+        requirePersonalIdentity(req);
+      }
+      const body = await readJSON(req, MAX_PROFILE_PHOTO_BYTES);
+      const profilePhoto = await storeAvatarPhoto(body.profilePhoto);
+      const updated = photoUser.activeIdentityType === 'creator'
+        ? db.setCreatorProfilePhoto(photoUser.id, profilePhoto)
+        : db.setProfilePhoto(photoUser.id, profilePhoto);
+      if (updated !== 1) {
+        throw new HttpError(404, 'Profile photo could not be updated.');
+      }
+      sendJSON(res, 200, { ok: true, hasProfilePhoto: true });
+      return;
+    }
     if (pathname === '/device') {
+      const creatorUser = requireActiveCreator(req);
       const body = await readJSON(req, MAX_PROFILE_PHOTO_BYTES);
       if (typeof body.online !== 'boolean') {
         throw new HttpError(400, 'online must be a boolean');
       }
-      if (user.role !== 'photographer' && body.online) {
-        throw new HttpError(403, 'Only photographers can go online');
-      }
-      for (const field of ['spot', 'phone', 'bio']) {
+      for (const field of ['spot', 'phone', 'bio', 'category']) {
         if (body[field] !== undefined && typeof body[field] !== 'string') {
           throw new HttpError(400, `${field} must be a string`);
         }
       }
-      const spot = typeof body.spot === 'string' ? body.spot.trim().slice(0, 120) : '';
-      const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 40) : '';
-      const bio = typeof body.bio === 'string' ? body.bio.trim().slice(0, 500) : '';
+      const currentCreator = db.findCreatorProfileByUserId(creatorUser.id);
+      if (!currentCreator) {
+        throw new HttpError(409, 'Complete Creator setup before changing availability.');
+      }
+      const { businessName, key: businessNameKey } = body.spot === undefined
+        ? normalizeCreatorBusinessName(currentCreator.business_name)
+        : normalizeCreatorBusinessName(normalizeProfileDisplayName(body.spot));
+      const category = body.category === undefined
+        ? currentCreator.category
+        : normalizeCreatorCategory(body.category, currentCreator.category);
+      const phone = typeof body.phone === 'string'
+        ? body.phone.trim()
+        : (creatorUser.phone || '');
+      if (!isValidPhone(phone)) {
+        throw new HttpError(400, 'Phone must contain 7 to 15 digits and use only common phone-number punctuation.');
+      }
+      const bio = body.bio === undefined
+        ? currentCreator.bio
+        : body.bio.trim();
+      if (bio.length > 500) {
+        throw new HttpError(400, 'Bio must be 500 characters or fewer.');
+      }
       if (body.allowGeminiPhotoMatching !== undefined &&
           typeof body.allowGeminiPhotoMatching !== 'boolean') {
         throw new HttpError(400, 'allowGeminiPhotoMatching must be a boolean');
       }
-      if (body.accuracy !== undefined &&
-          (typeof body.accuracy !== 'number' || !Number.isFinite(body.accuracy) ||
-           body.accuracy < 0 || body.accuracy > 10000)) {
-        throw new HttpError(400, 'accuracy must be a number between 0 and 10000 meters');
+      let accuracy;
+      try {
+        accuracy = Math.min(
+          parseReportedAccuracy(body.accuracy),
+          MAX_SPEED_CHECK_ACCURACY_METERS,
+        );
+      } catch (error) {
+        throw new HttpError(400, error.message);
       }
       const coordinates = body.online
         ? parseCoordinates(body.lat, body.lng)
         : null;
-      const isPhotographer = user.role === 'photographer';
-      if (body.hourlyRate !== undefined &&
-          (typeof body.hourlyRate !== 'number' || !Number.isInteger(body.hourlyRate) ||
-           body.hourlyRate < 0 || body.hourlyRate > 100000)) {
-        throw new HttpError(400, 'hourlyRate must be a whole number between 0 and 100000');
+      const locationUpdateAt = Date.now();
+      const nextPosition = coordinates
+        ? { ...coordinates, accuracy, updatedAt: locationUpdateAt }
+        : null;
+      if (coordinates && hasImpossibleLocationJump(
+        lastKnownPositionForUser(creatorUser.id),
+        nextPosition,
+      )) {
+        if (!allowRejectedLocationUpdate(creatorUser.id, locationUpdateAt)) {
+          throw new HttpError(429, 'Too many rejected location updates. Try again later.');
+        }
+        throw new HttpError(400, 'Impossible location jump detected.');
+      }
+      if (coordinates && !allowPositionUpdate(
+        positionUpdateTimes,
+        creatorUser.id,
+        locationUpdateAt,
+      )) {
+        throw new HttpError(429, 'Location updates are limited to once every five seconds.');
       }
       if (body.acceptBookings !== undefined && typeof body.acceptBookings !== 'boolean') {
         throw new HttpError(400, 'acceptBookings must be a boolean');
       }
-      let profilePhoto = null;
+      const hourlyRateMinor = parseHourlyRateMinor(body, currentCreator.hourly_rate);
+      const gear = JSON.stringify(parseCreatorGear(body.gear, currentCreator.gear || '[]'));
+      const acceptBookings = body.acceptBookings === undefined
+        ? currentCreator.accept_bookings === 1
+        : body.acceptBookings;
+      if (typeof acceptBookings !== 'boolean') {
+        throw new HttpError(400, 'acceptBookings must be a boolean');
+      }
+      if (acceptBookings && hourlyRateMinor === null) {
+        throw new HttpError(400, 'Set an hourly price before accepting bookings.');
+      }
+      let profilePhoto = currentCreator.profile_photo;
       if (body.profilePhoto !== undefined) {
-        if (!isPhotographer) {
-          throw new HttpError(403, 'Only photographers can set a profile photo');
-        }
-        profilePhoto = await normalizeProfilePhoto(body.profilePhoto);
+        profilePhoto = await storeAvatarPhoto(body.profilePhoto);
       }
-      const allowGemini = isPhotographer && body.allowGeminiPhotoMatching === true;
-      const profile = {
-        id: user.id,
-        spot: spot || user.username,
-        phone,
-        bio: isPhotographer ? bio : '',
-        allow_gemini: allowGemini ? 1 : 0,
-        hourly_rate: isPhotographer && Number.isInteger(body.hourlyRate)
-          ? body.hourlyRate
-          : Number(user.hourly_rate) || 0,
-        accept_bookings: isPhotographer && typeof body.acceptBookings === 'boolean'
-          ? (body.acceptBookings ? 1 : 0)
-          : (user.accept_bookings === 1 ? 1 : 0),
-      };
-      db.updateProfile(profile);
-      if (profilePhoto !== null) db.setProfilePhoto(user.id, profilePhoto);
-      const updatedUser = db.findById(user.id);
-      let device = getDevice(user.id);
-      if (!device) {
-        device = {
-          userId: user.id,
-          username: updatedUser.username,
-          role: updatedUser.role,
-          spot: updatedUser.spot,
-          phone: updatedUser.phone,
-          bio: updatedUser.bio,
-          verified: updatedUser.verified === 1,
-          allowGeminiPhotoMatching: updatedUser.allow_gemini === 1,
-          hourlyRate: Number(updatedUser.hourly_rate) || 0,
-          acceptBookings: updatedUser.accept_bookings === 1,
-          hasProfilePhoto: updatedUser.has_profile_photo === 1,
-          lat: coordinates ? coordinates.lat : null,
-          lng: coordinates ? coordinates.lng : null,
-          accuracy: coordinates && body.accuracy !== undefined ? body.accuracy : null,
-          online: false,
-          lastSeen: Date.now(),
-        };
-        devices.push(device);
-      } else {
-        device.username = updatedUser.username;
-        device.role = updatedUser.role;
-        device.spot = updatedUser.spot;
-        device.phone = updatedUser.phone;
-        device.bio = updatedUser.bio;
-        device.verified = updatedUser.verified === 1;
-        device.allowGeminiPhotoMatching = updatedUser.allow_gemini === 1;
-        device.hourlyRate = Number(updatedUser.hourly_rate) || 0;
-        device.acceptBookings = updatedUser.accept_bookings === 1;
-        device.hasProfilePhoto = updatedUser.has_profile_photo === 1;
-        if (coordinates) {
-          device.lat = coordinates.lat;
-          device.lng = coordinates.lng;
-          if (body.accuracy !== undefined) device.accuracy = body.accuracy;
+      try {
+        db.saveCreatorProfile({
+          user_id: creatorUser.id,
+          business_name: businessName,
+          business_name_key: businessNameKey,
+          profile_photo: profilePhoto,
+          category,
+          bio,
+          hourly_rate: hourlyRateMinor,
+          accept_bookings: acceptBookings ? 1 : 0,
+          gear,
+        });
+      } catch (error) {
+        if (error.code === 'PROFILE_NAME_DAILY_LIMIT') {
+          throw new HttpError(
+            429,
+            'You can change your display name up to 3 times per UTC day. Try again tomorrow.',
+          );
         }
+        throw error;
       }
-      device.online = user.role === 'photographer' && body.online;
+      if (body.phone !== undefined) db.updateUserPhone(creatorUser.id, phone);
+      if (body.allowGeminiPhotoMatching !== undefined) {
+        db.updateUserAllowGemini(
+          creatorUser.id,
+          body.allowGeminiPhotoMatching,
+        );
+      }
+      const updatedUser = db.findById(creatorUser.id);
+      const updatedCreator = db.findCreatorProfileByUserId(creatorUser.id);
+      const device = ensureDevice(creatorUser.id);
+      device.username = updatedUser.username;
+      device.role = updatedUser.role;
+      device.spot = updatedCreator.business_name;
+      device.phone = updatedUser.phone;
+      device.bio = updatedCreator.bio;
+      device.verified = updatedUser.verified === 1;
+      device.emailVerified = isEmailVerified(updatedUser);
+      device.allowGeminiPhotoMatching = updatedUser.allow_gemini === 1;
+      device.hourlyRate = updatedCreator.hourly_rate
+        ? updatedCreator.hourly_rate / 100
+        : 0;
+      device.acceptBookings = updatedCreator.accept_bookings === 1 &&
+        Number.isSafeInteger(updatedCreator.hourly_rate) &&
+        updatedCreator.hourly_rate > 0;
+      device.creatorProfileId = updatedCreator.identity_id;
+      device.businessName = updatedCreator.business_name;
+      device.category = updatedCreator.category;
+      device.hasProfilePhoto = Boolean(updatedCreator.profile_photo);
+      device.available = body.online;
+      device.online = device.available;
       device.lastSeen = Date.now();
-      sendJSON(res, 200, { ok: true, id: user.id, device: publicDevice(device) });
+      if (device.available && coordinates) {
+        db.setCreatorAvailabilityToggleRequired(creatorUser.id, false);
+        updateAvailablePosition(creatorUser.id, nextPosition);
+      } else {
+        device.accuracy = null;
+        removeAvailablePosition(creatorUser.id);
+      }
+      broadcastRadarUpdates();
+      sendJSON(res, 200, {
+        ok: true,
+        creator: publicIdentity(updatedCreator.identity_id),
+        available: device.available,
+      });
       return;
     }
 
     if (pathname === '/save-face') {
-      const client = requireRole(req, 'client');
+      requireSameOriginMutation(req);
+      const client = requirePersonalIdentity(req);
+      if (!db.isFaceMatchOptedIn(client.id)) {
+        throw new HttpError(403, 'Turn on face-match opt-in before saving face data.');
+      }
       if (!takeRateLimit(faceSaveRequestTimes, client.id, MAX_FACE_SAVE_REQUESTS, RATE_WINDOW_MS)) {
         throw new HttpError(429, 'Too many reference image updates. Please try again later.');
       }
@@ -1250,8 +4730,11 @@ async function handleRequest(req, res) {
     }
 
     if (pathname === '/remove-face') {
-      const client = requireRole(req, 'client');
-      db.setReferenceImage(client.id, '');
+      requireSameOriginMutation(req);
+      const client = requirePersonalIdentity(req);
+      if (db.setFaceMatchOptIn(client.id, false) !== 1) {
+        throw new HttpError(404, 'Your saved reference image could not be deleted.');
+      }
       sendJSON(res, 200, {
         ok: true,
         hasReferenceImage: false,
@@ -1261,7 +4744,7 @@ async function handleRequest(req, res) {
     }
 
     if (pathname === '/chat-upload') {
-      const client = requireRole(req, 'client');
+      const client = requireMemberIdentity(req);
       if (!takeRateLimit(
         chatUploadRequestTimes,
         client.id,
@@ -1287,49 +4770,47 @@ async function handleRequest(req, res) {
       }
 
       const fileName = await saveJpegUpload(imageData);
-      if (chatUploadFileNames.size >= 5000) {
-        const oldestFileName = chatUploadFileNames.keys().next().value;
-        if (oldestFileName !== undefined) chatUploadFileNames.delete(oldestFileName);
+      try {
+        db.insertChatUpload({
+          file_name: fileName,
+          owner_id: client.id,
+          created_at: Date.now(),
+        });
+      } catch (error) {
+        await fs.promises.unlink(path.join(UPLOADS_DIR, fileName));
+        throw error;
       }
-      chatUploadFileNames.set(fileName, client.id);
       sendJSON(res, 201, { ok: true, imageUrl: `/uploads/${fileName}` });
       return;
     }
 
     if (pathname === '/upload') {
-      requireRole(req, 'photographer');
-      const body = await readJSON(req, MAX_JSON_BYTES);
-      const photographer = getDevice(user.id);
-      if (!photographer || !photographer.online) {
-        throw new HttpError(400, 'Go online before uploading photos.');
+      const creatorUser = requireActiveCreator(req);
+      const body = await readJSON(req, MAX_PORTFOLIO_REQUEST_BYTES);
+      const photographer = ensureDevice(creatorUser.id);
+      if (!photographer.creatorProfileId) {
+        throw new HttpError(409, 'Complete Creator setup before uploading photos.');
       }
       if (typeof body.image !== 'string') throw new HttpError(400, 'image is required');
-      const match = body.image.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/);
-      if (!match || match[1].length % 4 === 1) {
-        throw new HttpError(400, 'A Base64 JPEG image is required');
-      }
-      const imageData = Buffer.from(match[1], 'base64');
-      const validJpeg = imageData.length >= 4 &&
-        imageData[0] === 0xff && imageData[1] === 0xd8 &&
-        imageData[imageData.length - 2] === 0xff &&
-        imageData[imageData.length - 1] === 0xd9;
-      if (!validJpeg) throw new HttpError(400, 'Image data is not a valid JPEG');
-      if (imageData.length > MAX_IMAGE_BYTES) {
-        throw new HttpError(413, 'Image must be 50 MB or smaller');
-      }
-
-      const fileName = await saveJpegUpload(imageData);
-
+      const fileName = await storePortfolioPhoto(body.image);
+      const createdAt = Date.now();
       const photo = {
         fileName,
-        spot: photographer.spot,
-        lat: photographer.lat,
-        lng: photographer.lng,
-        photographerId: user.id,
-        time: Date.now(),
-        unlockedBy: [],
+        photographerId: creatorUser.id,
+        creatorProfileId: photographer.creatorProfileId,
+        time: createdAt,
       };
-      photos.push(photo);
+      try {
+        db.insertCreatorPhoto({
+          file_name: fileName,
+          owner_id: creatorUser.id,
+          identity_id: photographer.creatorProfileId,
+          created_at: createdAt,
+        });
+      } catch (error) {
+        await fs.promises.unlink(path.join(UPLOADS_DIR, fileName));
+        throw error;
+      }
 
       const referenceImageClients =
         db.listClientsWithReferenceImage(MAX_AUTO_MATCH_CLIENTS + 1);
@@ -1364,7 +4845,14 @@ async function handleRequest(req, res) {
       }
       sendJSON(res, 201, {
         ok: true,
-        photo,
+        photo: {
+          fileName: photo.fileName,
+          creatorId: photo.creatorProfileId,
+          businessName: photographer.businessName,
+          category: photographer.category,
+          creatorPhotoUrl: `/photographer/${photo.creatorProfileId}/photo`,
+          time: photo.time,
+        },
         autoMatch: {
           referenceImageClients: Math.min(referenceImageClients.length, MAX_AUTO_MATCH_CLIENTS),
           faceIdClients: Math.min(referenceImageClients.length, MAX_AUTO_MATCH_CLIENTS),
@@ -1376,20 +4864,27 @@ async function handleRequest(req, res) {
     }
 
     if (pathname === '/match-photo') {
-      requireRole(req, 'client');
+      requireSameOriginMutation(req);
+      requirePersonalIdentity(req);
       const body = await readJSON(req, 5 * 1024 * 1024);
-      const photographerId = Number(body.photographerId);
+      const creatorId = Number(body.creatorId);
       if (body.consent !== true) throw new HttpError(400, 'Consent is required before matching photos');
       const clientId = user.id;
       const client = getDevice(clientId);
-      const photographer = getDevice(photographerId);
-      if (!client) throw new HttpError(400, 'Save your client profile before matching photos');
+      const creatorProfile = isValidId(creatorId)
+        ? db.findCreatorProfileByIdentityId(creatorId)
+        : null;
+      const photographer = creatorProfile && getDevice(creatorProfile.user_id);
+      if (!client) throw new HttpError(400, 'Save your personal profile before matching photos');
       if (body.useSavedReference !== undefined && typeof body.useSavedReference !== 'boolean') {
         throw new HttpError(400, 'useSavedReference must be a boolean');
       }
-      if (!isValidId(photographerId) || !photographer ||
-          photographer.role !== 'photographer') {
-        throw new HttpError(400, 'A valid photographerId is required');
+      if (!creatorProfile || !photographer || creatorProfile.user_id === user.id) {
+        throw new HttpError(400, 'A valid Creator profile is required');
+      }
+      if (!db.isFaceMatchOptedIn(user.id) ||
+          db.areUsersBlocked(user.id, creatorProfile.user_id)) {
+        throw new HttpError(409, 'Photo matching is currently unavailable.');
       }
       if (photographer.allowGeminiPhotoMatching !== true) {
         throw new HttpError(403, 'This photographer has not enabled Gemini photo matching');
@@ -1413,10 +4908,9 @@ async function handleRequest(req, res) {
         throw new HttpError(400, 'The reference image could not be decoded');
       }
 
-      const photographerPhotos = photos
-        .filter((photo) => photo.photographerId === photographerId)
-        .slice()
-        .reverse();
+      const photographerPhotos = db.listCreatorPhotosForOwner(creatorProfile.user_id)
+        .filter((photo) => !removedModerationFiles.has(photo.file_name))
+        .map((photo) => ({ fileName: photo.file_name }));
       if (photographerPhotos.length === 0) {
         sendJSON(res, 200, { ok: true, matches: [], scannedCount: 0 });
         return;
@@ -1499,44 +4993,37 @@ async function handleRequest(req, res) {
     }
 
     if (pathname === '/unlock-photo') {
-      const client = requireRole(req, 'client');
-      const body = await readJSON(req);
-      let fileName = typeof body.fileName === 'string' ? body.fileName : '';
-      if (typeof body.imageUrl === 'string') {
-        const imageMatch = body.imageUrl.match(/^\/uploads\/(photo_[0-9]+\.jpg)$/);
-        if (!imageMatch) throw new HttpError(400, 'A valid uploaded imageUrl is required');
-        fileName = imageMatch[1];
-      }
-      const photo = photos.find((candidate) => candidate.fileName === fileName);
-      if (!photo) throw new HttpError(404, 'Photo not found');
-      if (!Array.isArray(photo.unlockedBy)) photo.unlockedBy = [];
-      if (!photo.unlockedBy.includes(client.id)) photo.unlockedBy.push(client.id);
-      const imageUrl = `/uploads/${photo.fileName}`;
-      messages.forEach((message) => {
-        if (message.imageUrl === imageUrl && message.toId === client.id) {
-          message.locked = false;
-        }
-      });
-      sendJSON(res, 200, { ok: true, fileName: photo.fileName, imageUrl, locked: false });
-      return;
+      throw new HttpError(410, 'Photo unlocking is not available.');
     }
 
     if (pathname === '/book') {
-      const client = requireRole(req, 'client');
+      const client = requirePersonalIdentity(req);
       const body = await readJSON(req);
-      const photographerId = Number(body.photographerId);
+      const creatorId = Number(body.creatorId);
       const date = typeof body.date === 'string' ? body.date.trim() : '';
       const time = typeof body.time === 'string' ? body.time.trim() : '';
       const details = typeof body.details === 'string' ? body.details.trim() : '';
-      if (!isValidId(photographerId)) {
-        throw new HttpError(400, 'A valid photographerId is required');
+      if (!isValidId(creatorId)) {
+        throw new HttpError(400, 'A valid creatorId is required');
       }
-      const photographerUser = db.findById(photographerId);
-      if (!photographerUser || photographerUser.role !== 'photographer') {
-        throw new HttpError(404, 'Photographer not found');
+      const creatorProfile = db.findCreatorProfileByIdentityId(creatorId);
+      const creatorUser = creatorProfile && db.findById(creatorProfile.user_id);
+      if (!creatorProfile || !creatorUser || !isEmailVerified(creatorUser)) {
+        throw new HttpError(404, 'Creator not found');
       }
-      if (photographerUser.accept_bookings !== 1) {
-        throw new HttpError(403, 'This photographer is not accepting bookings');
+      if (db.isAccountSuspended(creatorUser.id)) {
+        throw new HttpError(409, 'This booking is currently unavailable.');
+      }
+      if (db.areUsersBlocked(client.id, creatorUser.id)) {
+        throw new HttpError(409, 'This interaction is currently unavailable.');
+      }
+      if (creatorUser.id === client.id) {
+        throw new HttpError(403, 'You cannot book your own Creator profile.');
+      }
+      if (creatorProfile.accept_bookings !== 1 ||
+          !Number.isSafeInteger(creatorProfile.hourly_rate) ||
+          creatorProfile.hourly_rate < 1) {
+        throw new HttpError(403, 'This Creator is not accepting bookings.');
       }
       const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(date)
         ? new Date(`${date}T00:00:00Z`)
@@ -1565,7 +5052,7 @@ async function handleRequest(req, res) {
 
       const bookingId = db.insertBooking({
         client_id: client.id,
-        photographer_id: photographerId,
+        photographer_id: creatorUser.id,
         event_date: date,
         event_time: time,
         details,
@@ -1575,10 +5062,12 @@ async function handleRequest(req, res) {
       const clientName = clientUser?.spot || clientUser?.username || 'Client';
       pushMessage({
         fromId: client.id,
+        fromIdentityId: client.activeIdentityId,
         senderName: clientName,
         fromName: clientName,
-        toId: photographerId,
-        toName: photographerUser.spot || photographerUser.username,
+        toId: creatorUser.id,
+        toIdentityId: creatorId,
+        toName: creatorProfile.business_name,
         text: `📅 Booking request: ${date} at ${time} — ${details.slice(0, 200)}`,
       });
       sendJSON(res, 201, { ok: true, booking: publicBooking(booking) });
@@ -1587,7 +5076,7 @@ async function handleRequest(req, res) {
 
     const bookingResponseMatch = pathname.match(/^\/bookings\/([0-9]+)\/respond$/);
     if (bookingResponseMatch) {
-      const photographer = requireRole(req, 'photographer');
+      const photographer = requireActiveCreator(req);
       const bookingId = Number(bookingResponseMatch[1]);
       const body = await readJSON(req);
       if (body.status !== 'accepted' && body.status !== 'declined') {
@@ -1597,20 +5086,30 @@ async function handleRequest(req, res) {
       if (!booking || booking.photographer_id !== photographer.id) {
         throw new HttpError(404, 'Booking not found');
       }
+      const clientUser = db.findById(booking.client_id);
+      if (!isEmailVerified(clientUser)) {
+        throw new HttpError(403, 'The client must verify their email before booking actions.');
+      }
+      if (db.isAccountSuspended(booking.client_id) ||
+          db.isAccountSuspended(booking.photographer_id)) {
+        throw new HttpError(409, 'This booking is currently unavailable.');
+      }
       if (booking.status !== 'pending') {
         throw new HttpError(409, 'This booking has already been answered');
       }
       db.updateBookingStatus(bookingId, photographer.id, body.status);
       const updated = db.findBookingById(bookingId);
       const photographerUser = db.findById(photographer.id);
-      const clientUser = db.findById(booking.client_id);
       const photographerName = photographerUser?.spot || photographerUser?.username || 'Photographer';
       if (clientUser) {
+        const clientIdentity = db.findPersonalIdentityByAccountId(clientUser.id);
         pushMessage({
           fromId: photographer.id,
+          fromIdentityId: photographer.activeIdentityId,
           senderName: photographerName,
           fromName: photographerName,
           toId: booking.client_id,
+          toIdentityId: clientIdentity?.id || null,
           toName: clientUser.spot || clientUser.username,
           text: body.status === 'accepted'
             ? `📅 Booking accepted for ${booking.event_date} at ${booking.event_time}. See you there!`
@@ -1621,59 +5120,113 @@ async function handleRequest(req, res) {
       return;
     }
 
+    const bookingCompletionMatch = pathname.match(/^\/bookings\/([0-9]+)\/complete$/);
+    if (bookingCompletionMatch) {
+      requireSameOriginMutation(req);
+      const creator = requireActiveCreator(req);
+      const bookingId = Number(bookingCompletionMatch[1]);
+      const booking = isValidId(bookingId) ? db.findBookingById(bookingId) : null;
+      if (!booking || booking.photographer_id !== creator.id) {
+        throw new HttpError(404, 'Booking not found.');
+      }
+      if (booking.status !== 'accepted' || booking.completed_at !== null) {
+        throw new HttpError(409, 'Only accepted, incomplete bookings can be completed.');
+      }
+      if (db.isAccountSuspended(booking.client_id) ||
+          db.isAccountSuspended(booking.photographer_id)) {
+        throw new HttpError(409, 'This booking is currently unavailable.');
+      }
+      if (!hasBookingTimePassed(booking.event_date, booking.event_time)) {
+        throw new HttpError(409, 'This booking can be completed after its scheduled time in Ghana.');
+      }
+      if (db.completeBooking(bookingId, creator.id) !== 1) {
+        throw new HttpError(409, 'This booking has already been completed.');
+      }
+      sendJSON(res, 200, {
+        ok: true,
+        booking: publicBooking(db.findBookingById(bookingId)),
+      });
+      return;
+    }
+
     if (pathname === '/send-message') {
+      const senderSessionUser = requireMemberIdentity(req);
       const body = await readJSON(req);
-      const fromId = user.id;
-      const toId = Number(body.toId);
+      const fromId = senderSessionUser.id;
+      const toIdentityId = Number(body.toIdentityId ?? body.toId);
+      const recipientIdentity = isValidId(toIdentityId)
+        ? db.findIdentityById(toIdentityId)
+        : null;
+      const toId = recipientIdentity?.account_id;
       const sender = db.findById(fromId);
       const recipient = db.findById(toId);
-      const senderDevice = getDevice(fromId);
-      const recipientDevice = getDevice(toId);
       const text = typeof body.text === 'string' ? body.text.trim() : '';
-      if (body.locked !== undefined && typeof body.locked !== 'boolean') {
-        throw new HttpError(400, 'locked must be a boolean');
-      }
-      if (!isValidId(toId) || toId === fromId || !sender || !recipient ||
-          sender.role === recipient.role) {
+      if (!recipientIdentity || !sender || !recipient || toId === fromId ||
+          (senderSessionUser.activeIdentityType === 'creator' &&
+            recipientIdentity.identity_type === 'creator')) {
         throw new HttpError(400, 'A valid conversation recipient is required');
+      }
+      if (!isEmailVerified(recipient)) {
+        throw new HttpError(403, 'The recipient must verify their email before chatting.');
+      }
+      if (db.isAccountSuspended(recipient.id)) {
+        throw new HttpError(409, 'This conversation is currently unavailable.');
+      }
+      if (db.areUsersBlocked(fromId, toId)) {
+        throw new HttpError(409, 'This interaction is currently unavailable.');
+      }
+      if (recipientIdentity.identity_type === 'creator') {
+        const messagePolicy =
+          db.findCreatorProfileByUserId(recipient.id)?.message_policy || 'everyone';
+        if (messagePolicy === 'nobody' ||
+            (messagePolicy === 'accepted_booking_clients' &&
+              !db.hasAcceptedBookingBetween(fromId, toId))) {
+          throw new HttpError(409, 'This interaction is currently unavailable.');
+        }
       }
       if ((!text && body.imageUrl === undefined) || text.length > 1000) {
         throw new HttpError(400, 'Message must be between 1 and 1000 characters');
       }
-      const senderName = senderDevice?.spot || sender.username;
+      const senderIdentity = publicIdentity(senderSessionUser.activeIdentityId);
+      const senderName = senderIdentity?.businessName || senderIdentity?.name ||
+        sender.username;
       let imageUrl = null;
       if (body.imageUrl !== undefined) {
         if (typeof body.imageUrl !== 'string') {
           throw new HttpError(400, 'imageUrl must be a string');
         }
-        const imageMatch = body.imageUrl.trim().match(/^\/uploads\/(photo_[0-9]+\.jpg)$/);
-        if (!imageMatch) throw new HttpError(400, 'A valid uploaded imageUrl is required');
-        const photo = photos.find((candidate) => candidate.fileName === imageMatch[1]);
-        const validPhotographerPhoto =
-          sender.role === 'photographer' && photo && photo.photographerId === fromId;
-        const validClientAttachment =
-          sender.role === 'client' && chatUploadFileNames.get(imageMatch[1]) === fromId;
-        if (!validPhotographerPhoto && !validClientAttachment) {
+        const imageMatch = body.imageUrl.trim().match(/^\/uploads\/([^/]+)$/);
+        if (!imageMatch || !PORTFOLIO_FILENAME_PATTERN.test(imageMatch[1])) {
+          throw new HttpError(400, 'A valid uploaded imageUrl is required');
+        }
+        const photo = db.findCreatorPhotoByFileName(imageMatch[1]);
+        const validCreatorPhoto =
+          senderSessionUser.activeIdentityType === 'creator' &&
+          photo && photo.owner_id === fromId;
+        const chatUpload = db.findChatUploadByFileName(imageMatch[1]);
+        const validClientAttachment = chatUpload?.owner_id === fromId;
+        if (!validCreatorPhoto && !validClientAttachment) {
           throw new HttpError(400, 'The uploaded photo cannot be sent in this conversation');
         }
         imageUrl = `/uploads/${imageMatch[1]}`;
-      } else if (body.locked !== undefined) {
-        throw new HttpError(400, 'locked can only be set for a photo message');
       }
-      const message = {
-        id: nextMessageId++,
+      const message = db.insertMessage({
         fromId,
+        fromIdentityId: senderSessionUser.activeIdentityId,
         senderName,
         fromName: senderName,
         toId,
-        toName: recipientDevice?.spot || recipient.username,
+        toIdentityId,
+        toName: recipientIdentity.business_name ||
+          recipientIdentity.username || recipient.username,
         text: text || (imageUrl ? '📷 Photo' : ''),
-        ...(imageUrl ? { imageUrl, locked: body.locked === true } : {}),
+        ...(imageUrl ? { imageUrl } : {}),
         time: Date.now(),
-      };
-      messages.push(message);
-      if (messages.length > 5000) messages.splice(0, messages.length - 5000);
-      sendJSON(res, 201, { ok: true, message });
+      });
+      sendJSON(res, 201, {
+        ok: true,
+        message: publicMessage(message),
+      });
       return;
     }
   }
@@ -1704,13 +5257,229 @@ const server = http.createServer((req, res) => {
   });
 });
 
+io = new SocketServer(server, {
+  cors: {
+    origin: [...socketAllowedOrigins],
+    credentials: true,
+  },
+  allowRequest: (req, callback) => {
+    const origin = req.headers.origin;
+    const sameOriginFetch = origin === undefined &&
+      req.headers['sec-fetch-site'] === 'same-origin';
+    callback(null, sameOriginFetch ||
+      (typeof origin === 'string' && socketAllowedOrigins.has(origin)));
+  },
+});
+io.use(createSocketAuthMiddleware({
+  parseCookies,
+  sessionCookie: SESSION_COOKIE,
+  findSession: (sessionId) => db.findSession(sessionId),
+}));
+io.on('connection', (socket) => {
+  registerSocketForUser(socket);
+
+  socket.on('location:update', (payload, acknowledge) => {
+    const user = getCurrentSocketUser(socket);
+    if (!user) {
+      if (typeof acknowledge === 'function') {
+        acknowledge({ ok: false, code: 'UNAUTHENTICATED', error: 'Please log in again.' });
+      }
+      return;
+    }
+    if (user.role === 'admin' || !user.activeIdentityId) {
+      if (typeof acknowledge === 'function') {
+        acknowledge({
+          ok: false,
+          code: 'FORBIDDEN',
+          error: 'Choose a personal or Creator profile to use nearby radar.',
+        });
+      }
+      return;
+    }
+    if (user.activeIdentityType === 'creator' &&
+        db.creatorAvailabilityToggleRequired(user.id)) {
+      if (typeof acknowledge === 'function') {
+        acknowledge({
+          ok: false,
+          code: 'AVAILABILITY_REQUIRES_OPT_IN',
+          error: 'Turn Available on again before sharing location.',
+        });
+      }
+      return;
+    }
+
+    let position;
+    try {
+      const parsedPosition = parseSocketPosition(payload);
+      position = {
+        ...parsedPosition,
+        accuracy: Math.min(parsedPosition.accuracy, MAX_SPEED_CHECK_ACCURACY_METERS),
+      };
+    } catch (error) {
+      if (typeof acknowledge === 'function') {
+        acknowledge({ ok: false, code: 'INVALID_POSITION', error: error.message });
+      }
+      return;
+    }
+
+    const now = Date.now();
+    const nextPosition = { ...position, updatedAt: now };
+    if (hasImpossibleLocationJump(lastKnownPositionForUser(user.id), nextPosition)) {
+      const withinRejectionLimit = allowRejectedLocationUpdate(user.id, now);
+      if (typeof acknowledge === 'function') {
+        acknowledge({
+          ok: false,
+          code: withinRejectionLimit ? 'IMPOSSIBLE_LOCATION_JUMP' : 'RATE_LIMITED',
+          error: withinRejectionLimit
+            ? 'Impossible location jump detected.'
+            : 'Too many rejected location updates. Try again later.',
+        });
+      }
+      return;
+    }
+    if (!allowPositionUpdate(positionUpdateTimes, user.id, now)) {
+      if (typeof acknowledge === 'function') {
+        acknowledge({
+          ok: false,
+          code: 'RATE_LIMITED',
+          error: 'Location updates are limited to once every five seconds.',
+        });
+      }
+      return;
+    }
+
+    socket.data.location = nextPosition;
+    const device = ensureDevice(user.id);
+    if (isEmailVerified(user) && canSetAvailability(user) &&
+        device?.available === true) {
+      updateAvailablePosition(user.id, socket.data.location, socket.id);
+    } else if (user.activeIdentityType === 'creator') {
+      removeAvailablePosition(user.id);
+    }
+    if (isEmailVerified(user) && user.activeIdentityType === 'personal' &&
+        device?.personalMapVisible === true) {
+      updateStudentPosition(user.id, socket.data.location, socket.id);
+    } else if (user.activeIdentityType === 'personal') {
+      removeStudentPosition(user.id);
+    }
+
+    if (typeof acknowledge === 'function') acknowledge({ ok: true });
+    broadcastRadarUpdates();
+  });
+
+  socket.on('radar:query', (payload) => {
+    const user = getCurrentSocketUser(socket);
+    if (!user) return;
+    if (user.role === 'admin' || !user.activeIdentityId) {
+      socket.emit('radar:error', {
+        code: 'FORBIDDEN',
+        error: 'Choose a personal or Creator profile to use nearby radar.',
+      });
+      return;
+    }
+    const radius = payload && typeof payload === 'object' ? payload.radius : null;
+    if (!RADAR_RADII.includes(radius)) {
+      socket.emit('radar:error', {
+        code: 'INVALID_RADIUS',
+        error: 'Choose a 50, 100, or 200 meter radius.',
+      });
+      return;
+    }
+    if (radius === 50) {
+      if (!allowRadarSearch(radarRequestTimes, user.id)) {
+        socket.emit('radar:error', {
+          code: 'RATE_LIMITED',
+          error: RADAR_RATE_LIMIT_MESSAGE,
+        });
+        return;
+      }
+
+      const result = radarPayload(socket, radius);
+      if (!result) {
+        socket.emit('radar:error', {
+          code: 'LOCATION_REQUIRED',
+          error: 'Share your location to search nearby.',
+        });
+        return;
+      }
+      const searchId = startRadarSearch(radarSearches, user.id);
+      socket.data.radarRadius = radius;
+      socket.data.radarSearchId = searchId;
+      result.searchId = searchId;
+      socket.emit('radar:results', result);
+      return;
+    }
+
+    const searchId = payload.searchId;
+    if (!allowRadarContinuation(
+      radarSearches,
+      radarContinuationRequestTimes,
+      user.id,
+      radius,
+      searchId,
+    )) {
+      socket.emit('radar:error', {
+        code: 'RATE_LIMITED',
+        error: RADAR_RATE_LIMIT_MESSAGE,
+      });
+      return;
+    }
+    socket.data.radarRadius = radius;
+    socket.data.radarSearchId = searchId;
+    const result = radarPayload(socket, radius);
+    if (result) socket.emit('radar:results', result);
+    else socket.emit('radar:error', {
+      code: 'LOCATION_REQUIRED',
+      error: 'Share your location to search nearby.',
+    });
+  });
+
+  socket.on('location:pause', () => {
+    if (getCurrentSocketUser(socket)) pauseSocketLocation(socket);
+  });
+  socket.on('radar:stop', () => {
+    if (getCurrentSocketUser(socket)) pauseSocketLocation(socket);
+  });
+  socket.on('disconnect', () => unregisterSocketForUser(socket));
+});
+
+const liveLocationCleanupTimer = setInterval(() => {
+  const now = Date.now();
+  const expiredUserIds = pruneStalePositions(availablePositions, now);
+  const expiredStudentIds = pruneStalePositions(studentPositions, now);
+  for (const userId of expiredUserIds) removeAvailablePosition(userId);
+
+  for (const socket of io.sockets.sockets.values()) {
+    if (!db.findSession(socket.data.sessionId)) socket.disconnect(true);
+  }
+  for (const [userId, updatedAt] of positionUpdateTimes) {
+    if (Date.now() - updatedAt > LOCATION_TTL_MS) positionUpdateTimes.delete(userId);
+  }
+  if (expiredUserIds.length || expiredStudentIds.length) broadcastRadarUpdates();
+}, 15 * 1000);
+liveLocationCleanupTimer.unref();
+
 const sessionCleanupTimer = setInterval(cleanupExpiredSessions, 60 * 60 * 1000);
 sessionCleanupTimer.unref();
 cleanupExpiredSessions();
 const rateLimitCleanupTimer = setInterval(cleanupRateLimitBuckets, 60 * 60 * 1000);
 rateLimitCleanupTimer.unref();
+const moderationRetentionTimer = setInterval(() => {
+  void cleanupModerationRetention().catch((error) => {
+    console.error('[MODERATION] Retention cleanup failed.', {
+      name: error instanceof Error ? error.name : 'Error',
+    });
+  });
+}, 60 * 60 * 1000);
+moderationRetentionTimer.unref();
+void cleanupModerationRetention().catch((error) => {
+  console.error('[MODERATION] Retention cleanup failed.', {
+    name: error instanceof Error ? error.name : 'Error',
+  });
+});
 
 server.listen(PORT, '0.0.0.0', () => {
+  console.info(`[DB] Database file: ${db.databasePath}`);
   console.log(`GPC server running on port ${PORT}`);
   console.log(`Home:         http://localhost:${PORT}/`);
   console.log(`Log in:       http://localhost:${PORT}/login`);
@@ -1719,6 +5488,6 @@ server.listen(PORT, '0.0.0.0', () => {
   if (!process.env.ADMIN_TOKEN) {
     console.warn('[WARN] ADMIN_TOKEN is not set; /admin and admin data routes are disabled.');
   } else {
-    console.log(`Admin:        http://localhost:${PORT}/admin  (open once with ?adminToken=YOUR_TOKEN)`);
+    console.log(`Admin:        http://localhost:${PORT}/admin  (enter the token in the page)`);
   }
 });

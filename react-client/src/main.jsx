@@ -7,4 +7,6 @@ import '@fontsource/montserrat/900.css'
 import './index.css'
 import App from './App.jsx'
 
+document.addEventListener('touchstart', () => {}, { passive: true })
+
 createRoot(document.getElementById('root')).render(<App />)

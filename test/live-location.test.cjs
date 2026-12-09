@@ -1,0 +1,434 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { clearSessionCookie, setSessionCookie } = require('../auth');
+const {
+  LOCATION_TTL_MS,
+  MAX_LOCATION_ACCURACY_METERS,
+  MAX_LOCATION_SPEED_MPS,
+  MAX_RADAR_CONTINUATIONS_PER_HOUR,
+  MAX_RADAR_SEARCHES_PER_HOUR,
+  RADAR_CONTINUATION_WINDOW_MS,
+  RADAR_SEARCH_WINDOW_MS,
+  allowRadarContinuation,
+  allowRadarSearch,
+  allowPositionUpdate,
+  canSetAvailability,
+  createSocketAuthMiddleware,
+  getNearbyCreators,
+  getNearbyStudents,
+  hasImpossibleLocationJump,
+  parseSocketPosition,
+  parseReportedAccuracy,
+  pruneStalePositions,
+  startRadarSearch,
+} = require('../live-location');
+
+const now = 1_800_000_000_000;
+
+test('session cookies are HttpOnly and SameSite=Lax, Secure only in production', () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  const headers = {};
+  const response = { setHeader: (name, value) => { headers[name] = value; } };
+  try {
+    process.env.NODE_ENV = 'development';
+    setSessionCookie(response, 'session', 60_000, false);
+    assert.match(headers['Set-Cookie'], /HttpOnly/);
+    assert.match(headers['Set-Cookie'], /SameSite=Lax/);
+    assert.doesNotMatch(headers['Set-Cookie'], /Secure/);
+
+    process.env.NODE_ENV = 'production';
+    setSessionCookie(response, 'session', 60_000, false);
+    assert.match(headers['Set-Cookie'], /HttpOnly/);
+    assert.match(headers['Set-Cookie'], /SameSite=Lax/);
+    assert.match(headers['Set-Cookie'], /Secure/);
+    clearSessionCookie(response);
+    assert.match(headers['Set-Cookie'], /HttpOnly/);
+    assert.match(headers['Set-Cookie'], /SameSite=Lax/);
+    assert.match(headers['Set-Cookie'], /Secure/);
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+  }
+});
+
+function makeDevice(userId, role, available) {
+  return {
+    userId,
+    username: `user${userId}`,
+    role,
+    spot: '',
+    creatorProfileId: role === 'photographer' ? userId + 1000 : null,
+    businessName: role === 'photographer' ? `Studio ${userId}` : '',
+    category: role === 'photographer' ? 'Portrait' : '',
+    available,
+    online: available,
+  };
+}
+
+test('nearby results include only available creators and omit exact coordinates', () => {
+  const positions = new Map([
+    [2, { lat: 0, lng: 0.0001, updatedAt: now }],
+    [3, { lat: 0, lng: 0.0002, updatedAt: now }],
+    [4, { lat: 0, lng: 0.0003, updatedAt: now }],
+    [5, { lat: 0, lng: 0.0006, updatedAt: now }],
+    [6, { lat: 0, lng: 0.0013, updatedAt: now }],
+  ]);
+  const creators = getNearbyCreators({
+    requesterId: 1,
+    requesterPosition: { lat: 0, lng: 0 },
+    radius: 200,
+    positions,
+    devices: [
+      makeDevice(2, 'photographer', true),
+      makeDevice(3, 'photographer', false),
+      makeDevice(4, 'client', true),
+      makeDevice(5, 'photographer', true),
+      makeDevice(6, 'photographer', true),
+    ],
+    sessionId: 'session-one',
+    isBlockedBetween: () => false,
+    now,
+  });
+
+  assert.deepEqual(creators.map((creator) => creator.id), [1002, 1005, 1006]);
+  assert.deepEqual(
+    Object.keys(creators[0]).sort(),
+    [
+      'acceptBookings', 'angle', 'businessName', 'category', 'distance',
+      'hourlyRate', 'id', 'photoUrl', 'username',
+    ].sort(),
+  );
+  assert.equal(creators[0].acceptBookings, false);
+    assert.equal(creators[0].hourlyRate, null);
+  assert.doesNotMatch(JSON.stringify(creators), /latitude|longitude|"lat"|"lng"/i);
+  assert.equal(creators[0].businessName, 'Studio 2');
+  assert.equal(creators[0].category, 'Portrait');
+  assert.equal(creators[0].photoUrl, '/photographer/1002/photo');
+  assert.equal(creators[0].username, 'user2');
+  assert.deepEqual(creators.map((creator) => creator.distance), [50, 100, 200]);
+  assert.doesNotMatch(JSON.stringify(creators), /email|userId/i);
+
+  const sameSession = getNearbyCreators({
+    requesterId: 1,
+    requesterPosition: { lat: 0, lng: 0 },
+    radius: 200,
+    positions,
+    devices: [makeDevice(2, 'photographer', true)],
+    sessionId: 'session-one',
+    isBlockedBetween: () => false,
+    now,
+  });
+  const anotherSession = getNearbyCreators({
+    requesterId: 1,
+    requesterPosition: { lat: 0, lng: 0 },
+    radius: 200,
+    positions,
+    devices: [makeDevice(2, 'photographer', true)],
+    sessionId: 'session-two',
+    isBlockedBetween: () => false,
+    now,
+  });
+  assert.equal(sameSession[0].angle, creators[0].angle);
+  assert.notEqual(anotherSession[0].angle, creators[0].angle);
+});
+
+test('nearby students require opt-in and verified accounts and omit coordinates', () => {
+  const positions = new Map([
+    [2, { lat: 0, lng: 0.0001, updatedAt: now }],
+    [3, { lat: 0, lng: 0.0002, updatedAt: now }],
+    [4, { lat: 0, lng: 0.0003, updatedAt: now }],
+    [5, { lat: 0, lng: 0.0004, updatedAt: now }],
+  ]);
+  const students = getNearbyStudents({
+    requesterId: 1,
+    requesterPosition: { lat: 0, lng: 0 },
+    radius: 200,
+    positions,
+    devices: [
+      {
+        userId: 2,
+        personalProfileId: 2002,
+        personalMapVisible: true,
+        emailVerified: true,
+        username: 'student2',
+        hasPersonalPhoto: false,
+      },
+      {
+        userId: 3,
+        personalProfileId: 2003,
+        personalMapVisible: false,
+        emailVerified: true,
+        username: 'student3',
+      },
+      {
+        userId: 4,
+        personalProfileId: 2004,
+        personalMapVisible: true,
+        emailVerified: false,
+        username: 'student4',
+      },
+      {
+        userId: 5,
+        personalProfileId: 2005,
+        personalMapVisible: true,
+        emailVerified: true,
+        username: 'student5',
+      },
+    ],
+    sessionId: 'session-one',
+    isBlockedBetween: (requesterId, studentId) =>
+      requesterId === 1 && studentId === 5,
+    now,
+  });
+
+  assert.deepEqual(students.map((student) => student.id), [2002]);
+  assert.equal(students[0].name, 'student2');
+  assert.equal(students[0].username, 'student2');
+  assert.equal(students[0].type, 'personal');
+  assert.equal(students[0].photoUrl, null);
+  assert.equal(students[0].distance, 50);
+  assert.doesNotMatch(JSON.stringify(students), /latitude|longitude|"lat"|"lng"/i);
+});
+
+test('radar omits accounts blocked in either direction', () => {
+  const creators = getNearbyCreators({
+    requesterId: 1,
+    requesterPosition: { lat: 0, lng: 0 },
+    radius: 50,
+    positions: new Map([[2, { lat: 0, lng: 0.0001, updatedAt: now }]]),
+    devices: [makeDevice(2, 'photographer', true)],
+    sessionId: 'session-one',
+    isBlockedBetween: (requesterId, creatorId) =>
+      (requesterId === 1 && creatorId === 2) ||
+      (requesterId === 2 && creatorId === 1),
+    now,
+  });
+  assert.deepEqual(creators, []);
+});
+
+test('radar search limit is twenty searches per user per rolling hour', () => {
+  const requests = new Map();
+  for (let count = 0; count < MAX_RADAR_SEARCHES_PER_HOUR; count += 1) {
+    assert.equal(allowRadarSearch(requests, 7, now + count), true);
+  }
+  assert.equal(allowRadarSearch(requests, 7, now + 20), false);
+  assert.equal(allowRadarSearch(requests, 8, now + 20), true);
+  assert.equal(
+    allowRadarSearch(requests, 7, now + RADAR_SEARCH_WINDOW_MS),
+    true,
+  );
+});
+
+test('radar continuations are search-bound, time-limited, and capped separately', () => {
+  const searches = new Map();
+  const continuationTimes = new Map();
+  const searchId = startRadarSearch(searches, 7, now);
+
+  assert.equal(
+    allowRadarContinuation(searches, continuationTimes, 7, 100, searchId, now + RADAR_CONTINUATION_WINDOW_MS),
+    true,
+  );
+  assert.equal(
+    allowRadarContinuation(searches, continuationTimes, 7, 100, searchId, now + RADAR_CONTINUATION_WINDOW_MS),
+    false,
+  );
+  assert.equal(
+    allowRadarContinuation(searches, continuationTimes, 7, 200, searchId, now + RADAR_CONTINUATION_WINDOW_MS),
+    true,
+  );
+  assert.equal(
+    allowRadarContinuation(searches, continuationTimes, 8, 100, searchId, now + 1),
+    false,
+  );
+
+  const expiredSearchId = startRadarSearch(searches, 8, now);
+  assert.equal(
+    allowRadarContinuation(
+      searches,
+      continuationTimes,
+      8,
+      100,
+      expiredSearchId,
+      now + RADAR_CONTINUATION_WINDOW_MS + 1,
+    ),
+    false,
+  );
+
+  const cappedSearches = new Map();
+  const cappedTimes = new Map();
+  for (let count = 0; count < MAX_RADAR_CONTINUATIONS_PER_HOUR; count += 1) {
+    const userSearchId = startRadarSearch(cappedSearches, 9, now + count);
+    assert.equal(
+      allowRadarContinuation(
+        cappedSearches,
+        cappedTimes,
+        9,
+        count % 2 === 0 ? 100 : 200,
+        userSearchId,
+        now + count,
+      ),
+      true,
+    );
+  }
+  const overCapSearchId = startRadarSearch(cappedSearches, 9, now + 100);
+  assert.equal(
+    allowRadarContinuation(cappedSearches, cappedTimes, 9, 100, overCapSearchId, now + 100),
+    false,
+  );
+  assert.equal(
+    allowRadarContinuation(cappedSearches, cappedTimes, 10, 100, 'other-user-search', now + 100),
+    false,
+  );
+});
+
+test('socket authentication middleware rejects a missing session cookie', () => {
+  const middleware = createSocketAuthMiddleware({
+    parseCookies: () => ({}),
+    sessionCookie: 'gallery_session',
+    findSession: () => null,
+  });
+  let receivedError;
+  middleware({ request: { headers: {} }, data: {} }, (error) => {
+    receivedError = error;
+  });
+
+  assert.equal(receivedError?.data?.code, 'UNAUTHENTICATED');
+});
+
+test('socket authentication allows age-confirmed unverified users to browse', () => {
+  const user = {
+    id: 8,
+    role: 'client',
+    needsEmail: true,
+    age_confirmed_at: Date.now(),
+  };
+  const middleware = createSocketAuthMiddleware({
+    parseCookies: () => ({ gallery_session: 'session' }),
+    sessionCookie: 'gallery_session',
+    findSession: () => ({ id: 'session', user }),
+  });
+  const socket = { request: { headers: {} }, data: {} };
+  let receivedError;
+  middleware(socket, (error) => { receivedError = error; });
+
+  assert.equal(receivedError, undefined);
+  assert.equal(socket.data.user, user);
+});
+
+test('socket authentication rejects a session without age confirmation', () => {
+  const middleware = createSocketAuthMiddleware({
+    parseCookies: () => ({ gallery_session: 'session' }),
+    sessionCookie: 'gallery_session',
+    findSession: () => ({
+      id: 'session',
+      user: { id: 8, role: 'client', age_confirmed_at: null },
+    }),
+  });
+  let receivedError;
+  middleware({ request: { headers: {} }, data: {} }, (error) => {
+    receivedError = error;
+  });
+
+  assert.equal(receivedError?.data?.code, 'UNAUTHENTICATED');
+});
+
+test('only an active completed Creator identity can enable availability', () => {
+  assert.equal(canSetAvailability({
+    activeIdentityId: 12,
+    activeIdentityType: 'creator',
+    creatorProfile: { id: 12 },
+  }), true);
+  assert.equal(canSetAvailability({
+    activeIdentityId: 12,
+    activeIdentityType: 'personal',
+    creatorProfile: { id: 12 },
+  }), false);
+  assert.equal(canSetAvailability({
+    activeIdentityId: 12,
+    activeIdentityType: 'creator',
+    creatorProfile: null,
+  }), false);
+});
+
+test('positions older than three minutes are pruned', () => {
+  const positions = new Map([
+    [2, { lat: 1, lng: 2, updatedAt: now - LOCATION_TTL_MS - 1 }],
+    [3, { lat: 3, lng: 4, updatedAt: now - LOCATION_TTL_MS }],
+    [4, { lat: 5, lng: 6, updatedAt: now }],
+  ]);
+
+  assert.deepEqual(pruneStalePositions(positions, now), [2]);
+  assert.deepEqual([...positions.keys()], [3, 4]);
+});
+
+test('location jump check rejects speeds above 60 km/h', () => {
+  const previous = { lat: 0, lng: 0, updatedAt: now };
+  assert.equal(MAX_LOCATION_SPEED_MPS, 60 / 3.6);
+  assert.equal(
+    hasImpossibleLocationJump(previous, {
+      lat: 0,
+      lng: 0.001,
+      updatedAt: now + 1000,
+    }),
+    true,
+  );
+  assert.equal(
+    hasImpossibleLocationJump(previous, {
+      lat: 0,
+      lng: 0.001,
+      updatedAt: now + 8000,
+    }),
+    false,
+  );
+  assert.equal(hasImpossibleLocationJump(null, previous), false);
+});
+
+test('location accuracy is capped and adds uncertainty slack to speed checks', () => {
+  const previous = {
+    lat: 0,
+    lng: 0,
+    accuracy: 30,
+    updatedAt: now,
+  };
+  assert.equal(parseReportedAccuracy(150), MAX_LOCATION_ACCURACY_METERS);
+  assert.equal(parseReportedAccuracy(undefined), 0);
+  assert.throws(() => parseReportedAccuracy(-1), /non-negative/);
+  assert.throws(() => parseReportedAccuracy('30'), /non-negative/);
+  assert.equal(
+    hasImpossibleLocationJump(previous, {
+      lat: 0,
+      lng: 0.002,
+      accuracy: 30,
+      updatedAt: now + 10000,
+    }),
+    false,
+  );
+  assert.equal(
+    hasImpossibleLocationJump(previous, {
+      lat: 0,
+      lng: 0.006,
+      accuracy: 1000,
+      updatedAt: now + 10000,
+    }),
+    true,
+  );
+});
+
+test('position validation and per-user update limit reject invalid or early updates', () => {
+  assert.deepEqual(parseSocketPosition({ latitude: 90, longitude: -180 }), {
+    lat: 90,
+    lng: -180,
+    accuracy: 0,
+  });
+  assert.throws(
+    () => parseSocketPosition({ latitude: 91, longitude: 0 }),
+    /out of range/,
+  );
+
+  const lastUpdates = new Map();
+  assert.equal(allowPositionUpdate(lastUpdates, 7, now), true);
+  assert.equal(allowPositionUpdate(lastUpdates, 7, now + 4999), false);
+  assert.equal(allowPositionUpdate(lastUpdates, 7, now + 5000), true);
+});

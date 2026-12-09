@@ -1,0 +1,19 @@
+.user-avatar {
+  display: inline-grid;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  border-radius: 50%;
+  background: #ff6b00;
+  color: #111;
+  font-weight: 900;
+  object-fit: cover;
+}
+
+.user-avatar--creator {
+  border-color: #ff6b00;
+}
+
+.user-avatar--student {
+  border-color: #38bdf8;
+}

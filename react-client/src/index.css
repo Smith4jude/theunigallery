@@ -233,8 +233,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 
 .uni-auth:not(.uni-register) .uni-auth__card > .brand,
 .uni-auth:not(.uni-register) .uni-auth__form,
-.uni-auth:not(.uni-register) .uni-auth__register,
-.uni-auth:not(.uni-register) .uni-auth__social {
+.uni-auth:not(.uni-register) .uni-auth__register {
   flex: 0 0 auto;
 }
 
@@ -558,82 +557,6 @@ button, a { -webkit-tap-highlight-color: transparent; }
   text-underline-offset: 3px;
 }
 
-.uni-auth__social {
-  display: flex;
-  justify-content: center;
-  gap: 18px;
-}
-
-.uni-auth__social button {
-  display: grid;
-  width: 48px;
-  height: 48px;
-  place-items: center;
-  border: 0;
-  border-radius: 50%;
-  background: #fff;
-  color: #111;
-  cursor: pointer;
-  transition: transform 120ms ease, filter 120ms ease, box-shadow 160ms ease;
-}
-
-.uni-auth__social--login {
-  gap: 8px;
-}
-
-.uni-auth__social--login button {
-  grid-template-rows: 48px auto auto;
-  align-content: start;
-  gap: 3px;
-  width: 72px;
-  height: auto;
-  min-height: 84px;
-  border-radius: 0;
-  background: transparent;
-  color: var(--uni-text);
-  font-size: 12px;
-  font-weight: 800;
-}
-
-.uni-auth__social-icon {
-  display: grid;
-  width: 48px;
-  height: 48px;
-  place-items: center;
-  border-radius: 50%;
-  background: #fff;
-}
-
-.uni-auth__social-label {
-  font-size: 12px;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-.uni-auth__social-coming-soon {
-  font-size: 10px;
-  font-weight: 500;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-.uni-auth__social--login button:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
-@media (hover: hover) {
-  .uni-auth__social:not(.uni-auth__social--login) button:hover:not(:disabled) {
-    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.18);
-  }
-
-  .uni-auth__social--login button:hover:not(:disabled) .uni-auth__social-icon {
-    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.18);
-  }
-}
-
-.uni-auth__social svg { width: 24px; height: 24px; }
-.uni-auth__social button:focus-visible,
 .uni-auth__password-toggle:focus-visible,
 .uni-auth__forgot:focus-visible,
 .uni-auth__register:focus-visible {
@@ -644,6 +567,93 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .uni-auth__form > .pill-button:focus-visible {
   outline: 3px solid var(--uni-accent);
   outline-offset: 3px;
+}
+
+.uni-auth__google-section {
+  display: grid;
+  width: 100%;
+  gap: 8px;
+}
+
+.uni-google-button {
+  display: flex;
+  width: 100%;
+  min-height: 48px;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border: 1px solid #d6d6d6;
+  border-radius: 999px;
+  background: #fff;
+  color: #171717;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 120ms ease, filter 120ms ease, box-shadow 160ms ease;
+}
+
+.uni-google-button svg {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+}
+
+.uni-google-button:hover:not(:disabled) {
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.18);
+}
+
+.uni-google-button:active:not(:disabled),
+.uni-google-retry:active:not(:disabled) {
+  transform: scale(0.98);
+  filter: brightness(0.92);
+}
+
+.uni-google-button:focus-visible,
+.uni-google-retry:focus-visible {
+  outline: 3px solid var(--uni-accent);
+  outline-offset: 3px;
+}
+
+.uni-google-button:disabled,
+.uni-google-retry:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.uni-auth__google-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: #ffe0e0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.uni-auth__google-error p {
+  margin: 0;
+}
+
+.uni-google-retry {
+  min-width: 64px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid #fff;
+  border-radius: 999px;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.uni-google-onboarding__email {
+  margin: -4px 0 8px;
+  color: #fff;
+  font-size: 14px;
+  overflow-wrap: anywhere;
 }
 
 .uni-register {
@@ -1006,10 +1016,6 @@ button, a { -webkit-tap-highlight-color: transparent; }
   .uni-register__form .uni-input { height: 44px; }
   .uni-register__form > .pill-button { min-height: 52px; }
   .uni-register__social-section { gap: 8px; }
-  .uni-register__social-section .uni-auth__social--login button {
-    width: 72px;
-    min-height: 72px;
-  }
 
   .uni-role__card {
     gap: 20px;
@@ -1079,11 +1085,6 @@ button, a { -webkit-tap-highlight-color: transparent; }
 
 .uni-role__choice:active {
   transform: scale(0.97);
-}
-
-.uni-auth__social button:active:not(:disabled) {
-  transform: scale(0.97);
-  filter: brightness(0.9);
 }
 
 .uni-auth__password-toggle:active:not(:disabled) {

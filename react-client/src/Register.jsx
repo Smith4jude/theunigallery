@@ -2,6 +2,11 @@ import { useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import Brand from './components/Brand.jsx'
 import SocialIcon from './components/SocialIcon.jsx'
+import { useAuth } from './context/useAuth.js'
+import {
+  completeGoogleAuthorization,
+  requestGoogleAuthorizationCode,
+} from './lib/googleAuth.js'
 
 const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/+$/, '')
 
@@ -19,6 +24,7 @@ function isValidPhone(phone) {
 function Register() {
   const navigate = useNavigate()
   const location = useLocation()
+  const { refreshSession } = useAuth()
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState(
@@ -27,6 +33,8 @@ function Register() {
       : '',
   )
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [googleBusy, setGoogleBusy] = useState(false)
+  const [googleError, setGoogleError] = useState('')
 
   async function handleSubmit(event) {
     event.preventDefault()
@@ -35,11 +43,18 @@ function Register() {
 
     const formData = new FormData(event.currentTarget)
     const username = String(formData.get('username') ?? '').trim()
+    const displayName = String(formData.get('displayName') ?? '').trim()
     const email = String(formData.get('email') ?? '').trim().toLowerCase()
     const password = String(formData.get('password') ?? '')
     const phone = String(formData.get('phone') ?? '').trim()
     const ageConsent = formData.get('ageConsent') === 'on'
+    const privacyAccepted = formData.get('privacyAccepted') === 'on'
 
+    if (displayName.length < 2 || displayName.length > 40 ||
+        !/[\p{L}\p{N}]/u.test(displayName) || /[<>]/u.test(displayName)) {
+      setError('Display name must be 2–40 characters and include a letter or number.')
+      return
+    }
     if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
       setError('Username must be 3–32 lowercase letters, numbers, dots, underscores, or hyphens.')
       return
@@ -60,6 +75,10 @@ function Register() {
       setError('Confirm that you are 18 or older to create an account.')
       return
     }
+    if (!privacyAccepted) {
+      setError('Acknowledge the Privacy Policy to create an account.')
+      return
+    }
 
     setIsSubmitting(true)
     try {
@@ -69,10 +88,12 @@ function Register() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           username,
+          displayName,
           email,
           password,
           phone,
           ageConsent,
+          privacyAccepted,
         }),
       })
       let data = null
@@ -109,6 +130,36 @@ function Register() {
     }
   }
 
+  async function handleGoogleSignUp() {
+    setGoogleError('')
+    setGoogleBusy(true)
+    try {
+      const authorization = await requestGoogleAuthorizationCode('login')
+      const data = await completeGoogleAuthorization(authorization)
+      if (data.requiresOnboarding) {
+        navigate('/google-onboarding', {
+          state: {
+            onboardingToken: data.onboardingToken,
+            email: data.email,
+            remember: false,
+          },
+        })
+        return
+      }
+      const session = await refreshSession()
+      if (!session.authenticated) {
+        throw new Error('Google sign-in succeeded, but the session could not be verified. Retry.')
+      }
+      navigate(data.redirect || '/home', { replace: true })
+    } catch (signInError) {
+      setGoogleError(signInError instanceof TypeError
+        ? 'Cannot reach the server. Check your connection, then retry Google sign-in.'
+        : signInError.message)
+    } finally {
+      setGoogleBusy(false)
+    }
+  }
+
   return (
     <main className="uni-screen uni-auth uni-register">
       <section className="glass-card uni-auth__card uni-register__card">
@@ -116,6 +167,20 @@ function Register() {
         <form className="uni-register__form" onSubmit={handleSubmit}>
           <h1>CREATE YOUR ACCOUNT</h1>
           <p className="uni-register__intro">Join TheUniGallery.</p>
+
+          <label>
+            <span>Display name</span>
+            <input
+              className="uni-input"
+              name="displayName"
+              type="text"
+              autoComplete="name"
+              minLength="2"
+              maxLength="40"
+              required
+            />
+            <span className="uni-register__help">2–40 characters. You can change this later.</span>
+          </label>
 
           <label>
             <span>Username</span>
@@ -185,6 +250,13 @@ function Register() {
             <input name="ageConsent" type="checkbox" required />
             <span>I confirm that I am 18 years or older.</span>
           </label>
+          <label className="uni-register__age-confirmation">
+            <input name="privacyAccepted" type="checkbox" required />
+            <span>
+              I acknowledge the{' '}
+              <Link to="/privacy-policy">Privacy Policy</Link>, including that its full text is being finalised.
+            </span>
+          </label>
 
           <p className="uni-auth__error" role="alert" aria-live="polite">{error}</p>
           <button
@@ -198,24 +270,31 @@ function Register() {
         </form>
         <div className="uni-register__social-section">
           <p className="uni-auth__notice" role="status">{notice}</p>
-          <div className="uni-register__social-divider"><span>or sign up with</span></div>
-          <div className="uni-auth__social uni-auth__social--login" role="group" aria-label="Social sign-up providers">
-            <button type="button" aria-label="Google sign-up, coming soon" aria-disabled="true" disabled>
-              <span className="uni-auth__social-icon"><SocialIcon provider="google" /></span>
-              <span className="uni-auth__social-label">GOOGLE</span>
-              <span className="uni-auth__social-coming-soon">Coming soon</span>
-            </button>
-            <button type="button" aria-label="Apple sign-up, coming soon" aria-disabled="true" disabled>
-              <span className="uni-auth__social-icon"><SocialIcon provider="apple" /></span>
-              <span className="uni-auth__social-label">APPLE ID</span>
-              <span className="uni-auth__social-coming-soon">Coming soon</span>
-            </button>
-            <button type="button" aria-label="Facebook sign-up, coming soon" aria-disabled="true" disabled>
-              <span className="uni-auth__social-icon"><SocialIcon provider="facebook" /></span>
-              <span className="uni-auth__social-label">FACEBOOK</span>
-              <span className="uni-auth__social-coming-soon">Coming soon</span>
-            </button>
-          </div>
+          <div className="uni-register__social-divider"><span>or</span></div>
+          <button
+            aria-busy={googleBusy}
+            aria-label="Continue with Google"
+            className="uni-google-button"
+            disabled={googleBusy}
+            onClick={() => void handleGoogleSignUp()}
+            type="button"
+          >
+            <SocialIcon provider="google" />
+            <span>{googleBusy ? 'Connecting to Google…' : 'Continue with Google'}</span>
+          </button>
+          {googleError && (
+            <div className="uni-auth__google-error">
+              <p role="alert">{googleError}</p>
+              <button
+                className="uni-google-retry"
+                disabled={googleBusy}
+                onClick={() => void handleGoogleSignUp()}
+                type="button"
+              >
+                Retry
+              </button>
+            </div>
+          )}
         </div>
         <Link className="uni-auth__register" to="/login">
           ALREADY HAVE AN ACCOUNT? <span>LOG IN</span>

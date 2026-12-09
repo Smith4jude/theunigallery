@@ -4,6 +4,10 @@ import Brand from '../components/Brand.jsx'
 import SessionError from '../components/SessionError.jsx'
 import SocialIcon from '../components/SocialIcon.jsx'
 import { useAuth } from '../context/useAuth.js'
+import {
+  completeGoogleAuthorization,
+  requestGoogleAuthorizationCode,
+} from '../lib/googleAuth.js'
 
 function safeRedirectPath(value) {
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) {
@@ -28,6 +32,9 @@ export default function Login() {
     searchParams.get('password-updated') === '1' ? 'Password updated. Log in.' : '')
   const [showPassword, setShowPassword] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [remember, setRemember] = useState(false)
+  const [googleBusy, setGoogleBusy] = useState(false)
+  const [googleError, setGoogleError] = useState('')
 
   if (loading) return <main className="uni-screen"><p className="status-text">Loading...</p></main>
   if (user) {
@@ -62,6 +69,39 @@ export default function Login() {
         : submitError.message)
     } finally {
       setIsSubmitting(false)
+    }
+  }
+
+  async function handleGoogleSignIn() {
+    setGoogleError('')
+    setGoogleBusy(true)
+    try {
+      const authorization = await requestGoogleAuthorizationCode('login')
+      const data = await completeGoogleAuthorization({
+        ...authorization,
+        remember,
+      })
+      if (data.requiresOnboarding) {
+        navigate('/google-onboarding', {
+          state: {
+            onboardingToken: data.onboardingToken,
+            email: data.email,
+            remember,
+          },
+        })
+        return
+      }
+      const session = await refreshSession()
+      if (!session.authenticated) {
+        throw new Error('Google sign-in succeeded, but the session could not be verified. Retry.')
+      }
+      navigate(safeRedirectPath(data.redirect), { replace: true })
+    } catch (signInError) {
+      setGoogleError(signInError instanceof TypeError
+        ? 'Cannot reach the server. Check your connection, then retry Google sign-in.'
+        : signInError.message)
+    } finally {
+      setGoogleBusy(false)
     }
   }
 
@@ -120,7 +160,12 @@ export default function Login() {
           </div>
           <div className="uni-auth__options">
             <label className="uni-auth__remember">
-              <input name="remember" type="checkbox" />
+              <input
+                checked={remember}
+                name="remember"
+                onChange={(event) => setRemember(event.target.checked)}
+                type="checkbox"
+              />
               <span>Remember me</span>
             </label>
             <Link className="uni-auth__forgot" to="/forgot-password">
@@ -133,26 +178,36 @@ export default function Login() {
             {isSubmitting ? 'SIGNING IN...' : 'LOGIN'}
           </button>
         </form>
+        <div className="uni-auth__google-section">
+          <div className="uni-register__social-divider"><span>or</span></div>
+          <button
+            aria-busy={googleBusy}
+            aria-label="Continue with Google"
+            className="uni-google-button"
+            disabled={googleBusy}
+            onClick={() => void handleGoogleSignIn()}
+            type="button"
+          >
+            <SocialIcon provider="google" />
+            <span>{googleBusy ? 'Connecting to Google…' : 'Continue with Google'}</span>
+          </button>
+          {googleError && (
+            <div className="uni-auth__google-error">
+              <p role="alert">{googleError}</p>
+              <button
+                className="uni-google-retry"
+                disabled={googleBusy}
+                onClick={() => void handleGoogleSignIn()}
+                type="button"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+        </div>
         <Link className="uni-auth__register" to="/register">
           NOT HERE? <span>REGISTER</span>
         </Link>
-        <div className="uni-auth__social uni-auth__social--login" role="group" aria-label="Social sign-in providers">
-          <button type="button" aria-label="Google sign-in, coming soon" aria-disabled="true" disabled>
-            <span className="uni-auth__social-icon"><SocialIcon provider="google" /></span>
-            <span className="uni-auth__social-label">GOOGLE</span>
-            <span className="uni-auth__social-coming-soon">Coming soon</span>
-          </button>
-          <button type="button" aria-label="Apple sign-in, coming soon" aria-disabled="true" disabled>
-            <span className="uni-auth__social-icon"><SocialIcon provider="apple" /></span>
-            <span className="uni-auth__social-label">APPLE ID</span>
-            <span className="uni-auth__social-coming-soon">Coming soon</span>
-          </button>
-          <button type="button" aria-label="Facebook sign-in, coming soon" aria-disabled="true" disabled>
-            <span className="uni-auth__social-icon"><SocialIcon provider="facebook" /></span>
-            <span className="uni-auth__social-label">FACEBOOK</span>
-            <span className="uni-auth__social-coming-soon">Coming soon</span>
-          </button>
-        </div>
       </section>
     </main>
   )

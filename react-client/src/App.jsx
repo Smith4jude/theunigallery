@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-route
 import { AuthProvider } from './context/AuthContext.jsx'
 import RequireAuth from './components/RequireAuth.jsx'
 import RequireAgeConfirmation from './components/RequireAgeConfirmation.jsx'
+import RequirePrivacyAcceptance from './components/RequirePrivacyAcceptance.jsx'
 import Login from './pages/Login.jsx'
 import AgeConfirmation from './pages/AgeConfirmation.jsx'
 import Splash from './pages/Splash.jsx'
@@ -17,6 +18,8 @@ import VerifyEmail from './pages/VerifyEmail.jsx'
 import CreatorSetup from './pages/CreatorSetup.jsx'
 import Settings from './pages/Settings.jsx'
 import PrivacyPolicy from './pages/PrivacyPolicy.jsx'
+import GoogleOnboarding from './pages/GoogleOnboarding.jsx'
+import PrivacyAcceptance from './pages/PrivacyAcceptance.jsx'
 
 function AppRoutes() {
   const { pathname } = useLocation()
@@ -26,8 +29,10 @@ function AppRoutes() {
       '/': 'TheUniGallery',
       '/login': 'TheUniGallery — Login',
       '/confirm-age': 'TheUniGallery — Age confirmation',
+      '/accept-privacy': 'TheUniGallery — Privacy Policy update',
       '/home': 'TheUniGallery',
       '/register': 'TheUniGallery — Register',
+      '/google-onboarding': 'TheUniGallery — Finish account setup',
       '/forgot-password': 'TheUniGallery — Forgot password',
       '/reset-password': 'TheUniGallery — Reset password',
       '/add-email': 'TheUniGallery — Add email',
@@ -46,23 +51,27 @@ function AppRoutes() {
       <Route path="/" element={<Splash />} />
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
+      <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+      <Route path="/google-onboarding" element={<GoogleOnboarding />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="/verify-email" element={<VerifyEmail />} />
       <Route element={<RequireAuth />}>
-        <Route path="/confirm-age" element={<AgeConfirmation />} />
-        <Route element={<RequireAgeConfirmation />}>
-          <Route path="/add-email" element={<AddEmail />} />
-          <Route path="/settings" element={<Settings />} />
-          <Route path="/privacy-policy" element={<PrivacyPolicy />} />
-          <Route path="/who-are-you" element={<WhoAreYou />} />
-          <Route element={<RequireRole />}>
-            <Route path="/home" element={<Home />} />
-            <Route path="/first-post" element={<Navigate to="/home" replace />} />
-            <Route path="/creator-setup" element={<CreatorSetup />} />
-            <Route path="/role-select" element={<Navigate to="/who-are-you" replace />} />
-            <Route path="/client" element={<Navigate to="/home" replace />} />
-            <Route path="/photographer" element={<Navigate to="/home" replace />} />
+        <Route path="/accept-privacy" element={<PrivacyAcceptance />} />
+        <Route element={<RequirePrivacyAcceptance />}>
+          <Route path="/confirm-age" element={<AgeConfirmation />} />
+          <Route element={<RequireAgeConfirmation />}>
+            <Route path="/add-email" element={<AddEmail />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="/who-are-you" element={<WhoAreYou />} />
+            <Route element={<RequireRole />}>
+              <Route path="/home" element={<Home />} />
+              <Route path="/first-post" element={<Navigate to="/home" replace />} />
+              <Route path="/creator-setup" element={<CreatorSetup />} />
+              <Route path="/role-select" element={<Navigate to="/who-are-you" replace />} />
+              <Route path="/client" element={<Navigate to="/home" replace />} />
+              <Route path="/photographer" element={<Navigate to="/home" replace />} />
+            </Route>
           </Route>
         </Route>
       </Route>

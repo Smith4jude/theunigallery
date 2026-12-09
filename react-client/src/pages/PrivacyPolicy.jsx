@@ -10,7 +10,7 @@ export default function PrivacyPolicy() {
 
   useEffect(() => {
     let active = true
-    requestJson('/api/settings')
+    requestJson('/api/public-config')
       .then((settings) => {
         if (!active) return
         const email = typeof settings?.supportEmail === 'string'

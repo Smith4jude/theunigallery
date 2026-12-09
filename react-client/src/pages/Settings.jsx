@@ -5,6 +5,10 @@ import SocialIcon from '../components/SocialIcon.jsx'
 import { getErrorMessage, requestJson } from '../lib/api.js'
 import { useAuth } from '../context/useAuth.js'
 import Avatar from '../components/Avatar.jsx'
+import {
+  completeGoogleAuthorization,
+  requestGoogleAuthorizationCode,
+} from '../lib/googleAuth.js'
 import './Settings.css'
 
 const VIEW_TITLES = {
@@ -26,27 +30,6 @@ const MESSAGE_POLICIES = [
   ['accepted_booking_clients', 'Accepted booking clients'],
   ['nobody', 'Nobody'],
 ]
-
-function ProviderRow({ provider, label, google = false }) {
-  return (
-    <div className="settings-provider-row">
-      <span className={`settings-provider-icon settings-provider-icon--${provider}`} aria-hidden="true">
-        <SocialIcon provider={provider} />
-      </span>
-      <strong>{label}</strong>
-      {google ? (
-        <span className="settings-provider-action">
-          <button aria-label="Link Google account (coming soon)" disabled type="button">Link</button>
-          <span>Coming soon</span>
-        </span>
-      ) : (
-        <button aria-label={`${label} linking coming soon`} disabled type="button">
-          Coming soon
-        </button>
-      )}
-    </div>
-  )
-}
 
 function SettingsRow({ children, detail, action, className = '' }) {
   return (
@@ -76,6 +59,9 @@ export default function Settings() {
   const [actionError, setActionError] = useState('')
   const [actionNotice, setActionNotice] = useState('')
   const [pendingAction, setPendingAction] = useState('')
+  const [googleActionError, setGoogleActionError] = useState('')
+  const [googleActionBusy, setGoogleActionBusy] = useState(false)
+  const [googleReauthPassword, setGoogleReauthPassword] = useState('')
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmNewPassword, setConfirmNewPassword] = useState('')
@@ -283,6 +269,50 @@ export default function Settings() {
     }
   }
 
+  async function linkGoogleAccount() {
+    setGoogleActionError('')
+    setGoogleActionBusy(true)
+    try {
+      const authorization = await requestGoogleAuthorizationCode('link')
+      await completeGoogleAuthorization({
+        ...authorization,
+        ...(settings?.passwordLoginEnabled
+          ? { currentPassword: googleReauthPassword }
+          : {}),
+      })
+      setGoogleReauthPassword('')
+      setSettings((current) => ({ ...current, googleLinked: true }))
+      setActionNotice('Google account linked.')
+    } catch (error) {
+      setGoogleActionError(getErrorMessage(error, 'Could not link Google.'))
+    } finally {
+      setGoogleActionBusy(false)
+    }
+  }
+
+  async function unlinkGoogleAccount() {
+    setGoogleActionError('')
+    setGoogleActionBusy(true)
+    try {
+      if (settings?.passwordLoginEnabled) {
+        await requestJson('/api/auth/google/unlink', {
+          method: 'POST',
+          body: JSON.stringify({ currentPassword: googleReauthPassword }),
+        })
+      } else {
+        const authorization = await requestGoogleAuthorizationCode('unlink')
+        await completeGoogleAuthorization(authorization)
+      }
+      setGoogleReauthPassword('')
+      setSettings((current) => ({ ...current, googleLinked: false }))
+      setActionNotice('Google account unlinked.')
+    } catch (error) {
+      setGoogleActionError(getErrorMessage(error, 'Could not unlink Google.'))
+    } finally {
+      setGoogleActionBusy(false)
+    }
+  }
+
   async function deleteAccount(event) {
     event.preventDefault()
     setActionError('')
@@ -430,9 +460,75 @@ export default function Settings() {
 
                 <section className="settings-card" aria-labelledby="settings-linked-title">
                   <p className="settings-card__eyebrow" id="settings-linked-title">LINKED ACCOUNTS</p>
-                  <ProviderRow provider="google" label="Google" google />
-                  <ProviderRow provider="facebook" label="Facebook" />
-                  <ProviderRow provider="apple" label="Apple" />
+                  {settings.passwordLoginEnabled && (
+                    <label className="settings-google-reauth">
+                      Confirm your password before changing linked accounts
+                      <input
+                        autoComplete="current-password"
+                        disabled={googleActionBusy}
+                        onChange={(event) => setGoogleReauthPassword(event.target.value)}
+                        type="password"
+                        value={googleReauthPassword}
+                      />
+                    </label>
+                  )}
+                  <div className="settings-provider-row">
+                    <span className="settings-provider-icon" aria-hidden="true">
+                      <SocialIcon provider="google" />
+                    </span>
+                    <strong>Google</strong>
+                    <span className="settings-provider-status">
+                      {settings.googleLinked
+                        ? settings.passwordLoginEnabled
+                          ? 'Linked'
+                          : 'Linked · set a password to enable unlinking'
+                        : 'Not linked'}
+                    </span>
+                    {settings.googleLinked
+                      ? settings.passwordLoginEnabled && (
+                        <button
+                          aria-label="Unlink Google account"
+                          disabled={googleActionBusy ||
+                            (settings.passwordLoginEnabled && !googleReauthPassword)}
+                          onClick={() => void unlinkGoogleAccount()}
+                          type="button"
+                        >
+                          Unlink
+                        </button>
+                      )
+                      : (
+                        <button
+                          aria-label="Link Google account"
+                          disabled={googleActionBusy ||
+                            (settings.passwordLoginEnabled && !googleReauthPassword)}
+                          onClick={() => void linkGoogleAccount()}
+                          type="button"
+                        >
+                          {googleActionBusy ? 'Wait…' : 'Link'}
+                        </button>
+                      )}
+                    {settings.googleLinked && !settings.passwordLoginEnabled && (
+                      <Link className="settings-link-pill" to="/forgot-password">
+                        Set password
+                      </Link>
+                    )}
+                  </div>
+                  {googleActionError && (
+                    <div className="settings-google-error">
+                      <p role="alert">{googleActionError}</p>
+                      {!settings.googleLinked && (
+                        <button
+                          className="settings-pill"
+                          disabled={googleActionBusy ||
+                            (settings.passwordLoginEnabled && !googleReauthPassword)}
+                          onClick={() => void linkGoogleAccount()}
+                          type="button"
+                        >
+                          Retry Google link
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </section>
 
                 <section className="settings-card" aria-labelledby="settings-profile-title">

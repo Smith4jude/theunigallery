@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">GPC</string>
+    <string name="title_activity_main">GPC</string>
+    <string name="package_name">com.gpc.app</string>
+    <string name="custom_url_scheme">com.gpc.app</string>
+</resources>

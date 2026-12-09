@@ -96,7 +96,6 @@ const UPLOADS_DIR = process.env.GPC_UPLOADS_DIR
 const POST_UPLOADS_DIR = path.join(UPLOADS_DIR, 'posts');
 const MODERATION_EVIDENCE_DIR = path.join(UPLOADS_DIR, 'moderation-evidence');
 const REACT_DIST_DIR = path.join(__dirname, 'react-client', 'dist');
-const REACT_ASSET_DIR = path.join(REACT_DIST_DIR, 'assets');
 const androidGradle = fs.readFileSync(
   path.join(__dirname, 'android', 'app', 'build.gradle'),
   'utf8',
@@ -2374,28 +2373,54 @@ async function handleRequest(req, res) {
       }
     }
 
-    if (pathname.startsWith('/assets/')) {
-      let requestedAsset;
-      try {
-        requestedAsset = decodeURIComponent(pathname.slice('/assets/'.length));
-      } catch {
-        throw new HttpError(400, 'Invalid asset path.');
-      }
-      const assetPath = path.resolve(REACT_ASSET_DIR, requestedAsset);
-      if (!assetPath.startsWith(`${REACT_ASSET_DIR}${path.sep}`)) {
+    let requestedAsset;
+    try {
+      requestedAsset = decodeURIComponent(pathname.slice(1));
+    } catch {
+      throw new HttpError(400, 'Invalid asset path.');
+    }
+    if (requestedAsset) {
+      const assetPath = path.resolve(REACT_DIST_DIR, requestedAsset);
+      if (!assetPath.startsWith(`${REACT_DIST_DIR}${path.sep}`)) {
         throw new HttpError(404, 'Not found');
       }
-      const assetTypes = {
-        '.css': 'text/css; charset=utf-8',
-        '.js': 'text/javascript; charset=utf-8',
-        '.svg': 'image/svg+xml',
-        '.png': 'image/png',
-        '.jpg': 'image/jpeg',
-        '.webp': 'image/webp',
-      };
-      await sendFile(res, assetPath, assetTypes[path.extname(assetPath).toLowerCase()] || 'application/octet-stream');
-      return;
+
+      let assetStat = null;
+      try {
+        assetStat = await fs.promises.stat(assetPath);
+      } catch (error) {
+        if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
+      }
+      if (assetStat?.isFile()) {
+        const assetTypes = {
+          '.html': 'text/html; charset=utf-8',
+          '.css': 'text/css; charset=utf-8',
+          '.js': 'text/javascript; charset=utf-8',
+          '.json': 'application/json; charset=utf-8',
+          '.map': 'application/json; charset=utf-8',
+          '.svg': 'image/svg+xml',
+          '.png': 'image/png',
+          '.jpg': 'image/jpeg',
+          '.jpeg': 'image/jpeg',
+          '.webp': 'image/webp',
+          '.avif': 'image/avif',
+          '.ico': 'image/x-icon',
+          '.woff': 'font/woff',
+          '.woff2': 'font/woff2',
+          '.ttf': 'font/ttf',
+          '.otf': 'font/otf',
+          '.webmanifest': 'application/manifest+json',
+        };
+        await sendFile(
+          res,
+          assetPath,
+          assetTypes[path.extname(assetPath).toLowerCase()] ||
+            'application/octet-stream',
+        );
+        return;
+      }
     }
+
     if ([
       '/', '/index.html', '/login', '/register', '/forgot-password',
       '/reset-password', '/add-email', '/verify-email', '/who-are-you', '/role-select',

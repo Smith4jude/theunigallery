@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: theunigallery
+    runtime: node
+    buildCommand: npm install && cd react-client && npm install && npm run build
+    startCommand: npm start

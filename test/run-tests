@@ -5,10 +5,14 @@ const { spawnSync } = require('node:child_process');
 const { cleanupTestDatabaseArtifacts } = require('./helpers/database-cleanup.cjs');
 
 const testDirectory = __dirname;
-const result = spawnSync(process.execPath, ['--test', 'test/**/*.test.cjs'], {
-  cwd: path.join(testDirectory, '..'),
-  stdio: 'inherit',
-});
+const result = spawnSync(
+  process.execPath,
+  ['--test', '--test-concurrency=1', 'test/**/*.test.cjs'],
+  {
+    cwd: path.join(testDirectory, '..'),
+    stdio: 'inherit',
+  },
+);
 
 try {
   cleanupTestDatabaseArtifacts(testDirectory);

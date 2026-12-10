@@ -71,11 +71,13 @@ function insertAccount(database, {
   const userId = Number(database.prepare(`
     INSERT INTO users (
       username, email, email_verified, age_confirmed_at,
+      privacy_policy_accepted_at, privacy_policy_version,
       password_hash, role, spot, phone
-    ) VALUES (?, ?, 1, ?, ?, ?, ?, '')
+    ) VALUES (?, ?, 1, ?, ?, 'placeholder-v1', ?, ?, ?, '')
   `).run(
     username,
     `${username}@example.test`,
+    Date.now(),
     Date.now(),
     passwordHash,
     role,
@@ -144,7 +146,7 @@ test('Settings endpoints enforce preferences, blocks, privacy, and account delet
     try {
       await waitForServer(url, child);
     } catch (error) {
-      if (child.exitCode === null && output.includes('GPC server running on port')) {
+      if (child.exitCode === null && output.includes('TheUniGallery server running on port')) {
         t.skip(`Sandbox blocked local HTTP access: ${error.message}`);
         return;
       }

@@ -35,16 +35,16 @@ function Login() {
   return (
     <div className="auth-page">
       <main className="auth-card">
-        <a className="brand auth-brand" href="/" aria-label="GPC home">
+        <a className="brand auth-brand" href="/" aria-label="TheUniGallery home">
           <span className="brand__mark" aria-hidden="true">📸</span>
           <span className="brand__text">
-            <span className="brand__name">GPC</span>
-            <span className="brand__sub">Get Photo Content</span>
+            <span className="brand__name">TheUniGallery</span>
+            <span className="brand__sub">Campus Social Network</span>
           </span>
         </a>
         <div className="page-head">
           <h1>Welcome back</h1>
-          <p className="page-head__lead">Log in to continue to your GPC account.</p>
+          <p className="page-head__lead">Log in to continue to your TheUniGallery account.</p>
         </div>
         <form className="auth-form" onSubmit={handleSubmit}>
           <label className="field">
@@ -86,7 +86,7 @@ function Login() {
               : 'Log in'}
           </button>
         </form>
-        <p className="auth-footer">New to GPC? <a href="/register">Create account →</a></p>
+        <p className="auth-footer">New to TheUniGallery? <a href="/register">Create account →</a></p>
       </main>
     </div>
   )

@@ -258,7 +258,7 @@ function ClientDashboard() {
       }
     }
 
-    document.title = 'GPC — Client'
+    document.title = 'TheUniGallery — Client'
     initialize()
     return () => { active = false }
   }, [loadPhotographers])
@@ -763,10 +763,10 @@ function ClientDashboard() {
   return (
     <main className={`app client-app${activeScreen === 'inbox' ? ' client-app--wide' : ''}`}>
       <header className="app-header client-app-header">
-        <a className="brand" href="/" aria-label="GPC home">
+        <a className="brand" href="/" aria-label="TheUniGallery home">
           <span className="brand__mark" aria-hidden="true">📍</span>
           <span className="brand__text">
-            <span className="brand__name">GPC Client</span>
+            <span className="brand__name">TheUniGallery Client</span>
             <span className="brand__sub">Campus Photographer Network</span>
           </span>
         </a>
@@ -1198,7 +1198,7 @@ function ClientDashboard() {
               eligible new uploads can be checked for you.
             </p>
             <p className="status-text">
-              A saved image is stored on the GPC server and may be sent to Google Gemini for automatic
+              A saved image is stored on the TheUniGallery server and may be sent to Google Gemini for automatic
               matching. One-time searches ask for separate consent and do not save a newly selected image.
             </p>
             {hasReferenceImage && (
@@ -1229,7 +1229,7 @@ function ClientDashboard() {
                 disabled={isSavingReferenceImage || isRemovingReferenceImage}
               />
               <span>
-                I consent to storing this reference image on the GPC server and using it for automatic visual matching.
+                I consent to storing this reference image on the TheUniGallery server and using it for automatic visual matching.
               </span>
             </label>
             <div className="btn-row client-visual-search__actions">
@@ -1367,7 +1367,7 @@ function ClientDashboard() {
               </button>
             </header>
             <p className="status-text">
-              For this search, the reference image and this photographer’s gallery are sent to GPC and Google Gemini.
+              For this search, the reference image and this photographer’s gallery are sent to TheUniGallery and Google Gemini.
               Gemini may miss photos or return incorrect matches.
             </p>
             <label className="field__label reference-image-consent">

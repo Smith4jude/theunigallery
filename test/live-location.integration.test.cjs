@@ -80,9 +80,11 @@ async function createUser(url, {
     method: 'POST',
     body: {
       username,
+      displayName: `Test ${username}`,
       email: `${username}@example.test`,
       password: 'valid-password-123',
       ageConsent: true,
+      privacyAccepted: true,
     },
     forwardedFor: verificationIp,
   });
@@ -231,7 +233,7 @@ test('authenticated live radar filters availability and never returns coordinate
     try {
       await waitForServer(url, child);
     } catch (error) {
-      if (child.exitCode === null && output.includes('GPC server running on port')) {
+      if (child.exitCode === null && output.includes('TheUniGallery server running on port')) {
         t.skip(`Sandbox blocked local HTTP access: ${error.message}`);
         return;
       }
@@ -261,6 +263,37 @@ test('authenticated live radar filters availability and never returns coordinate
       profilePhoto,
       verificationIp: '192.0.2.3',
     });
+    const friendViewerCookie = await createUser(url, {
+      username: 'radarfriendviewer',
+      role: 'student',
+      databasePath,
+      getOutput: () => output,
+      profilePhoto,
+      verificationIp: '192.0.2.6',
+    });
+    const strangerCookie = await createUser(url, {
+      username: 'radarstranger',
+      role: 'student',
+      databasePath,
+      getOutput: () => output,
+      profilePhoto,
+      verificationIp: '192.0.2.7',
+    });
+    const friendDatabase = new Database(databasePath);
+    try {
+      const friendIds = friendDatabase.prepare(`
+        SELECT id FROM users WHERE username IN ('radarstudent', 'radarfriendviewer')
+      `).all().map((row) => row.id);
+      assert.equal(friendIds.length, 2);
+      const [userLowId, userHighId] = friendIds.sort((first, second) => first - second);
+      friendDatabase.prepare(`
+        INSERT INTO friendships (
+          user_low_id, user_high_id, requester_id, status, created_at, updated_at
+        ) VALUES (?, ?, ?, 'accepted', ?, ?)
+      `).run(userLowId, userHighId, userLowId, Date.now(), Date.now());
+    } finally {
+      friendDatabase.close();
+    }
     const adminCookie = await createUser(url, {
       username: 'radartestadmin',
       role: 'student',
@@ -860,12 +893,16 @@ test('authenticated live radar filters availability and never returns coordinate
     let activeCreator = await connectSocket(url, activeCreatorCookie);
     const unavailableCreator = await connectSocket(url, unavailableCreatorCookie);
     const student = await connectSocket(url, studentCookie);
+    const friendViewer = await connectSocket(url, friendViewerCookie);
+    const stranger = await connectSocket(url, strangerCookie);
     const sameOriginStudent = await connectSocket(url, studentCookie, null);
     const unverifiedStudent = await connectSocket(url, unverifiedStudentCookie);
     sockets.push(
       activeCreator,
       unavailableCreator,
       student,
+      friendViewer,
+      stranger,
       sameOriginStudent,
       unverifiedStudent,
     );
@@ -923,6 +960,17 @@ test('authenticated live radar filters availability and never returns coordinate
     });
     assert.equal(reenabledAvailability.status, 200);
     await new Promise((resolve) => setTimeout(resolve, 5100));
+
+    assert.deepEqual(await emitWithAck(friendViewer, 'location:update', {
+      latitude: 0,
+      longitude: 0.0013,
+      accuracy: 5,
+    }), { ok: true });
+    assert.deepEqual(await emitWithAck(stranger, 'location:update', {
+      latitude: 0,
+      longitude: 0.0013,
+      accuracy: 5,
+    }), { ok: true });
 
     const unverifiedLocation = await emitWithAck(unverifiedStudent, 'location:update', {
       latitude: 0,
@@ -1020,6 +1068,216 @@ test('authenticated live radar filters availability and never returns coordinate
     const hiddenStudents = await hiddenStudentsPromise;
     assert.deepEqual(hiddenStudents.students, []);
     assert.doesNotMatch(JSON.stringify(hiddenStudents), /radarstudent|latitude|longitude|"lat"|"lng"/i);
+
+    const ghostSearchPromise = nextRadarResults(friendViewer);
+    friendViewer.emit('radar:query', { radius: 50, filter: 'friends' });
+    const ghostSearch = await ghostSearchPromise;
+    assert.deepEqual(ghostSearch.students, [], 'Ghost students stay hidden from friends');
+
+    const sharingOneHour = await request(url, '/api/map-sharing', {
+      method: 'POST',
+      cookie: studentCookie,
+      body: { mode: 'friends', duration: '1_hour' },
+      origin: url,
+    });
+    const oneHourSharing = await readJson(sharingOneHour);
+    assert.equal(sharingOneHour.status, 200);
+    assert.equal(oneHourSharing.sharingMode, 'friends');
+    assert.ok(oneHourSharing.sharingExpiresAt > Date.now());
+    assert.ok(oneHourSharing.sharingExpiresAt <= Date.now() + 60 * 60 * 1000);
+
+    const sharingUntilMidnight = await request(url, '/api/map-sharing', {
+      method: 'POST',
+      cookie: studentCookie,
+      body: { mode: 'friends', duration: 'until_midnight' },
+      origin: url,
+    });
+    const untilMidnightSharing = await readJson(sharingUntilMidnight);
+    assert.equal(sharingUntilMidnight.status, 200);
+    assert.ok(untilMidnightSharing.sharingExpiresAt > Date.now());
+    assert.ok(untilMidnightSharing.sharingExpiresAt <= Date.now() + 24 * 60 * 60 * 1000);
+
+    const sharingUntilOff = await request(url, '/api/map-sharing', {
+      method: 'POST',
+      cookie: studentCookie,
+      body: { mode: 'friends', duration: 'until_off' },
+      origin: url,
+    });
+    assert.deepEqual(await readJson(sharingUntilOff), {
+      ok: true,
+      sharingMode: 'friends',
+      sharingExpiresAt: null,
+    });
+
+    const friendResultsPromise = nextRadarResults(friendViewer);
+    friendViewer.emit('radar:query', { radius: 50, filter: 'friends' });
+    const friendResults = await friendResultsPromise;
+    assert.equal(friendResults.students.length, 1);
+    assert.deepEqual(
+      {
+        uid: friendResults.students[0].uid,
+        roleBadge: friendResults.students[0].roleBadge,
+        displayName: friendResults.students[0].displayName,
+        ringBand: friendResults.students[0].ringBand,
+      },
+      {
+        uid: Number(friendResults.students[0].uid),
+        roleBadge: 'Student',
+        displayName: 'Test radarstudent',
+        ringBand: 50,
+      },
+    );
+    assert.doesNotMatch(
+      JSON.stringify(friendResults.students),
+      /latitude|longitude|"lat"|"lng"|exactDistance|email|phone|location/i,
+    );
+    const hideStudentUpdatePromise = nextRadarResults(friendViewer, 'radar:update');
+    const hideStudentResponse = await request(url, '/api/map-sharing', {
+      method: 'POST',
+      cookie: studentCookie,
+      body: { mode: 'ghost' },
+      origin: url,
+    });
+    assert.deepEqual(await readJson(hideStudentResponse), {
+      ok: true,
+      sharingMode: 'ghost',
+      sharingExpiresAt: null,
+    });
+    assert.deepEqual(
+      (await hideStudentUpdatePromise).students,
+      [],
+      'turning sharing off removes the Student from live radar updates',
+    );
+    const reshareUpdatePromise = nextRadarResults(friendViewer, 'radar:update');
+    const reshareResponse = await request(url, '/api/map-sharing', {
+      method: 'POST',
+      cookie: studentCookie,
+      body: { mode: 'friends', duration: 'until_off' },
+      origin: url,
+    });
+    assert.equal(reshareResponse.status, 200);
+    assert.equal((await reshareUpdatePromise).students.length, 1);
+
+    const widenedFilterPromise = new Promise((resolve) =>
+      friendViewer.once('radar:error', resolve));
+    friendViewer.emit('radar:query', {
+      radius: 100,
+      searchId: friendResults.searchId,
+      filter: 'all',
+    });
+    assert.equal((await widenedFilterPromise).code, 'INVALID_FILTER');
+
+    const friendHttpResults = await request(url, '/find-expanding', {
+      method: 'POST',
+      cookie: friendViewerCookie,
+      body: {
+        latitude: 0,
+        longitude: 0.0013,
+        start: 50,
+        max: 200,
+        filter: 'friends',
+      },
+      origin: url,
+    });
+    assert.equal(friendHttpResults.status, 200);
+    const friendHttpBody = await readJson(friendHttpResults);
+    assert.equal(friendHttpBody.students.length, 1);
+    assert.doesNotMatch(
+      JSON.stringify(friendHttpBody.students),
+      /latitude|longitude|"lat"|"lng"|exactDistance|email|phone|location/i,
+    );
+
+    const creatorFilterResponse = await request(url, '/find-expanding', {
+      method: 'POST',
+      cookie: friendViewerCookie,
+      body: {
+        latitude: 0,
+        longitude: 0.0013,
+        start: 50,
+        max: 200,
+        filter: 'creators',
+      },
+      origin: url,
+    });
+    assert.equal(creatorFilterResponse.status, 200);
+    assert.deepEqual((await readJson(creatorFilterResponse)).students, []);
+
+    const strangerResults = await request(url, '/find-expanding', {
+      method: 'POST',
+      cookie: strangerCookie,
+      body: {
+        latitude: 0,
+        longitude: 0.0013,
+        start: 50,
+        max: 200,
+        filter: 'all',
+      },
+      origin: url,
+    });
+    assert.equal(strangerResults.status, 200);
+    assert.deepEqual((await readJson(strangerResults)).students, []);
+
+    const friendListResponse = await request(url, '/api/friends', {
+      cookie: friendViewerCookie,
+    });
+    const friendList = await readJson(friendListResponse);
+    const studentUid = friendList.friends.find(
+      (friend) => friend.username === '@radarstudent',
+    )?.otherUserId;
+    assert.ok(studentUid);
+    const removeFriendUpdatePromise = nextRadarResults(friendViewer, 'radar:update');
+    const removeFriendResponse = await request(
+      url,
+      `/api/friends/${studentUid}/remove`,
+      { method: 'POST', body: {}, cookie: friendViewerCookie, origin: url },
+    );
+    assert.equal(removeFriendResponse.status, 200);
+    assert.deepEqual(
+      (await removeFriendUpdatePromise).students,
+      [],
+      'unfriending removes the Student from live radar updates immediately',
+    );
+
+    const renewedRequest = await request(url, '/api/friends/requests', {
+      method: 'POST',
+      cookie: friendViewerCookie,
+      body: { username: 'radarstudent' },
+      origin: url,
+    });
+    assert.equal(renewedRequest.status, 200);
+    const studentRequestsResponse = await request(url, '/api/friends', {
+      cookie: studentCookie,
+    });
+    const studentRequests = await readJson(studentRequestsResponse);
+    const friendUid = studentRequests.incomingRequests[0]?.otherUserId;
+    assert.ok(friendUid);
+    const acceptRenewedRequest = await request(
+      url,
+      `/api/friends/requests/${friendUid}/accept`,
+      { method: 'POST', body: {}, cookie: studentCookie, origin: url },
+    );
+    assert.equal(acceptRenewedRequest.status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 5100));
+    const restoredFriendUpdatePromise = nextRadarResults(friendViewer, 'radar:update');
+    assert.deepEqual(await emitWithAck(student, 'location:update', {
+      latitude: 0,
+      longitude: 0.0013,
+    }), { ok: true });
+    assert.equal((await restoredFriendUpdatePromise).students.length, 1);
+
+    const blockFriendUpdatePromise = nextRadarResults(friendViewer, 'radar:update');
+    const blockStudentResponse = await request(url, '/api/settings/blocks', {
+      method: 'POST',
+      cookie: friendViewerCookie,
+      body: { userId: studentUid },
+      origin: url,
+    });
+    assert.equal(blockStudentResponse.status, 200);
+    assert.deepEqual(
+      (await blockFriendUpdatePromise).students,
+      [],
+      'blocking removes the Student from live radar updates immediately',
+    );
 
     const firstRadiusResultsPromise = nextRadarResults(student);
     student.emit('radar:query', { radius: 50 });

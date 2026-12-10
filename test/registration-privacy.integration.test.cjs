@@ -95,7 +95,7 @@ test('registration response is equivalent for existing and new emails and create
     try {
       await waitForServer(url, child);
     } catch (error) {
-      if (child.exitCode === null && output.includes('GPC server running on port')) {
+      if (child.exitCode === null && output.includes('TheUniGallery server running on port')) {
         t.skip(`Sandbox blocked local HTTP access: ${error.message}`);
         return;
       }
@@ -110,9 +110,17 @@ test('registration response is equivalent for existing and new emails and create
         VALUES (?, ?, 1, ?, 'client', ?)
       `).run('known-account', 'known@example.test', 'stored-password-hash', 'Known account');
       const rolelessUserId = database.prepare(`
-        INSERT INTO users (username, email, email_verified, password_hash, role, spot)
-        VALUES (?, NULL, 0, ?, NULL, ?)
-      `).run('roleless-account', rolelessPasswordHash, 'Roleless account').lastInsertRowid;
+        INSERT INTO users (
+          username, email, email_verified, password_hash, role, spot,
+          privacy_policy_accepted_at, privacy_policy_version
+        )
+        VALUES (?, NULL, 0, ?, NULL, ?, ?, 'placeholder-v1')
+      `).run(
+        'roleless-account',
+        rolelessPasswordHash,
+        'Roleless account',
+        Date.now(),
+      ).lastInsertRowid;
       const identityId = database.prepare(`
         INSERT INTO profile_identities (account_id, identity_type)
         VALUES (?, 'personal')
@@ -162,22 +170,39 @@ test('registration response is equivalent for existing and new emails and create
     });
     assert.equal(availableSettings.status, 200);
 
+    const missingPolicyAcknowledgment = await request(url, '/register', {
+      method: 'POST',
+      body: {
+        username: 'missing-policy-user',
+        displayName: 'Missing Policy',
+        email: 'missing-policy@example.test',
+        password: 'valid-password-123',
+        ageConsent: true,
+      },
+    });
+    assert.equal(missingPolicyAcknowledgment.status, 400);
+    assert.match((await readJson(missingPolicyAcknowledgment)).error, /Privacy Policy/);
+
     const existingResponse = await request(url, '/register', {
       method: 'POST',
       body: {
         username: 'new-attempt-known-email',
+        displayName: 'Known Email',
         email: 'known@example.test',
         password: 'valid-password-123',
         ageConsent: true,
+        privacyAccepted: true,
       },
     });
     const newResponse = await request(url, '/register', {
       method: 'POST',
       body: {
         username: 'new-attempt-new-email',
+        displayName: 'New Account',
         email: 'new@example.test',
         password: 'valid-password-123',
         ageConsent: true,
+        privacyAccepted: true,
       },
     });
     const existingBody = await readJson(existingResponse);
@@ -235,6 +260,14 @@ test('registration response is equivalent for existing and new emails and create
         FROM pending_registrations
         WHERE email = ?
       `).get('new@example.test').existing_email, 0);
+      const pendingIdentity = verifyState.prepare(`
+        SELECT spot, privacy_policy_accepted_at, privacy_policy_version
+        FROM pending_registrations
+        WHERE email = ?
+      `).get('new@example.test');
+      assert.equal(pendingIdentity.spot, 'New Account');
+      assert.equal(Number.isSafeInteger(pendingIdentity.privacy_policy_accepted_at), true);
+      assert.equal(pendingIdentity.privacy_policy_version, 'placeholder-v1');
       assert.match(verifyState.prepare(`
         SELECT code_hash FROM pending_registrations WHERE email = ?
       `).get('new@example.test').code_hash, /^hmac-sha256:/);

@@ -54,7 +54,7 @@ export async function requestGoogleAuthorizationCode(purpose) {
         client_id: clientId,
         scope: 'openid email profile',
         ux_mode: 'popup',
-        ...(purpose === 'unlink' ? { prompt: 'select_account' } : {}),
+        ...(purpose === 'unlink' || purpose === 'delete' ? { prompt: 'select_account' } : {}),
         state,
         callback: (response) => {
           if (response?.error || typeof response?.code !== 'string' ||

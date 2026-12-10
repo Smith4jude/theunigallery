@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#111111">
-<title>GPC — Photographer</title>
+<title>TheUniGallery — Photographer</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='14' font-size='14'%3E%F0%9F%93%B7%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="/style.css">
 <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
@@ -16,7 +16,7 @@
     <button class="auth-bar__logout" id="logoutButton" type="button">Log out</button>
   </div>
   <header class="app-header">
-    <a class="brand" href="/" aria-label="GPC home">
+    <a class="brand" href="/" aria-label="TheUniGallery home">
       <span class="brand__mark" aria-hidden="true">📸</span>
       <span class="brand__text">
         <span class="brand__name">Studio</span>
@@ -304,7 +304,7 @@ if (sessionUser.hasProfilePhoto === true) {
 document.getElementById('signedInAs').textContent = `Signed in as ${sessionUser.username}`;
 document.getElementById('verificationStatus').textContent = sessionUser.verified
   ? '✅ Verified University Team'
-  : 'University verification is managed by GPC.';
+  : 'University verification is managed by TheUniGallery.';
 document.getElementById('verificationStat').textContent = sessionUser.verified ? 'Verified' : 'Pending';
 
 function recordUploadedPhotos(count = 1) {
@@ -775,7 +775,7 @@ function startLiveTracking() {
       currentLat = position.coords.latitude;
       currentLng = position.coords.longitude;
       currentAccuracy = position.coords.accuracy;
-      console.log('[GPC] Live GPS update:', {
+      console.log('[TheUniGallery] Live GPS update:', {
         lat: currentLat,
         lng: currentLng,
         accuracy: currentAccuracy

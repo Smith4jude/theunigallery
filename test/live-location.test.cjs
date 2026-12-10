@@ -134,7 +134,7 @@ test('nearby results include only available creators and omit exact coordinates'
   assert.notEqual(anotherSession[0].angle, creators[0].angle);
 });
 
-test('nearby students require opt-in and verified accounts and omit coordinates', () => {
+test('only accepted friends see verified Students sharing in Friends mode', () => {
   const positions = new Map([
     [2, { lat: 0, lng: 0.0001, updatedAt: now }],
     [3, { lat: 0, lng: 0.0002, updatedAt: now }],
@@ -150,7 +150,8 @@ test('nearby students require opt-in and verified accounts and omit coordinates'
       {
         userId: 2,
         personalProfileId: 2002,
-        personalMapVisible: true,
+        personalSharingMode: 'friends',
+        personalSharingExpiresAt: null,
         emailVerified: true,
         username: 'student2',
         hasPersonalPhoto: false,
@@ -158,38 +159,98 @@ test('nearby students require opt-in and verified accounts and omit coordinates'
       {
         userId: 3,
         personalProfileId: 2003,
-        personalMapVisible: false,
+        personalSharingMode: 'ghost',
+        personalSharingExpiresAt: null,
         emailVerified: true,
         username: 'student3',
       },
       {
         userId: 4,
         personalProfileId: 2004,
-        personalMapVisible: true,
+        personalSharingMode: 'friends',
+        personalSharingExpiresAt: null,
         emailVerified: false,
         username: 'student4',
       },
       {
         userId: 5,
         personalProfileId: 2005,
-        personalMapVisible: true,
+        personalSharingMode: 'friends',
+        personalSharingExpiresAt: null,
         emailVerified: true,
         username: 'student5',
+      },
+      {
+        userId: 6,
+        personalProfileId: 2006,
+        personalSharingMode: 'friends',
+        personalSharingExpiresAt: now - 1,
+        emailVerified: true,
+        username: 'student6',
       },
     ],
     sessionId: 'session-one',
     isBlockedBetween: (requesterId, studentId) =>
-      requesterId === 1 && studentId === 5,
+      (requesterId === 1 && studentId === 5) ||
+      (requesterId === 5 && studentId === 1),
+    hasAcceptedFriendship: (requesterId, studentId) =>
+      requesterId === 1 && studentId === 2,
+    requesterIdentityType: 'personal',
     now,
   });
 
   assert.deepEqual(students.map((student) => student.id), [2002]);
-  assert.equal(students[0].name, 'student2');
+  assert.equal(students[0].uid, 2);
+  assert.equal(students[0].roleBadge, 'Student');
+  assert.equal(students[0].displayName, 'student2');
   assert.equal(students[0].username, 'student2');
   assert.equal(students[0].type, 'personal');
   assert.equal(students[0].photoUrl, null);
-  assert.equal(students[0].distance, 50);
-  assert.doesNotMatch(JSON.stringify(students), /latitude|longitude|"lat"|"lng"/i);
+  assert.equal(students[0].ringBand, 50);
+  assert.doesNotMatch(
+    JSON.stringify(students),
+    /latitude|longitude|"lat"|"lng"|exactDistance|email|phone|location/i,
+  );
+
+  const strangerResults = getNearbyStudents({
+    requesterId: 7,
+    requesterIdentityType: 'personal',
+    requesterPosition: { lat: 0, lng: 0 },
+    radius: 200,
+    positions,
+    devices: [{
+      userId: 2,
+      personalProfileId: 2002,
+      personalSharingMode: 'friends',
+      personalSharingExpiresAt: null,
+      emailVerified: true,
+      username: 'student2',
+    }],
+    sessionId: 'session-stranger',
+    isBlockedBetween: () => false,
+    hasAcceptedFriendship: () => false,
+    now,
+  });
+  assert.deepEqual(strangerResults, []);
+  assert.deepEqual(getNearbyStudents({
+    requesterId: 1,
+    requesterIdentityType: 'creator',
+    requesterPosition: { lat: 0, lng: 0 },
+    radius: 200,
+    positions,
+    devices: [{
+      userId: 2,
+      personalProfileId: 2002,
+      personalSharingMode: 'friends',
+      personalSharingExpiresAt: null,
+      emailVerified: true,
+      username: 'student2',
+    }],
+    sessionId: 'session-creator',
+    isBlockedBetween: () => false,
+    hasAcceptedFriendship: () => true,
+    now,
+  }), []);
 });
 
 test('radar omits accounts blocked in either direction', () => {

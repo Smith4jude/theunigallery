@@ -404,6 +404,22 @@ export default function ProfilePanel({
         </button>
       </section>
 
+      <button
+        aria-describedby={!isCreator ? undefined : 'friends-personal-hint'}
+        className="account-panel__friends-row"
+        disabled={isCreator}
+        onClick={() => navigate('/friends')}
+        type="button"
+      >
+        <span>Friends</span>
+        <span aria-hidden="true">›</span>
+      </button>
+      {isCreator && (
+        <p className="account-panel__friends-hint" id="friends-personal-hint">
+          Switch to your Personal profile to manage friends.
+        </p>
+      )}
+
       {profilePhotoError && (
         <p className="account-panel__error" role="alert">{profilePhotoError}</p>
       )}

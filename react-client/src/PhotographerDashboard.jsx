@@ -20,7 +20,7 @@ function PhotographerDashboard() {
       page="Photographer"
       source={photographerPage}
       bodyClassName="photographer-page"
-      title="GPC — Photographer"
+      title="TheUniGallery — Photographer"
       onBeforeScripts={installPhotoCompressionBridge}
     />
   )

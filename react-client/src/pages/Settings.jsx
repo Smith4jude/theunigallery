@@ -332,6 +332,23 @@ export default function Settings() {
     }
   }
 
+  async function deleteGoogleAccount(event) {
+    event.preventDefault()
+    setActionError('')
+    setActionNotice('')
+    setPendingAction('delete')
+    try {
+      const { code, state } = await requestGoogleAuthorizationCode('delete')
+      await completeGoogleAuthorization({ code, state, confirmed: true })
+      await refreshSession()
+      navigate('/login', { replace: true })
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not delete your account.'))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
   async function handleLogout() {
     setActionError('')
     setActionNotice('')
@@ -775,38 +792,63 @@ export default function Settings() {
                       </p>
                     )}
                     {deletionSummary.canDelete && user?.role !== 'admin' ? (
-                      <form className="settings-form settings-delete-form" onSubmit={deleteAccount}>
-                        <label>
-                          <span>Confirm it’s you</span>
-                          <input
-                            autoComplete="current-password"
-                            maxLength={128}
-                            onChange={(event) => setDeletePassword(event.target.value)}
-                            placeholder="Enter your password"
-                            required
-                            type="password"
-                            value={deletePassword}
-                          />
-                        </label>
-                        <label>
-                          <span>Type DELETE to confirm</span>
-                          <input
-                            autoComplete="off"
-                            onChange={(event) => setDeleteConfirmation(event.target.value)}
-                            placeholder="DELETE"
-                            required
-                            value={deleteConfirmation}
-                          />
-                        </label>
-                        <button
-                          className="settings-pill settings-pill--danger"
-                          disabled={pendingAction === 'delete' ||
-                            !deletePassword || deleteConfirmation !== 'DELETE'}
-                          type="submit"
-                        >
-                          {pendingAction === 'delete' ? 'DELETING…' : 'DELETE MY ACCOUNT'}
-                        </button>
-                      </form>
+                      settings?.passwordLoginEnabled === false ? (
+                        <form className="settings-form settings-delete-form" onSubmit={deleteGoogleAccount}>
+                          <p className="settings-help">
+                            This account uses Google to sign in. Authorize with Google to confirm it’s you.
+                          </p>
+                          <label>
+                            <span>Type DELETE to confirm</span>
+                            <input
+                              autoComplete="off"
+                              onChange={(event) => setDeleteConfirmation(event.target.value)}
+                              placeholder="DELETE"
+                              required
+                              value={deleteConfirmation}
+                            />
+                          </label>
+                          <button
+                            className="settings-pill settings-pill--danger"
+                            disabled={pendingAction === 'delete' || deleteConfirmation !== 'DELETE'}
+                            type="submit"
+                          >
+                            {pendingAction === 'delete' ? 'WAITING FOR GOOGLE…' : 'DELETE WITH GOOGLE'}
+                          </button>
+                        </form>
+                      ) : (
+                        <form className="settings-form settings-delete-form" onSubmit={deleteAccount}>
+                          <label>
+                            <span>Confirm it’s you</span>
+                            <input
+                              autoComplete="current-password"
+                              maxLength={128}
+                              onChange={(event) => setDeletePassword(event.target.value)}
+                              placeholder="Enter your password"
+                              required
+                              type="password"
+                              value={deletePassword}
+                            />
+                          </label>
+                          <label>
+                            <span>Type DELETE to confirm</span>
+                            <input
+                              autoComplete="off"
+                              onChange={(event) => setDeleteConfirmation(event.target.value)}
+                              placeholder="DELETE"
+                              required
+                              value={deleteConfirmation}
+                            />
+                          </label>
+                          <button
+                            className="settings-pill settings-pill--danger"
+                            disabled={pendingAction === 'delete' ||
+                              !deletePassword || deleteConfirmation !== 'DELETE'}
+                            type="submit"
+                          >
+                            {pendingAction === 'delete' ? 'DELETING…' : 'DELETE MY ACCOUNT'}
+                          </button>
+                        </form>
+                      )
                     ) : !deletionSummary.hasAcceptedFutureBooking && user?.role !== 'admin' ? (
                       <p className="settings-delete-warning" role="alert">
                         Account deletion is not currently available.

@@ -152,10 +152,14 @@ function getNearbyCreators({
   devices,
   sessionId,
   isBlockedBetween,
+  includeCreator,
   now = Date.now(),
 }) {
   if (typeof isBlockedBetween !== 'function') {
     throw new TypeError('An account block lookup is required for radar searches.');
+  }
+  if (includeCreator !== undefined && typeof includeCreator !== 'function') {
+    throw new TypeError('Creator radar filtering must be a function.');
   }
   if (!RADAR_RADII.includes(radius)) {
     throw new RangeError('Radar radius must be 50, 100, or 200 meters.');
@@ -180,7 +184,8 @@ function getNearbyCreators({
       Number.isSafeInteger(candidate.creatorProfileId) &&
       candidate.available === true &&
       candidate.online === true);
-    if (!device || isBlockedBetween(requesterId, userId)) continue;
+    if (!device || isBlockedBetween(requesterId, userId) ||
+        (includeCreator && !includeCreator(userId))) continue;
 
     const exactDistance = getPreciseDistance(
       { latitude: requester.lat, longitude: requester.lng },
@@ -215,16 +220,21 @@ function getNearbyStudents({
   radius,
   positions,
   devices,
-  sessionId,
   isBlockedBetween,
+  hasAcceptedFriendship,
+  requesterIdentityType,
   now = Date.now(),
 }) {
   if (typeof isBlockedBetween !== 'function') {
     throw new TypeError('An account block lookup is required for radar searches.');
   }
+  if (typeof hasAcceptedFriendship !== 'function') {
+    throw new TypeError('An accepted friendship lookup is required for radar searches.');
+  }
   if (!RADAR_RADII.includes(radius)) {
     throw new RangeError('Radar radius must be 50, 100, or 200 meters.');
   }
+  if (requesterIdentityType !== 'personal') return [];
   const requester = parseSocketPosition({
     latitude: requesterPosition?.lat,
     longitude: requesterPosition?.lng,
@@ -243,9 +253,12 @@ function getNearbyStudents({
     const device = devices.find((candidate) =>
       candidate.userId === userId &&
       Number.isSafeInteger(candidate.personalProfileId) &&
-      candidate.personalMapVisible === true &&
+      candidate.personalSharingMode === 'friends' &&
+      (candidate.personalSharingExpiresAt === null ||
+        candidate.personalSharingExpiresAt > now) &&
       candidate.emailVerified === true);
-    if (!device || isBlockedBetween(requesterId, userId)) continue;
+    if (!device || isBlockedBetween(requesterId, userId) ||
+        !hasAcceptedFriendship(requesterId, userId)) continue;
 
     const exactDistance = getPreciseDistance(
       { latitude: requester.lat, longitude: requester.lng },
@@ -257,14 +270,15 @@ function getNearbyStudents({
       exactDistance,
       student: {
         id: device.personalProfileId,
+        uid: userId,
         type: 'personal',
-        name: device.spot || device.username,
+        roleBadge: 'Student',
+        displayName: device.spot || device.username,
         username: device.username,
         photoUrl: device.hasPersonalPhoto
           ? `/identity/${device.personalProfileId}/photo`
           : null,
-        distance: exactDistance <= 50 ? 50 : exactDistance <= 100 ? 100 : 200,
-        angle: sessionAngle(sessionId, device.personalProfileId),
+        ringBand: exactDistance <= 50 ? 50 : exactDistance <= 100 ? 100 : 200,
       },
     });
   }

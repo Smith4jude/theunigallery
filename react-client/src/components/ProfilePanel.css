@@ -168,6 +168,35 @@
   overflow-wrap: anywhere;
 }
 
+.account-panel__friends-row {
+  display: flex;
+  width: 100%;
+  min-height: 48px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 14px;
+  background: #fff;
+  color: #17110e;
+  font-size: 13px;
+  font-weight: 800;
+  text-align: left;
+  cursor: pointer;
+}
+
+.account-panel__friends-row > span:last-child {
+  color: #572900;
+  font-size: 20px;
+}
+
+.account-panel__friends-hint {
+  margin: -5px 2px 0;
+  color: #f1e7df;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .account-panel__edit-button {
   grid-column: 1 / -1;
   min-height: 44px;

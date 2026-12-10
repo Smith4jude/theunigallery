@@ -1,6 +1,6 @@
-# GPC — Get Photo Content
+# TheUniGallery — Campus Social Network
 
-GPC is a campus photo network with client and photographer portals, photographer profiles and event bookings, messaging, photo uploads, and optional Gemini photo matching.
+TheUniGallery is a campus social network with client and photographer portals, photographer profiles and event bookings, messaging, photo uploads, and optional Gemini photo matching.
 
 ## Setup
 
@@ -36,15 +36,22 @@ Unregistered files are not accessible through the application.
 Registration requires an 18+ confirmation and sends a 6-digit verification code before role onboarding.
 Existing accounts are asked to confirm their age at their next sign-in; protected
 HTTP and socket actions remain unavailable until confirmation is saved. The
-confirmation timestamp is stored with the account. The server currently
-supports Resend; set `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, and `EMAIL_FROM` in the
-server-only `.env.local` file. The server loads `.env.local` before `.env`; keep the API
-key out of the client build and source control.
-When `NODE_ENV=development` and all email provider settings are empty, the verification
-code is printed to the server terminal in the format
-`[EMAIL] Verification code for <email>: <code>`. This console fallback is disabled outside
-development; partial or production Resend configuration fails with a clear configuration
-error.
+confirmation timestamp is stored with the account. The server supports Resend. Keep
+`RESEND_API_KEY` and `EMAIL_FROM` in the server-only `.env.local` file. The server loads
+`.env.local` before `.env`; never put the API key in the client build or source control.
+In non-production, Resend is used when both settings are present and
+`EMAIL_PROVIDER` is blank or `resend`. The sender is fixed to Resend's
+`onboarding@resend.dev` test sender. To test Resend without a domain, set
+`EMAIL_FROM=onboarding@resend.dev`; Resend's test sender can deliver only to the email
+address that owns the Resend account. If either setting is missing, verification codes
+and password-reset links are printed to the local server terminal only; email bodies
+are never logged.
+
+Production refuses to start if the Resend key or sender is missing, if
+`EMAIL_PROVIDER` is set to something other than `resend`, or if `EMAIL_FROM` uses
+Resend's test domain, a reserved test domain, or a known free-mail domain. Set
+`EMAIL_FROM` to a sender on a verified domain before deploying. Production never logs
+verification codes, reset links, credentials, or email bodies.
 
 Existing accounts are migrated as unverified, not silently grandfathered. They can still
 browse, and the app offers verification and resend; radar, availability, chat, bookings, and
@@ -61,6 +68,20 @@ npm run dev
 ```
 
 Open `http://localhost:5173/login`, `/register`, `/client`, or `/photographer`. Vite proxies API requests to the existing Node server. React serves the dashboard routes through a compatibility adapter; the original HTML pages remain intact for the demo.
+
+### Google sign-in
+
+The React app uses the server-managed session system. Create a Google OAuth
+client with application type **Web application**, and add each app origin to its
+**Authorized JavaScript origins** (for local development, `http://localhost:5173`).
+Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the server-only `.env.local`
+file at the project root, then restart the Node server. Do not expose the client
+secret through a `VITE_` variable or include it in the frontend.
+
+The browser sends a one-time authorization code to the Node server, which
+exchanges it and verifies the ID token before creating or linking a session.
+Native Android Google sign-in is not implemented; see the `TODO(android)` marker
+in the web OAuth client.
 
 ## Capacitor Android builds
 
@@ -89,6 +110,53 @@ reviewed cookie-policy change.
 ## Production reverse proxy
 
 When running behind a reverse proxy, set `TRUSTED_PROXY_IPS` to the exact IP address or comma-separated addresses of the proxy peers that connect directly to Node. The server honors `X-Forwarded-For` only from those peers; do not use a wildcard. The actual production value depends on the hosting provider and must be configured in its environment.
+
+### Render
+
+Render's proxy peers use dynamic internal addresses, so `TRUSTED_PROXY_IPS` cannot be pinned there. Render routes public traffic through Cloudflare, which adds `CF-Connecting-IP` and rejects client-supplied copies of it. On Render:
+
+- Set `TRUST_PROXY_HEADER=cf-connecting-ip` and leave `TRUSTED_PROXY_IPS` empty.
+- Do not trust `X-Forwarded-For` on Render: callers can forge its leftmost entries.
+- Keep `NODE_ENV=production` (Render sets this automatically) so session cookies carry the `Secure` flag. Render terminates TLS at its edge, so the browser always sees HTTPS and accepts the cookies.
+
+The `CF-Connecting-IP` header is trustworthy only for requests that arrived through Cloudflare. If the app is also called over Render's private network, those callers can set the header themselves; do not expose IP-scoped limits to them.
+
+## Disk-backed deployment (render.yaml)
+
+`render.yaml` is a proposal only; it is not deployed from this repository. It defines a web service on a paid compute plan (persistent disks require a paid plan), with `numInstances: 1`, a disk mounted at `/var/data`, and the environment variables `GPC_DATA_DIR=/var/data`, `GPC_DB_PATH=/var/data/gpc.db`, and `GPC_UPLOADS_DIR=/var/data/uploads`.
+
+A persistent disk is accessible only to a single instance, and adding a disk disables zero-downtime deploys and horizontal scaling. In production the server refuses to start unless `GPC_DATA_DIR` is set and both `GPC_DB_PATH` and `GPC_UPLOADS_DIR` resolve under it; otherwise it exits with a message naming the offending variable. In production the server also sends `Strict-Transport-Security: max-age=31536000` (no `includeSubDomains`).
+
+## Nightly backups
+
+`backup-database.cjs` (run with `npm run backup`) creates a timestamped backup folder under `GPC_BACKUP_DIR` (default `<project>/backups`). Each backup folder contains:
+
+- `gpc.db`: the SQLite database, copied with SQLite's online backup API so committed WAL content is included (not a plain file copy).
+- `uploads/`: a copy of the uploads folder.
+
+Store `GPC_BACKUP_DIR` outside the Render filesystem (for example a mounted volume or object storage) and run the backup nightly (for example with cron).
+
+To restore a backup into the configured paths:
+
+```sh
+node backup-database.cjs --restore <backup-dir>
+```
+
+This overwrites the configured database file (and its WAL sidecars) and copies the uploads back. After a restore, check `PRAGMA integrity_check` (it must return `ok`) before serving traffic.
+
+A test (`test/backup-database.test.cjs`) creates a backup, restores it into a temporary folder, and passes `PRAGMA integrity_check`.
+
+## Proxy header diagnostic
+
+The server does not trust `CF-Connecting-IP` or `X-Forwarded-For` unless `TRUST_PROXY_HEADER=cf-connecting-ip` (Render) or `TRUSTED_PROXY_IPS` (exact proxy peers) is set.
+
+For the diagnostic, open `/admin` while signed in as an admin, then enter `ADMIN_TOKEN` in the password field. Call `GET /admin/proxy-diagnostic` with the admin session cookie and the `X-Admin-Token` header. The response contains only:
+
+- `socketAddress`: the socket address of the request.
+- `xForwardedFor`: the `X-Forwarded-For` header the server received for that request.
+- `cfConnectingIp`: the `CF-Connecting-IP` header the server received for that request.
+
+No other request or user data is returned. To test what Render/Cloudflare pass through, send a request with forged headers, for example `X-Forwarded-For: 203.0.113.9` and `CF-Connecting-IP: 198.51.100.7`; the diagnostic echoes those values if Render passes them to the app. The endpoint requires an admin session and the admin token; without both it returns 401 or 403.
 
 ## Creator profiles & bookings
 
@@ -123,8 +191,3 @@ A client can open a photographer's gallery and search it using a photo of a pers
 - **Privacy:** a saved reference image may be sent to Google Gemini with eligible Creator uploads while matching is enabled. Turning matching off or using **Remove saved image** (`POST /remove-face`) deletes the saved reference. One-time searches require separate per-search consent and do not save a newly selected image.
 
 Set the optional `GEMINI_API_BASE_URL` environment variable to route Gemini calls through a proxy or a regional endpoint.
-#   t h e u n i g a l l e r y  
- #   t h e u n i g a l l e r y  
- #   t h e u n i g a l l e r y  
- #   t h e u n i g a l l e r y  
- 

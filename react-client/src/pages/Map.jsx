@@ -10,6 +10,7 @@ import ProfilePanel from '../components/ProfilePanel.jsx'
 import ReportDialog from '../components/ReportDialog.jsx'
 import Avatar from '../components/Avatar.jsx'
 import BookingRequestSheet from '../components/BookingRequestSheet.jsx'
+import { getErrorMessage, requestJson } from '../lib/api.js'
 import './Map.css'
 
 const RADAR_RATE_LIMIT_MESSAGE =
@@ -21,15 +22,11 @@ const RADAR_RING_SCALE = new Map([
   [200, 1],
 ])
 
-function filterNearbyUsers(users, searchTerm, mapFilter) {
+function filterNearbyUsers(users, searchTerm) {
   const normalizedTerm = searchTerm.trim().toLocaleLowerCase()
-  return users.filter((nearbyUser) => {
-    const isCreator = Boolean(nearbyUser.businessName)
-    const matchesType = mapFilter === 'all' ||
-      (mapFilter === 'creators' && isCreator)
-    return matchesType && (!normalizedTerm ||
+  return users.filter((nearbyUser) =>
+    !normalizedTerm ||
       nearbyUser.username?.trim().toLocaleLowerCase() === normalizedTerm)
-  })
 }
 
 function isRadarCreator(creator) {
@@ -42,6 +39,25 @@ function isRadarCreator(creator) {
     RADAR_RING_SCALE.has(creator.distance) &&
     (!Number.isFinite(creator.angle) ||
       (creator.angle >= 0 && creator.angle < 360))
+}
+
+function isRadarStudent(student) {
+  return student &&
+    typeof student.id === 'number' &&
+    typeof student.uid === 'number' &&
+    student.roleBadge === 'Student' &&
+    typeof student.displayName === 'string' &&
+    typeof student.username === 'string' &&
+    (student.photoUrl === null || typeof student.photoUrl === 'string') &&
+    RADAR_RING_SCALE.has(student.ringBand)
+}
+
+function mapStudentForDisplay(student) {
+  return {
+    ...student,
+    name: student.displayName,
+    distance: student.ringBand,
+  }
 }
 
 function overlaps(first, second) {
@@ -187,11 +203,13 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
   const startWatchRef = useRef(null)
   const handleRadarResultsRef = useRef(null)
   const requestNextRadiusRef = useRef(null)
+  const mapFilterRef = useRef('all')
   const [query, setQuery] = useState('')
   const [isSearching, setIsSearching] = useState(false)
   const [isSearchFocused, setIsSearchFocused] = useState(false)
   const [creators, setCreators] = useState([])
   const [mapFilter, setMapFilter] = useState('all')
+  const [resultFilter, setResultFilter] = useState('all')
   const [avatarPositions, setAvatarPositions] = useState({})
   const [locationNotice, setLocationNotice] = useState('')
   const [selectedUser, setSelectedUser] = useState(null)
@@ -206,10 +224,12 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
   const [chatPeer, setChatPeer] = useState(null)
   const [bookingCreator, setBookingCreator] = useState(null)
   const [notice, setNotice] = useState('')
+  const [sharingError, setSharingError] = useState('')
+  const [sharingBusy, setSharingBusy] = useState(false)
 
   const visibleUsers = useMemo(
-    () => filterNearbyUsers(creators, query, mapFilter),
-    [creators, mapFilter, query],
+    () => resultFilter === mapFilter ? filterNearbyUsers(creators, query) : [],
+    [creators, mapFilter, query, resultFilter],
   )
   const positionedUsers = useMemo(
     () => visibleUsers.filter((creator) => avatarPositions[creator.id]),
@@ -253,6 +273,7 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
             longitude: position.lng,
             start: 50,
             max: 200,
+            filter: mapFilterRef.current,
           }),
         })
         const data = await response.json().catch(() => null)
@@ -261,15 +282,21 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
           setIsSearching(false)
           return
         }
-        if (!response.ok || !Array.isArray(data?.photographers)) {
+        if (!response.ok || !Array.isArray(data?.photographers) ||
+            !Array.isArray(data?.students) ||
+            data.filter !== mapFilterRef.current) {
           throw new Error(data?.error || 'Could not load nearby people. Try again.')
         }
 
-        const foundCreators = data.photographers.filter(isRadarCreator)
-        setCreators(foundCreators)
+        const foundUsers = [
+          ...data.photographers.filter(isRadarCreator),
+          ...data.students.filter(isRadarStudent).map(mapStudentForDisplay),
+        ]
+        setCreators(foundUsers)
+        setResultFilter(data.filter)
         radarRadiusRef.current = data.radiusUsed || 200
-        setLocationNotice(foundCreators.length
-          ? `Showing ${foundCreators.length} nearby Creator${foundCreators.length === 1 ? '' : 's'} within ${data.radiusUsed} m. Distances are rounded.`
+        setLocationNotice(foundUsers.length
+          ? `Showing ${foundUsers.length} nearby ${foundUsers.length === 1 ? 'person' : 'people'} within ${data.radiusUsed} m. Distances are rounded.`
           : 'No one nearby yet')
         setIsSearching(false)
       } catch (error) {
@@ -292,12 +319,15 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
       setLocationNotice(`Checking within ${nextRadius} m…`)
       socketRef.current?.emit('radar:query', {
         radius: nextRadius,
+        filter: mapFilterRef.current,
         searchId: radarSearchIdRef.current,
       })
     }
 
     handleRadarResultsRef.current = (data) => {
       if (!data || !Array.isArray(data.creators) ||
+          !Array.isArray(data.students) ||
+          data.filter !== mapFilterRef.current ||
           ![50, 100, 200].includes(data.radius)) return
       if (data.radius === 50 && typeof data.searchId === 'string') {
         radarSearchIdRef.current = data.searchId
@@ -305,12 +335,16 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         return
       }
 
-      const foundCreators = data.creators.filter(isRadarCreator)
-      setCreators(foundCreators)
+      const foundUsers = [
+        ...data.creators.filter(isRadarCreator),
+        ...data.students.filter(isRadarStudent).map(mapStudentForDisplay),
+      ]
+      setCreators(foundUsers)
+      setResultFilter(data.filter)
       radarRadiusRef.current = data.radius
-      if (foundCreators.length) {
+      if (foundUsers.length) {
         setLocationNotice(
-          `Showing ${foundCreators.length} nearby Creator${foundCreators.length === 1 ? '' : 's'} within ${data.radius} m. Distances are rounded.`,
+          `Showing ${foundUsers.length} nearby ${foundUsers.length === 1 ? 'person' : 'people'} within ${data.radius} m. Distances are rounded.`,
         )
         setIsSearching(false)
       } else {
@@ -346,7 +380,10 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         if (radarRadiusRef.current === null) {
           radarRadiusRef.current = 50
           radarSearchIdRef.current = null
-          socket.emit('radar:query', { radius: 50 })
+          socket.emit('radar:query', {
+            radius: 50,
+            filter: mapFilterRef.current,
+          })
         }
       })
     }
@@ -508,6 +545,17 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
   }, [])
 
   useEffect(() => {
+    const expiresAt = user?.personalSharingExpiresAt
+    if (user?.personalSharingMode !== 'friends' ||
+        !Number.isSafeInteger(expiresAt)) return undefined
+    const timeout = window.setTimeout(
+      () => { void refreshSession() },
+      Math.max(0, expiresAt - Date.now()) + 250,
+    )
+    return () => window.clearTimeout(timeout)
+  }, [refreshSession, user?.personalSharingExpiresAt, user?.personalSharingMode])
+
+  useEffect(() => {
     function handleKeyDown(event) {
       if (event.key === 'Escape') {
         setSelectedUser(null)
@@ -531,6 +579,7 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
     }
     setLocationNotice('Your location is used only to calculate rounded nearby distances.')
     setCreators([])
+    setResultFilter(mapFilterRef.current)
     setSelectedUser(null)
     setIsSearching(true)
     locationConsentRef.current = true
@@ -538,6 +587,65 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
     radarRadiusRef.current = null
     lastFallbackAtRef.current = 0
     startWatchRef.current?.()
+  }
+
+  function selectMapFilter(nextFilter) {
+    mapFilterRef.current = nextFilter
+    setMapFilter(nextFilter)
+    setCreators([])
+    setResultFilter(nextFilter)
+    setSelectedUser(null)
+    if (!locationConsentRef.current || !positionRef.current) return
+
+    setIsSearching(true)
+    setLocationNotice('Checking nearby people…')
+    radarRadiusRef.current = null
+    radarSearchIdRef.current = null
+    const socket = socketRef.current
+    if (socket?.connected) {
+      socket.emit('radar:query', { radius: 50, filter: nextFilter })
+    } else {
+      lastFallbackAtRef.current = 0
+      fallbackRef.current?.(positionRef.current)
+    }
+  }
+
+  async function updatePersonalSharing(mode, duration) {
+    setSharingError('')
+    setSharingBusy(true)
+    try {
+      await requestJson('/api/map-sharing', {
+        method: 'POST',
+        body: JSON.stringify({ mode, ...(duration ? { duration } : {}) }),
+      })
+      const session = await refreshSession()
+      if (!session.authenticated) {
+        throw new Error('Your sharing changed, but your session could not be refreshed.')
+      }
+    } catch (error) {
+      setSharingError(getErrorMessage(error, 'Could not update map sharing.'))
+    } finally {
+      setSharingBusy(false)
+    }
+  }
+
+  async function makeCreatorGhost() {
+    setSharingError('')
+    setSharingBusy(true)
+    try {
+      await requestJson('/api/availability', {
+        method: 'POST',
+        body: JSON.stringify({ available: false }),
+      })
+      const session = await refreshSession()
+      if (!session.authenticated) {
+        throw new Error('Your availability changed, but your session could not be refreshed.')
+      }
+    } catch (error) {
+      setSharingError(getErrorMessage(error, 'Could not hide your Creator profile.'))
+    } finally {
+      setSharingBusy(false)
+    }
   }
 
   function handleNavigation(label) {
@@ -627,7 +735,7 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         className="map-canvas campus-map-bg"
         ref={canvasRef}
         role="region"
-        aria-label="Map showing nearby Creators"
+        aria-label="Map showing nearby people"
         onClick={(event) => {
           if (!selectedUser ||
               (event.target instanceof Element && event.target.closest('.map-avatar'))) {
@@ -703,6 +811,12 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
                 <Icon name="camera" size={12} />
               </span>
             )}
+            {!user.businessName && user.roleBadge && (
+              <span
+                className="map-avatar__badge map-avatar__badge--student"
+                aria-hidden="true"
+              >S</span>
+            )}
           </button>
         ))}
       </div>
@@ -729,36 +843,82 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
           {[
             ['all', 'All Nearby'],
             ['creators', 'Creators'],
+            ['friends', 'Friends'],
           ].map(([value, label]) => (
             <button
               aria-pressed={mapFilter === value}
               className={mapFilter === value ? 'is-active' : ''}
               key={value}
-              onClick={() => setMapFilter(value)}
+              onClick={() => selectMapFilter(value)}
               type="button"
             >{label}</button>
           ))}
-          <button
-            aria-describedby="map-friends-coming-soon"
-            className="map-filter-chip--disabled"
-            disabled
-            type="button"
-          >
-            Friends
-          </button>
         </div>
-        <p className="map-filter-hint" id="map-friends-coming-soon">
-          Friends, coming soon
-        </p>
         {user?.needsEmailVerification && (
           <EmailVerificationNotice email={user.email} />
         )}
         {user?.activeIdentity?.type === 'personal' && (
-          <p>
-            {user.personalMapVisible
-              ? 'Your location is not shown to other people on the Map.'
-              : 'Only Creators who choose Available appear on the Map.'}
-          </p>
+          <div className="map-sharing-controls">
+            {user.personalSharingMode === 'friends' && user.emailVerified ? (
+              <div className="map-sharing-banner" role="status">
+                <p>You're visible to friends</p>
+                {user.personalSharingExpiresAt && (
+                  <p>
+                    Sharing ends {new Date(user.personalSharingExpiresAt)
+                      .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.
+                  </p>
+                )}
+                <button
+                  disabled={sharingBusy}
+                  onClick={() => void updatePersonalSharing('ghost')}
+                  type="button"
+                >Ghost</button>
+              </div>
+            ) : (
+              <>
+                <p>{user.personalSharingMode === 'friends'
+                  ? 'Friends sharing is paused until your email is verified.'
+                  : 'Your personal profile is hidden on the Map.'}</p>
+                <p>Share with friends for:</p>
+                <div className="map-sharing-options">
+                  {[
+                    ['1_hour', '1 hour'],
+                    ['until_midnight', 'Until midnight'],
+                    ['until_off', 'Until I turn it off'],
+                  ].map(([duration, label]) => (
+                    <button
+                      disabled={!user.emailVerified || sharingBusy}
+                      key={duration}
+                      onClick={() => void updatePersonalSharing('friends', duration)}
+                      type="button"
+                    >{label}</button>
+                  ))}
+                </div>
+                {user.personalSharingMode === 'friends' && (
+                  <button
+                    disabled={sharingBusy}
+                    onClick={() => void updatePersonalSharing('ghost')}
+                    type="button"
+                  >Ghost</button>
+                )}
+              </>
+            )}
+            {sharingError && <p className="map-sharing-error" role="alert">{sharingError}</p>}
+          </div>
+        )}
+        {user?.activeIdentity?.type === 'creator' &&
+          user.creatorProfile?.available === true && (
+            <div className="map-sharing-banner" role="status">
+              <p>You're visible to everyone as a creator</p>
+              <button
+                disabled={sharingBusy}
+                onClick={() => void makeCreatorGhost()}
+                type="button"
+              >Ghost</button>
+            </div>
+          )}
+        {sharingError && user?.activeIdentity?.type === 'creator' && (
+          <p className="map-sharing-error" role="alert">{sharingError}</p>
         )}
         <button
           className="map-find-button"

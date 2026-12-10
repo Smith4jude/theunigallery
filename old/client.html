@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#111111">
-<title>GPC — Client</title>
+<title>TheUniGallery — Client</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ctext y='14' font-size='14'%3E%F0%9F%93%B7%3C/text%3E%3C/svg%3E">
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
@@ -109,10 +109,10 @@
 <body>
 <main class="app client-app">
   <header class="app-header client-app-header">
-    <a class="brand" href="/" aria-label="GPC home">
+    <a class="brand" href="/" aria-label="TheUniGallery home">
       <span class="brand__mark" aria-hidden="true">📍</span>
       <span class="brand__text">
-        <span class="brand__name">GPC Client</span>
+        <span class="brand__name">TheUniGallery Client</span>
         <span class="brand__sub">Campus Photographer Network</span>
       </span>
     </a>
@@ -259,7 +259,7 @@
       </div>
       <label class="field__label reference-image-consent" for="referenceImageConsent">
         <input type="checkbox" id="referenceImageConsent">
-        <span>I consent to my reference image being stored on the GPC server and sent to Google Gemini for automatic visual matching.</span>
+        <span>I consent to my reference image being stored on the TheUniGallery server and sent to Google Gemini for automatic visual matching.</span>
       </label>
       <div class="btn-row">
         <button class="btn btn--primary" id="saveReferenceImage" type="button">Save Reference Image</button>
@@ -396,7 +396,7 @@
 <dialog class="qr-scanner-modal" id="faceMatchConsentDialog" aria-labelledby="faceMatchConsentTitle">
   <h2 class="gallery-modal__title" id="faceMatchConsentTitle">Find your photos</h2>
   <p class="status-text">
-    The selected reference image and this photographer's gallery photos will be sent to the GPC server and
+    The selected reference image and this photographer's gallery photos will be sent to the TheUniGallery server and
     Google's Gemini API for visual matching. This search image is processed in memory and is not
     saved in this browser. If you saved a reference image, that stored image is reused for automatic
     matching until you remove it. Gemini matching can be wrong or miss photos.
@@ -1065,7 +1065,7 @@ function createAiMatchCard(match) {
     overlay.setAttribute('aria-hidden', 'true');
     overlay.append(
       makeElement('span', 'gallery-photo__watermark-icon', '🔒'),
-      makeElement('span', 'gallery-photo__watermark-text', 'GPC PREVIEW - UNLOCK TO DOWNLOAD')
+      makeElement('span', 'gallery-photo__watermark-text', 'TheUniGallery PREVIEW - UNLOCK TO DOWNLOAD')
     );
     imageWrap.appendChild(overlay);
   }
@@ -1556,7 +1556,7 @@ async function handleScannedQr(decodedText) {
   try {
     scannedUrl = new URL(decodedText);
   } catch {
-    qrScannerStatus.textContent = 'This is not a valid GPC check-in link. Try another QR code.';
+    qrScannerStatus.textContent = 'This is not a valid TheUniGallery check-in link. Try another QR code.';
     return;
   }
 
@@ -2125,7 +2125,7 @@ function createGalleryPhoto(photo) {
     watermark.setAttribute('aria-label', 'Locked preview');
     watermark.append(
       makeElement('span', 'gallery-photo__watermark-icon', '🔒'),
-      makeElement('span', 'gallery-photo__watermark-text', 'GPC PREVIEW - UNLOCK TO DOWNLOAD')
+      makeElement('span', 'gallery-photo__watermark-text', 'TheUniGallery PREVIEW - UNLOCK TO DOWNLOAD')
     );
     imageWrap.appendChild(watermark);
   }

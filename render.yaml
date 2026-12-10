@@ -1,6 +1,32 @@
+# Render blueprint proposal for TheUniGallery.
+# A persistent disk is required so the SQLite database and uploads survive
+# redeploys and restarts. A disk needs a paid web service plan, the disk is
+# only accessible to a single instance, and adding a disk disables
+# zero-downtime deploys and horizontal scaling.
 services:
   - type: web
     name: theunigallery
     runtime: node
+    # Paid plan is required for a persistent disk.
+    plan: 1c-2g
+    # A disk is only accessible to one instance.
+    numInstances: 1
     buildCommand: npm install && cd react-client && npm install && npm run build
     startCommand: npm start
+    disk:
+      name: gpc-data
+      mountPath: /var/data
+      sizeGB: 10
+    envVars:
+      - key: GPC_DATA_DIR
+        value: /var/data
+      - key: GPC_DB_PATH
+        value: /var/data/gpc.db
+      - key: GPC_UPLOADS_DIR
+        value: /var/data/uploads
+      # Render routes public traffic through Cloudflare, which sets
+      # CF-Connecting-IP. Only trust it when explicitly enabled.
+      - key: TRUST_PROXY_HEADER
+        value: cf-connecting-ip
+      - key: TRUSTED_PROXY_IPS
+        value: ''

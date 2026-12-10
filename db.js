@@ -103,10 +103,15 @@ db.exec(`
     email_verified INTEGER NOT NULL DEFAULT 0 CHECK (email_verified IN (0, 1)),
     verified_at TEXT,
     password_hash TEXT NOT NULL,
+    password_auth_enabled INTEGER NOT NULL DEFAULT 1
+      CHECK (password_auth_enabled IN (0, 1)),
+    google_subject TEXT,
     role TEXT CHECK (role IS NULL OR role IN ('photographer', 'client', 'admin')),
     spot TEXT NOT NULL DEFAULT '',
     phone TEXT NOT NULL DEFAULT '',
     age_confirmed_at INTEGER,
+    privacy_policy_accepted_at INTEGER,
+    privacy_policy_version TEXT NOT NULL DEFAULT '',
     bio TEXT NOT NULL DEFAULT '',
     verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),
     allow_gemini INTEGER NOT NULL DEFAULT 0 CHECK (allow_gemini IN (0, 1)),
@@ -121,6 +126,27 @@ db.exec(`
     id TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     expires_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS google_auth_states (
+    state_hash TEXT PRIMARY KEY,
+    browser_hash TEXT NOT NULL,
+    purpose TEXT NOT NULL CHECK (purpose IN ('login', 'link', 'unlink', 'delete')),
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    CHECK (
+      (purpose = 'login' AND user_id IS NULL) OR
+      (purpose IN ('link', 'unlink', 'delete') AND user_id IS NOT NULL)
+    )
+  );
+
+  CREATE TABLE IF NOT EXISTS google_onboarding_tokens (
+    token_hash TEXT PRIMARY KEY,
+    google_subject TEXT NOT NULL,
+    email TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS bookings (
@@ -468,6 +494,117 @@ function ensureSettingsStageASchema() {
 
 ensureSettingsStageASchema();
 
+function ensureFriendshipsSchema() {
+  const migrationName = 'personal_account_friendships_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const friendshipsExists = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'friendships'
+  `).get();
+  if (applied && friendshipsExists) return;
+
+  createDatabaseBackup('friendships migration');
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS friendships (
+        user_low_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        user_high_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        requester_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'accepted')),
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (user_low_id, user_high_id),
+        CHECK (user_low_id < user_high_id),
+        CHECK (requester_id = user_low_id OR requester_id = user_high_id)
+      );
+      CREATE INDEX IF NOT EXISTS friendships_high_low_idx
+        ON friendships(user_high_id, user_low_id);
+      CREATE INDEX IF NOT EXISTS friendships_requester_pending_idx
+        ON friendships(requester_id, status, created_at);
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Friendships migration left invalid foreign-key references.');
+  }
+}
+
+ensureFriendshipsSchema();
+
+function ensureFriendsRadarSchema() {
+  const migrationName = 'friends_radar_sharing_and_declines_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const identityColumns = new Set(
+    db.pragma('table_info(profile_identities)').map((column) => column.name),
+  );
+  const declinedTableExists = db.prepare(`
+    SELECT 1 FROM sqlite_master
+    WHERE type = 'table' AND name = 'declined_friend_requests'
+  `).get();
+  if (applied && identityColumns.has('sharing_mode') &&
+      identityColumns.has('sharing_expires_at') && declinedTableExists) return;
+
+  createDatabaseBackup('Friends radar sharing migration');
+  db.transaction(() => {
+    if (!identityColumns.has('sharing_mode')) {
+      db.exec(`
+        ALTER TABLE profile_identities
+        ADD COLUMN sharing_mode TEXT NOT NULL DEFAULT 'ghost'
+          CHECK (sharing_mode IN ('ghost', 'friends'))
+      `);
+    }
+    if (!identityColumns.has('sharing_expires_at')) {
+      db.exec(`
+        ALTER TABLE profile_identities
+        ADD COLUMN sharing_expires_at INTEGER
+          CHECK (sharing_expires_at IS NULL OR sharing_expires_at > 0)
+      `);
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS declined_friend_requests (
+        user_low_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        user_high_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        declined_at INTEGER NOT NULL,
+        PRIMARY KEY (user_low_id, user_high_id),
+        CHECK (user_low_id < user_high_id)
+      );
+      CREATE INDEX IF NOT EXISTS declined_friend_requests_declined_at_idx
+        ON declined_friend_requests(declined_at);
+
+      CREATE TRIGGER IF NOT EXISTS creator_identity_map_sharing_insert_guard
+      BEFORE INSERT ON profile_identities
+      WHEN NEW.identity_type = 'creator' AND
+        (NEW.sharing_mode <> 'ghost' OR NEW.sharing_expires_at IS NOT NULL)
+      BEGIN
+        SELECT RAISE(ABORT, 'Creator identities cannot share as friends');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS creator_identity_map_sharing_update_guard
+      BEFORE UPDATE OF sharing_mode, sharing_expires_at ON profile_identities
+      WHEN NEW.identity_type = 'creator' AND
+        (NEW.sharing_mode <> 'ghost' OR NEW.sharing_expires_at IS NOT NULL)
+      BEGIN
+        SELECT RAISE(ABORT, 'Creator identities cannot share as friends');
+      END;
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Friends radar migration left invalid foreign-key references.');
+  }
+}
+
+ensureFriendsRadarSchema();
+
 function ensureCreatorProfilePresentationSchema() {
   const applied = db.prepare(`
     SELECT 1 FROM schema_migrations WHERE name = 'creator_profile_details_v1'
@@ -597,6 +734,19 @@ function ensureEmailVerificationTimestampSchema() {
 
 ensureEmailVerificationTimestampSchema();
 ensureColumn('users', 'age_confirmed_at', 'INTEGER');
+ensureColumn(
+  'users',
+  'password_auth_enabled',
+  'INTEGER NOT NULL DEFAULT 1 CHECK (password_auth_enabled IN (0, 1))',
+);
+ensureColumn('users', 'google_subject', 'TEXT');
+ensureColumn('users', 'privacy_policy_accepted_at', 'INTEGER');
+ensureColumn('users', 'privacy_policy_version', "TEXT NOT NULL DEFAULT ''");
+db.exec(`
+  CREATE UNIQUE INDEX IF NOT EXISTS users_google_subject_unique_idx
+  ON users(google_subject)
+  WHERE google_subject IS NOT NULL
+`);
 
 function ensurePendingRegistrationSchema() {
   const migrationName = 'pending_registration_v2';
@@ -617,11 +767,14 @@ function ensurePendingRegistrationSchema() {
       CREATE TABLE IF NOT EXISTS pending_registrations (
         email TEXT NOT NULL UNIQUE COLLATE NOCASE,
         username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        spot TEXT NOT NULL DEFAULT '',
         password_hash TEXT NOT NULL,
         phone TEXT NOT NULL DEFAULT '',
         flow_token_hash TEXT NOT NULL UNIQUE,
         existing_email INTEGER NOT NULL DEFAULT 0 CHECK (existing_email IN (0, 1)),
         age_confirmed_at INTEGER NOT NULL DEFAULT 0,
+        privacy_policy_accepted_at INTEGER NOT NULL DEFAULT 0,
+        privacy_policy_version TEXT NOT NULL DEFAULT '',
         code_hash TEXT,
         salt TEXT,
         code_expires_at INTEGER,
@@ -656,6 +809,17 @@ ensureColumn(
   'pending_registrations',
   'age_confirmed_at',
   'INTEGER NOT NULL DEFAULT 0',
+);
+ensureColumn('pending_registrations', 'spot', "TEXT NOT NULL DEFAULT ''");
+ensureColumn(
+  'pending_registrations',
+  'privacy_policy_accepted_at',
+  'INTEGER NOT NULL DEFAULT 0',
+);
+ensureColumn(
+  'pending_registrations',
+  'privacy_policy_version',
+  "TEXT NOT NULL DEFAULT ''",
 );
 
 function ensureCreatorLocationControlSchema() {
@@ -1121,15 +1285,69 @@ db.exec(`
   );
 `);
 
+function ensureGoogleAuthStateSchema() {
+  const columns = db.pragma('table_info(google_auth_states)');
+  const schema = db.prepare(`
+    SELECT sql FROM sqlite_master
+    WHERE type = 'table' AND name = 'google_auth_states'
+  `).get()?.sql || '';
+  if (columns.some((column) => column.name === 'browser_hash') &&
+      schema.includes("'unlink'") &&
+      schema.includes("'delete'")) {
+    return;
+  }
+
+  db.transaction(() => {
+    db.exec(`
+      DROP TABLE google_auth_states;
+      CREATE TABLE google_auth_states (
+        state_hash TEXT PRIMARY KEY,
+        browser_hash TEXT NOT NULL,
+        purpose TEXT NOT NULL CHECK (purpose IN ('login', 'link', 'unlink', 'delete')),
+        user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        CHECK (
+          (purpose = 'login' AND user_id IS NULL) OR
+          (purpose IN ('link', 'unlink', 'delete') AND user_id IS NOT NULL)
+        )
+      );
+    `);
+  })();
+}
+
+ensureGoogleAuthStateSchema();
+
 const statements = {
   insertUser: db.prepare(`
     INSERT INTO users (username, email, password_hash, role, spot, phone)
     VALUES (@username, @email, @password_hash, @role, @spot, @phone)
   `),
+  hasAcceptedFriendship: db.prepare(`
+    SELECT 1 FROM friendships
+    WHERE user_low_id = ? AND user_high_id = ? AND status = 'accepted'
+  `),
   setPersonalMapVisibility: db.prepare(`
     UPDATE profile_identities
     SET show_on_map = ?
     WHERE id = ? AND account_id = ? AND identity_type = 'personal'
+  `),
+  setPersonalSharing: db.prepare(`
+    UPDATE profile_identities
+    SET sharing_mode = ?, sharing_expires_at = ?
+    WHERE id = ? AND account_id = ? AND identity_type = 'personal'
+  `),
+  expirePersonalSharing: db.prepare(`
+    UPDATE profile_identities
+    SET sharing_mode = 'ghost', sharing_expires_at = NULL
+    WHERE identity_type = 'personal' AND sharing_mode = 'friends'
+      AND sharing_expires_at IS NOT NULL AND sharing_expires_at <= ?
+  `),
+  findExpiredPersonalSharing: db.prepare(`
+    SELECT account_id
+    FROM profile_identities
+    WHERE identity_type = 'personal' AND sharing_mode = 'friends'
+      AND sharing_expires_at IS NOT NULL AND sharing_expires_at <= ?
   `),
   updatePersonalProfile: db.prepare(`
     UPDATE users
@@ -1159,7 +1377,8 @@ const statements = {
   findByLoginIdentifier: db.prepare(`
     SELECT id, username, email, email_verified, password_hash, role, spot, phone, bio,
            verified, allow_gemini, hourly_rate, accept_bookings,
-           face_match_opt_in, age_confirmed_at,
+           face_match_opt_in, age_confirmed_at, password_auth_enabled, google_subject,
+           privacy_policy_accepted_at, privacy_policy_version,
            (profile_photo <> '') AS has_profile_photo, created_at
     FROM users
     WHERE username = @identifier COLLATE NOCASE
@@ -1175,6 +1394,85 @@ const statements = {
     SELECT id, email, email_verified
     FROM users
     WHERE email = ? COLLATE NOCASE
+  `),
+  findAccountByEmail: db.prepare(`
+    SELECT id, username, email, email_verified, password_hash, password_auth_enabled,
+           google_subject, role, age_confirmed_at
+    FROM users
+    WHERE email = ? COLLATE NOCASE
+  `),
+  findByGoogleSubject: db.prepare(`
+    SELECT id, username, email, email_verified, password_hash, password_auth_enabled,
+           google_subject, role, age_confirmed_at, privacy_policy_accepted_at,
+           privacy_policy_version
+    FROM users
+    WHERE google_subject = ?
+  `),
+  findGoogleLinkForUser: db.prepare(`
+    SELECT id, email, password_auth_enabled, password_hash, google_subject
+    FROM users WHERE id = ?
+  `),
+  setPrivacyPolicyAcceptance: db.prepare(`
+    UPDATE users
+    SET privacy_policy_accepted_at = ?, privacy_policy_version = ?
+    WHERE id = ?
+  `),
+  insertGoogleAuthState: db.prepare(`
+    INSERT INTO google_auth_states (
+      state_hash, browser_hash, purpose, user_id, expires_at, created_at
+    )
+    VALUES (
+      @state_hash, @browser_hash, @purpose, @user_id, @expires_at, @created_at
+    )
+  `),
+  findGoogleAuthState: db.prepare(`
+    SELECT state_hash, browser_hash, purpose, user_id, expires_at
+    FROM google_auth_states WHERE state_hash = ?
+  `),
+  deleteGoogleAuthState: db.prepare(`
+    DELETE FROM google_auth_states WHERE state_hash = ?
+  `),
+  deleteExpiredGoogleAuthStates: db.prepare(`
+    DELETE FROM google_auth_states WHERE expires_at <= ?
+  `),
+  insertGoogleOnboardingToken: db.prepare(`
+    INSERT INTO google_onboarding_tokens (
+      token_hash, google_subject, email, expires_at, created_at
+    )
+    VALUES (@token_hash, @google_subject, @email, @expires_at, @created_at)
+  `),
+  findGoogleOnboardingToken: db.prepare(`
+    SELECT token_hash, google_subject, email, expires_at
+    FROM google_onboarding_tokens WHERE token_hash = ?
+  `),
+  deleteGoogleOnboardingToken: db.prepare(`
+    DELETE FROM google_onboarding_tokens WHERE token_hash = ?
+  `),
+  deleteExpiredGoogleOnboardingTokens: db.prepare(`
+    DELETE FROM google_onboarding_tokens WHERE expires_at <= ?
+  `),
+  insertGoogleUser: db.prepare(`
+    INSERT INTO users (
+      username, email, email_verified, verified_at, password_hash,
+      password_auth_enabled, google_subject, role, spot, age_confirmed_at,
+      privacy_policy_accepted_at, privacy_policy_version
+    )
+    VALUES (
+      @username, @email, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+      @password_hash, 0, @google_subject, NULL, @spot, @age_confirmed_at,
+      @privacy_policy_accepted_at, @privacy_policy_version
+    )
+  `),
+  linkGoogleIdentity: db.prepare(`
+    UPDATE users
+    SET google_subject = @google_subject
+    WHERE id = @user_id
+      AND email = @email COLLATE NOCASE
+      AND (google_subject IS NULL OR google_subject = @google_subject)
+  `),
+  unlinkGoogleIdentity: db.prepare(`
+    UPDATE users SET google_subject = NULL
+    WHERE id = ? AND google_subject IS NOT NULL AND password_auth_enabled = 1
   `),
   setUserEmail: db.prepare(`
     UPDATE users
@@ -1198,13 +1496,20 @@ const statements = {
       attempts = 5,
       last_sent_at = excluded.last_sent_at
   `),
-  setPasswordHash: db.prepare('UPDATE users SET password_hash = ? WHERE id = ?'),
+  setPasswordHash: db.prepare(`
+    UPDATE users SET password_hash = ?, password_auth_enabled = 1 WHERE id = ?
+  `),
   findPasswordHash: db.prepare('SELECT password_hash FROM users WHERE id = ?'),
   updatePasswordAndDeleteOtherSessions: db.prepare(`
-    UPDATE users SET password_hash = @password_hash WHERE id = @user_id
+    UPDATE users
+    SET password_hash = @password_hash, password_auth_enabled = 1
+    WHERE id = @user_id
   `),
   deleteOtherSessions: db.prepare(`
     DELETE FROM sessions WHERE user_id = ? AND id <> ?
+  `),
+  listOtherSessionIds: db.prepare(`
+    SELECT id FROM sessions WHERE user_id = ? AND id <> ?
   `),
   setFaceMatchOptIn: db.prepare(`
     UPDATE users SET face_match_opt_in = ?,
@@ -1233,6 +1538,97 @@ const statements = {
   insertUserBlock: db.prepare(`
     INSERT OR IGNORE INTO user_blocks (blocker_id, blocked_id, created_at)
     VALUES (?, ?, ?)
+  `),
+  deleteFriendshipPair: db.prepare(`
+    DELETE FROM friendships
+    WHERE user_low_id = ? AND user_high_id = ?
+  `),
+  findFriendRequestTargetByUsername: db.prepare(`
+    SELECT id, role, age_confirmed_at, email_verified
+    FROM users
+    WHERE username = ? COLLATE NOCASE
+  `),
+  isEligibleFriendTarget: db.prepare(`
+    SELECT 1
+    FROM users u
+    WHERE u.id = ?
+      AND u.role IN ('client', 'photographer')
+      AND u.age_confirmed_at > 0
+      AND u.email_verified = 1
+      AND EXISTS (
+        SELECT 1 FROM profile_identities i
+        WHERE i.account_id = u.id AND i.identity_type = 'personal'
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM account_suspensions s
+        WHERE s.user_id = u.id AND s.status = 'active'
+          AND (s.ends_at IS NULL OR s.ends_at > ?)
+      )
+  `),
+  findFriendshipPair: db.prepare(`
+    SELECT user_low_id, user_high_id, requester_id, status, created_at, updated_at
+    FROM friendships
+    WHERE user_low_id = ? AND user_high_id = ?
+  `),
+  countPendingFriendshipsByRequester: db.prepare(`
+    SELECT COUNT(*) AS count
+    FROM friendships
+    WHERE requester_id = ? AND status = 'pending'
+  `),
+  insertFriendship: db.prepare(`
+    INSERT INTO friendships (
+      user_low_id, user_high_id, requester_id, status, created_at, updated_at
+    ) VALUES (?, ?, ?, 'pending', ?, ?)
+  `),
+  acceptFriendshipByReceiver: db.prepare(`
+    UPDATE friendships
+    SET status = 'accepted', updated_at = ?
+    WHERE user_low_id = ? AND user_high_id = ? AND status = 'pending'
+      AND requester_id <> ?
+  `),
+  declineFriendshipByReceiver: db.prepare(`
+    DELETE FROM friendships
+    WHERE user_low_id = ? AND user_high_id = ? AND status = 'pending'
+      AND requester_id <> ?
+  `),
+  recordDeclinedFriendRequest: db.prepare(`
+    INSERT INTO declined_friend_requests (user_low_id, user_high_id, declined_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT (user_low_id, user_high_id) DO UPDATE SET
+      declined_at = excluded.declined_at
+  `),
+  hasRecentDeclinedFriendRequest: db.prepare(`
+    SELECT 1 FROM declined_friend_requests
+    WHERE user_low_id = ? AND user_high_id = ? AND declined_at > ?
+  `),
+  deleteExpiredDeclinedFriendRequests: db.prepare(`
+    DELETE FROM declined_friend_requests WHERE declined_at <= ?
+  `),
+  cancelFriendshipByRequester: db.prepare(`
+    DELETE FROM friendships
+    WHERE user_low_id = ? AND user_high_id = ? AND status = 'pending'
+      AND requester_id = ?
+  `),
+  removeAcceptedFriendship: db.prepare(`
+    DELETE FROM friendships
+    WHERE user_low_id = ? AND user_high_id = ? AND status = 'accepted'
+  `),
+  listFriendshipsForAccount: db.prepare(`
+    SELECT f.user_low_id, f.user_high_id, f.requester_id, f.status,
+           f.created_at, u.id AS other_user_id, u.username, u.spot,
+           (u.profile_photo <> '') AS has_avatar_photo
+    FROM friendships f
+    JOIN users u ON u.id = CASE
+      WHEN f.user_low_id = @user_id THEN f.user_high_id
+      ELSE f.user_low_id
+    END
+    WHERE (f.user_low_id = @user_id OR f.user_high_id = @user_id)
+      AND NOT EXISTS (
+        SELECT 1 FROM account_suspensions s
+        WHERE s.user_id = u.id AND s.status = 'active'
+          AND (s.ends_at IS NULL OR s.ends_at > @now)
+      )
+    ORDER BY f.created_at DESC, f.user_low_id, f.user_high_id
   `),
   deleteUserBlock: db.prepare(`
     DELETE FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
@@ -1320,22 +1716,25 @@ const statements = {
   `),
   upsertPendingRegistration: db.prepare(`
     INSERT INTO pending_registrations (
-      email, username, password_hash, phone, flow_token_hash, existing_email,
-      age_confirmed_at, code_hash, salt, code_expires_at, attempts, last_sent_at,
-      expires_at, created_at
+      email, username, spot, password_hash, phone, flow_token_hash, existing_email,
+      age_confirmed_at, privacy_policy_accepted_at, privacy_policy_version,
+      code_hash, salt, code_expires_at, attempts, last_sent_at, expires_at, created_at
     )
     VALUES (
-      @email, @username, @password_hash, @phone, @flow_token_hash, @existing_email,
-      @age_confirmed_at, @code_hash, @salt, @code_expires_at, @attempts, @last_sent_at,
-      @expires_at, @created_at
+      @email, @username, @spot, @password_hash, @phone, @flow_token_hash, @existing_email,
+      @age_confirmed_at, @privacy_policy_accepted_at, @privacy_policy_version,
+      @code_hash, @salt, @code_expires_at, @attempts, @last_sent_at, @expires_at, @created_at
     )
     ON CONFLICT(email) DO UPDATE SET
       username = excluded.username,
+      spot = excluded.spot,
       password_hash = excluded.password_hash,
       phone = excluded.phone,
       flow_token_hash = excluded.flow_token_hash,
       existing_email = excluded.existing_email,
       age_confirmed_at = excluded.age_confirmed_at,
+      privacy_policy_accepted_at = excluded.privacy_policy_accepted_at,
+      privacy_policy_version = excluded.privacy_policy_version,
       code_hash = excluded.code_hash,
       salt = excluded.salt,
       code_expires_at = excluded.code_expires_at,
@@ -1345,8 +1744,9 @@ const statements = {
       created_at = excluded.created_at
   `),
   findPendingRegistrationByEmail: db.prepare(`
-    SELECT email, username, password_hash, phone, flow_token_hash,
-           existing_email, age_confirmed_at, code_hash, salt, code_expires_at, attempts, last_sent_at,
+    SELECT email, username, spot, password_hash, phone, flow_token_hash,
+           existing_email, age_confirmed_at, privacy_policy_accepted_at,
+           privacy_policy_version, code_hash, salt, code_expires_at, attempts, last_sent_at,
            expires_at, created_at
     FROM pending_registrations
     WHERE email = ? COLLATE NOCASE
@@ -1356,8 +1756,9 @@ const statements = {
     WHERE username = ? COLLATE NOCASE
   `),
   findPendingRegistrationByFlowTokenHash: db.prepare(`
-    SELECT email, username, password_hash, phone, flow_token_hash,
-           existing_email, age_confirmed_at, code_hash, salt, code_expires_at, attempts, last_sent_at,
+    SELECT email, username, spot, password_hash, phone, flow_token_hash,
+           existing_email, age_confirmed_at, privacy_policy_accepted_at,
+           privacy_policy_version, code_hash, salt, code_expires_at, attempts, last_sent_at,
            expires_at, created_at
     FROM pending_registrations
     WHERE flow_token_hash = ?
@@ -1393,11 +1794,13 @@ const statements = {
   insertVerifiedUser: db.prepare(`
     INSERT INTO users (
       username, email, email_verified, verified_at, password_hash,
-      role, spot, phone, age_confirmed_at
+      role, spot, phone, age_confirmed_at,
+      privacy_policy_accepted_at, privacy_policy_version
     )
     VALUES (
       @username, @email, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-      @password_hash, NULL, @username, @phone, @age_confirmed_at
+      @password_hash, NULL, @spot, @phone, @age_confirmed_at,
+      @privacy_policy_accepted_at, @privacy_policy_version
     )
   `),
   findEmailVerificationCode: db.prepare(`
@@ -1474,11 +1877,14 @@ const statements = {
     SELECT s.id, s.user_id, s.active_identity_id, s.expires_at,
            u.id AS user_id_value, u.username, u.role, u.spot, u.phone,
            u.email, u.email_verified, u.verified_at, u.age_confirmed_at,
+           u.privacy_policy_accepted_at, u.privacy_policy_version,
            u.bio, u.verified, u.allow_gemini, u.face_match_opt_in,
            u.hourly_rate, u.accept_bookings,
            (u.profile_photo <> '') AS has_profile_photo, u.created_at,
            i.identity_type AS active_identity_type,
            i.show_on_map AS personal_map_visible,
+           i.sharing_mode AS personal_sharing_mode,
+           i.sharing_expires_at AS personal_sharing_expires_at,
            cp.business_name AS creator_business_name,
            cp.category AS creator_category,
            cp.profile_photo AS creator_profile_photo,
@@ -1496,7 +1902,8 @@ const statements = {
     WHERE s.id = ? AND s.expires_at > ?
   `),
   findPersonalIdentityByAccountId: db.prepare(`
-    SELECT id, account_id, identity_type, show_on_map
+    SELECT id, account_id, identity_type, show_on_map,
+           sharing_mode, sharing_expires_at
     FROM profile_identities
     WHERE account_id = ? AND identity_type = 'personal'
   `),
@@ -2296,6 +2703,8 @@ function findSession(sessionId, now = Date.now()) {
       email_verified: row.email_verified,
       emailVerified: row.email_verified === 1,
       age_confirmed_at: row.age_confirmed_at,
+      privacy_policy_accepted_at: row.privacy_policy_accepted_at,
+      privacy_policy_version: row.privacy_policy_version,
       verified_at: row.verified_at,
       role: row.role,
       activeIdentityId: row.active_identity_id,
@@ -2571,11 +2980,131 @@ function saveNotificationPreferences(userId, preferences) {
 }
 
 function addUserBlock(blockerId, blockedId, createdAt = Date.now()) {
-  return statements.insertUserBlock.run(blockerId, blockedId, createdAt).changes;
+  const [userLowId, userHighId] = [blockerId, blockedId].sort((a, b) => a - b);
+  return db.transaction(() => {
+    const changes = statements.insertUserBlock.run(blockerId, blockedId, createdAt).changes;
+    statements.deleteFriendshipPair.run(userLowId, userHighId);
+    return changes;
+  })();
 }
 
 function removeUserBlock(blockerId, blockedId) {
   return statements.deleteUserBlock.run(blockerId, blockedId).changes;
+}
+
+function sendFriendRequestByUsername(requesterId, username, now = Date.now()) {
+  if (!Number.isSafeInteger(requesterId) || requesterId <= 0 ||
+      typeof username !== 'string' || username.length === 0) {
+    return 'ignored';
+  }
+
+  return db.transaction(() => {
+    const target = statements.findFriendRequestTargetByUsername.get(username);
+    if (!target || target.id === requesterId ||
+        !statements.isEligibleFriendTarget.get(target.id, now) ||
+        statements.areUsersBlocked.get(requesterId, target.id, target.id, requesterId)) {
+      return 'ignored';
+    }
+
+    const [userLowId, userHighId] =
+      [requesterId, target.id].sort((a, b) => a - b);
+    statements.deleteExpiredDeclinedFriendRequests.run(
+      now - 7 * 24 * 60 * 60 * 1000,
+    );
+    if (statements.hasRecentDeclinedFriendRequest.get(
+      userLowId,
+      userHighId,
+      now - 7 * 24 * 60 * 60 * 1000,
+    )) return 'ignored';
+
+    const friendship = statements.findFriendshipPair.get(userLowId, userHighId);
+    if (friendship?.status === 'accepted') return 'ignored';
+    if (friendship?.status === 'pending') {
+      if (friendship.requester_id !== target.id) return 'ignored';
+      const changes = statements.acceptFriendshipByReceiver.run(
+        now, userLowId, userHighId, requesterId,
+      ).changes;
+      return changes === 1 ? 'accepted' : 'ignored';
+    }
+
+    const outgoing = statements.countPendingFriendshipsByRequester.get(requesterId).count;
+    if (outgoing >= 20) return 'ignored';
+
+    statements.insertFriendship.run(
+      userLowId, userHighId, requesterId, now, now,
+    );
+    return 'created';
+  })();
+}
+
+function listFriendshipsForAccount(userId, now = Date.now()) {
+  const rows = statements.listFriendshipsForAccount.all({ user_id: userId, now });
+  const friends = [];
+  const incomingRequests = [];
+  const outgoingRequests = [];
+  for (const row of rows) {
+    const displayName = row.spot?.trim() || row.username;
+    const avatarInitials = displayName
+      .split(/\s+/u)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((part) => Array.from(part)[0] || '')
+      .join('')
+      .toLocaleUpperCase();
+    const friendship = {
+      friendshipId: `${row.user_low_id}:${row.user_high_id}`,
+      otherUserId: row.other_user_id,
+      displayName,
+      username: `@${row.username}`,
+      avatarInitials,
+      hasAvatarPhoto: row.has_avatar_photo === 1,
+      createdAt: row.created_at,
+    };
+    if (row.status === 'accepted') {
+      friends.push(friendship);
+    } else if (row.requester_id === userId) {
+      outgoingRequests.push(friendship);
+    } else {
+      incomingRequests.push(friendship);
+    }
+  }
+  return { friends, incomingRequests, outgoingRequests };
+}
+
+function updateFriendshipForAccount(userId, otherUserId, action, now = Date.now()) {
+  if (!Number.isSafeInteger(userId) || userId <= 0 ||
+      !Number.isSafeInteger(otherUserId) || otherUserId <= 0 ||
+      userId === otherUserId) return false;
+  const [userLowId, userHighId] = [userId, otherUserId].sort((a, b) => a - b);
+  return db.transaction(() => {
+    if (!statements.findFriendshipPair.get(userLowId, userHighId)) return false;
+    if (statements.areUsersBlocked.get(userId, otherUserId, otherUserId, userId)) {
+      return false;
+    }
+    if (action === 'accept') {
+      if (!statements.isEligibleFriendTarget.get(otherUserId, now)) return false;
+      return statements.acceptFriendshipByReceiver.run(
+        now, userLowId, userHighId, userId,
+      ).changes === 1;
+    }
+    if (action === 'decline') {
+      const declined = statements.declineFriendshipByReceiver.run(
+        userLowId, userHighId, userId,
+      ).changes === 1;
+      if (!declined) return false;
+      statements.recordDeclinedFriendRequest.run(userLowId, userHighId, now);
+      return true;
+    }
+    if (action === 'cancel') {
+      return statements.cancelFriendshipByRequester.run(
+        userLowId, userHighId, userId,
+      ).changes === 1;
+    }
+    if (action === 'remove') {
+      return statements.removeAcceptedFriendship.run(userLowId, userHighId).changes === 1;
+    }
+    return false;
+  })();
 }
 
 function listBlockedUsers(userId) {
@@ -2592,6 +3121,40 @@ function areUsersBlocked(firstId, secondId) {
     secondId,
     firstId,
   ));
+}
+
+function hasAcceptedFriendship(firstId, secondId) {
+  if (!Number.isSafeInteger(firstId) || firstId <= 0 ||
+      !Number.isSafeInteger(secondId) || secondId <= 0 ||
+      firstId === secondId) return false;
+  const [userLowId, userHighId] = [firstId, secondId].sort((a, b) => a - b);
+  return Boolean(statements.hasAcceptedFriendship.get(userLowId, userHighId));
+}
+
+function setPersonalSharing(identityId, userId, mode, expiresAt = null) {
+  if (!['ghost', 'friends'].includes(mode)) {
+    throw new TypeError('Personal map sharing mode must be ghost or friends.');
+  }
+  if (mode === 'ghost') expiresAt = null;
+  if (expiresAt !== null &&
+      (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())) {
+    throw new TypeError('Personal map sharing expiry must be in the future.');
+  }
+  return statements.setPersonalSharing.run(
+    mode,
+    expiresAt,
+    identityId,
+    userId,
+  ).changes;
+}
+
+function expirePersonalSharingModes(now = Date.now()) {
+  return db.transaction(() => {
+    const userIds = statements.findExpiredPersonalSharing.all(now)
+      .map((row) => row.account_id);
+    if (userIds.length > 0) statements.expirePersonalSharing.run(now);
+    return userIds;
+  })();
 }
 
 function hasAcceptedBookingBetween(firstId, secondId) {
@@ -2767,14 +3330,23 @@ function completePendingRegistration(tokenHash, expectedCodeHash, now = Date.now
         registration.existing_email === 1 ||
         !Number.isSafeInteger(registration.age_confirmed_at) ||
         registration.age_confirmed_at <= 0 ||
+        typeof registration.spot !== 'string' ||
+        registration.spot.length < 2 ||
+        !Number.isSafeInteger(registration.privacy_policy_accepted_at) ||
+        registration.privacy_policy_accepted_at <= 0 ||
+        typeof registration.privacy_policy_version !== 'string' ||
+        !registration.privacy_policy_version ||
         registration.code_expires_at <= now ||
         registration.code_hash !== expectedCodeHash) return null;
     const userId = statements.insertVerifiedUser.run({
       username: registration.username,
       email: registration.email,
       password_hash: registration.password_hash,
+      spot: registration.spot,
       phone: registration.phone,
       age_confirmed_at: registration.age_confirmed_at,
+      privacy_policy_accepted_at: registration.privacy_policy_accepted_at,
+      privacy_policy_version: registration.privacy_policy_version,
     }).lastInsertRowid;
     statements.insertIdentity.run(userId, 'personal');
     if (statements.deletePendingRegistrationByFlowTokenHash.run(tokenHash).changes !== 1) {
@@ -2782,6 +3354,114 @@ function completePendingRegistration(tokenHash, expectedCodeHash, now = Date.now
     }
     return Number(userId);
   })();
+}
+
+function createGoogleAuthState(state) {
+  statements.deleteExpiredGoogleAuthStates.run(state.created_at);
+  return statements.insertGoogleAuthState.run({
+    ...state,
+    user_id: state.user_id || null,
+  }).changes;
+}
+
+function consumeGoogleAuthState(stateHash, browserHash, now = Date.now()) {
+  return db.transaction(() => {
+    const state = statements.findGoogleAuthState.get(stateHash);
+    if (!state || state.browser_hash !== browserHash) return null;
+    statements.deleteGoogleAuthState.run(stateHash);
+    return state.expires_at > now ? state : null;
+  })();
+}
+
+function createGoogleOnboardingToken(token) {
+  statements.deleteExpiredGoogleOnboardingTokens.run(token.created_at);
+  return statements.insertGoogleOnboardingToken.run(token).changes;
+}
+
+function completeGoogleOnboarding(tokenHash, account, now = Date.now()) {
+  return db.transaction(() => {
+    const token = statements.findGoogleOnboardingToken.get(tokenHash);
+    if (!token) return { status: 'missing' };
+    if (token.expires_at <= now) {
+      statements.deleteGoogleOnboardingToken.run(tokenHash);
+      return { status: 'expired' };
+    }
+    if (statements.findByGoogleSubject.get(token.google_subject) ||
+        statements.findAccountByEmail.get(token.email)) {
+      return { status: 'account_exists' };
+    }
+    const userId = statements.insertGoogleUser.run({
+      ...account,
+      email: token.email,
+      google_subject: token.google_subject,
+      age_confirmed_at: now,
+      privacy_policy_accepted_at: now,
+    }).lastInsertRowid;
+    statements.insertIdentity.run(userId, 'personal');
+    if (statements.deleteGoogleOnboardingToken.run(tokenHash).changes !== 1) {
+      throw new Error('Google onboarding token could not be consumed atomically.');
+    }
+    return { status: 'created', userId: Number(userId) };
+  })();
+}
+
+function linkGoogleAccount(userId, googleSubject, verifiedEmail) {
+  return db.transaction(() => {
+    const account = statements.findGoogleLinkForUser.get(userId);
+    if (!account) return { status: 'missing' };
+    if (account.email?.toLowerCase() !== verifiedEmail.toLowerCase()) {
+      return { status: 'email_mismatch' };
+    }
+    const linkedAccount = statements.findByGoogleSubject.get(googleSubject);
+    if (linkedAccount && linkedAccount.id !== userId) {
+      return { status: 'already_linked' };
+    }
+    const updated = statements.linkGoogleIdentity.run({
+      user_id: userId,
+      google_subject: googleSubject,
+      email: verifiedEmail,
+    }).changes;
+    return updated === 1 || linkedAccount?.id === userId
+      ? { status: 'linked' }
+      : { status: 'conflict' };
+  })();
+}
+
+function unlinkGoogleAccount(userId) {
+  const methods = statements.findGoogleLinkForUser.get(userId);
+  if (!methods?.google_subject) return { status: 'not_linked' };
+  if (methods.password_auth_enabled !== 1) return { status: 'password_required' };
+  return statements.unlinkGoogleIdentity.run(userId).changes === 1
+    ? { status: 'unlinked' }
+    : { status: 'conflict' };
+}
+
+function getAuthMethods(userId) {
+  const methods = statements.findGoogleLinkForUser.get(userId);
+  return {
+    passwordLoginEnabled: methods?.password_auth_enabled === 1,
+    googleLinked: typeof methods?.google_subject === 'string' &&
+      methods.google_subject.length > 0,
+  };
+}
+
+function getGoogleLinkDetails(userId) {
+  const methods = statements.findGoogleLinkForUser.get(userId);
+  if (!methods) return null;
+  return {
+    email: methods.email,
+    passwordLoginEnabled: methods.password_auth_enabled === 1,
+    passwordHash: methods.password_hash,
+    googleSubject: methods.google_subject,
+  };
+}
+
+function acceptPrivacyPolicy(userId, version, acceptedAt = Date.now()) {
+  return statements.setPrivacyPolicyAcceptance.run(
+    acceptedAt,
+    version,
+    userId,
+  ).changes;
 }
 
 function consumePasswordReset(tokenHash, passwordHash, now = Date.now()) {
@@ -2833,6 +3513,16 @@ function deleteSession(sessionId) {
 
 function deleteSessionsForUser(userId) {
   return statements.deleteSessionsForUser.run(userId).changes;
+}
+
+function deleteOtherSessionsForUser(userId, currentSessionId) {
+  return db.transaction(() => {
+    const sessionIds = statements.listOtherSessionIds
+      .all(userId, currentSessionId)
+      .map((session) => session.id);
+    statements.deleteOtherSessions.run(userId, currentSessionId);
+    return sessionIds;
+  })();
 }
 
 function deleteExpiredSessions(now = Date.now()) {
@@ -3180,6 +3870,17 @@ module.exports = {
   databasePath,
   insertUser,
   findByLoginIdentifier,
+  findAccountByEmail: (email) => statements.findAccountByEmail.get(email) || null,
+  findByGoogleSubject: (subject) => statements.findByGoogleSubject.get(subject) || null,
+  createGoogleAuthState,
+  consumeGoogleAuthState,
+  createGoogleOnboardingToken,
+  completeGoogleOnboarding,
+  linkGoogleAccount,
+  unlinkGoogleAccount,
+  getAuthMethods,
+  getGoogleLinkDetails,
+  acceptPrivacyPolicy,
   confirmUserAge,
   findByUsername,
   findByEmail,
@@ -3195,8 +3896,14 @@ module.exports = {
   saveNotificationPreferences,
   addUserBlock,
   removeUserBlock,
+  setPersonalSharing,
+  expirePersonalSharingModes,
+  sendFriendRequestByUsername,
+  listFriendshipsForAccount,
+  updateFriendshipForAccount,
   listBlockedUsers,
   areUsersBlocked,
+  hasAcceptedFriendship,
   hasAcceptedBookingBetween,
   hasFutureAcceptedBooking,
   listOwnedFilesForAccount,
@@ -3230,6 +3937,7 @@ module.exports = {
   insertSession,
   findSession,
   deleteSessionsForUser,
+  deleteOtherSessionsForUser,
   findPersonalIdentityByAccountId,
   findIdentityById,
   findCreatorProfileByUserId,

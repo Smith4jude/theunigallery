@@ -20,6 +20,7 @@ import Settings from './pages/Settings.jsx'
 import PrivacyPolicy from './pages/PrivacyPolicy.jsx'
 import GoogleOnboarding from './pages/GoogleOnboarding.jsx'
 import PrivacyAcceptance from './pages/PrivacyAcceptance.jsx'
+import Friends from './pages/Friends.jsx'
 
 function AppRoutes() {
   const { pathname } = useLocation()
@@ -41,6 +42,7 @@ function AppRoutes() {
       '/creator-setup': 'TheUniGallery — Creator setup',
       '/first-post': 'TheUniGallery — First post',
       '/settings': 'TheUniGallery — Settings',
+      '/friends': 'TheUniGallery — Friends',
       '/privacy-policy': 'TheUniGallery — Privacy Policy',
     }
     document.title = titles[pathname] || 'TheUniGallery'
@@ -63,6 +65,7 @@ function AppRoutes() {
           <Route element={<RequireAgeConfirmation />}>
             <Route path="/add-email" element={<AddEmail />} />
             <Route path="/settings" element={<Settings />} />
+            <Route path="/friends" element={<Friends />} />
             <Route path="/who-are-you" element={<WhoAreYou />} />
             <Route element={<RequireRole />}>
               <Route path="/home" element={<Home />} />

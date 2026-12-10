@@ -8,7 +8,11 @@ const {
   EmailVerificationError,
   createEmailVerificationService,
 } = require('../email-verification');
-const { EmailServiceError, sendEmail } = require('../email-service');
+const {
+  EmailServiceError,
+  productionEmailConfigurationErrors,
+  sendEmail,
+} = require('../email-service');
 const HMAC_SECRET = 'test-email-verification-hmac-secret-32-bytes';
 
 function createHarness(initialTime = 1_000_000) {
@@ -533,30 +537,44 @@ test('development console fallback logs the recipient and code when no provider 
   assert.deepEqual(logs, [
     '[EMAIL] Verification code for test@ug.edu.gh: 123456',
   ]);
+
+  const partialConfigurationLogs = [];
+  await sendEmail(
+    message,
+    {
+      NODE_ENV: 'development',
+      EMAIL_PROVIDER: 'resend',
+      RESEND_API_KEY: 'configured-key',
+      EMAIL_FROM: '',
+    },
+    async () => { throw new Error('Provider must not be called.'); },
+    (entry) => partialConfigurationLogs.push(entry),
+  );
+  assert.deepEqual(partialConfigurationLogs, [
+    '[EMAIL] Verification code for test@ug.edu.gh: 123456',
+  ]);
+  assert.doesNotMatch(partialConfigurationLogs.join('\n'), /configured-key/);
 });
 
-test('production and unset NODE_ENV never print codes or email addresses', async () => {
+test('production never prints codes or reset links when delivery is misconfigured', async () => {
   const logs = [];
-  const message = {
+  const messages = [{
     to: 'private@example.test',
     subject: 'Verify',
     text: 'Code',
     verificationCode: '123456',
     requestIp: '127.0.0.1',
-  };
-  for (const env of [
-    { NODE_ENV: 'production' },
-    {},
-  ]) {
+  }, {
+    to: 'private@example.test',
+    subject: 'Reset',
+    text: 'Reset email body',
+    resetLink: 'https://app.example.test/reset-password?token=secret-token',
+  }];
+  for (const message of messages) {
     await assert.rejects(
       sendEmail(
         message,
-        {
-          ...env,
-          EMAIL_PROVIDER: '',
-          RESEND_API_KEY: 'configured-key',
-          EMAIL_FROM: 'sender@example.test',
-        },
+        { NODE_ENV: 'production', EMAIL_PROVIDER: 'resend' },
         async () => { throw new Error('Provider must not be called.'); },
         (entry) => logs.push(entry),
       ),
@@ -565,6 +583,30 @@ test('production and unset NODE_ENV never print codes or email addresses', async
     );
   }
   assert.deepEqual(logs, []);
+});
+
+test('development prints only a reset link when Resend credentials are unavailable', async () => {
+  const logs = [];
+  const resetLink = 'https://app.example.test/reset-password?token=secret-token';
+  const result = await sendEmail(
+    {
+      to: 'person@example.test',
+      subject: 'Reset',
+      text: `Reset email body: ${resetLink}`,
+      resetLink,
+    },
+    {
+      NODE_ENV: 'development',
+      EMAIL_PROVIDER: '',
+      RESEND_API_KEY: 'configured-key',
+      EMAIL_FROM: '',
+    },
+    async () => { throw new Error('Provider must not be called.'); },
+    (entry) => logs.push(entry),
+  );
+  assert.deepEqual(result, { developmentOnly: true });
+  assert.deepEqual(logs, [`[EMAIL] Password reset link: ${resetLink}`]);
+  assert.doesNotMatch(logs.join('\n'), /Reset email body|person@example\.test|configured-key/);
 });
 
 test('automated tests use the mock provider without logging or network requests', async () => {
@@ -633,5 +675,65 @@ test('configured email delivery sends both text and HTML bodies', async () => {
   );
   assert.equal(requestBody.text, 'Plain text');
   assert.equal(requestBody.html, '<p>HTML</p>');
+  assert.equal(requestBody.from, 'onboarding@resend.dev');
   assert.equal(requestHeaders.Authorization, 'Bearer test-api-key');
+});
+
+test('production delivery uses the configured fixed sender', async () => {
+  let requestBody;
+  await sendEmail(
+    {
+      to: 'person@example.test',
+      subject: 'Verify',
+      text: 'Plain text',
+      verificationCode: '123456',
+    },
+    {
+      NODE_ENV: 'production',
+      EMAIL_PROVIDER: 'resend',
+      RESEND_API_KEY: 'production-api-key',
+      EMAIL_FROM: 'TheUniGallery <verify@theunigallery.co.gh>',
+    },
+    async (_url, options) => {
+      requestBody = JSON.parse(options.body);
+      return { ok: true };
+    },
+  );
+  assert.equal(requestBody.from, 'TheUniGallery <verify@theunigallery.co.gh>');
+});
+
+test('production email configuration rejects missing credentials and unsafe senders', () => {
+  assert.deepEqual(
+    productionEmailConfigurationErrors({
+      NODE_ENV: 'production',
+      EMAIL_PROVIDER: 'resend',
+      RESEND_API_KEY: '',
+      EMAIL_FROM: '',
+    }),
+    ['RESEND_API_KEY is required.', 'EMAIL_FROM is required.'],
+  );
+  assert.deepEqual(
+    productionEmailConfigurationErrors({
+      NODE_ENV: 'production',
+      RESEND_API_KEY: 'configured-key',
+      EMAIL_FROM: 'TheUniGallery <onboarding@resend.dev>',
+    }),
+    ['EMAIL_FROM must not use a test sender or test domain.'],
+  );
+  assert.deepEqual(
+    productionEmailConfigurationErrors({
+      NODE_ENV: 'production',
+      RESEND_API_KEY: 'configured-key',
+      EMAIL_FROM: 'TheUniGallery <verify@gmail.com>',
+    }),
+    ['EMAIL_FROM must use a non-free-mail domain.'],
+  );
+  assert.deepEqual(
+    productionEmailConfigurationErrors({
+      NODE_ENV: 'production',
+      RESEND_API_KEY: 'configured-key',
+      EMAIL_FROM: 'TheUniGallery <verify@theunigallery.co.gh>',
+    }),
+    [],
+  );
 });

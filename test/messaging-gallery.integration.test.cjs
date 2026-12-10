@@ -86,13 +86,15 @@ function createAccount(database, username, role) {
   return Number(database.prepare(`
     INSERT INTO users (
       username, email, email_verified, verified_at, age_confirmed_at,
+      privacy_policy_accepted_at, privacy_policy_version,
       password_hash, role, spot
     )
-    VALUES (?, ?, 1, ?, ?, 'test-hash', ?, ?)
+    VALUES (?, ?, 1, ?, ?, ?, 'placeholder-v1', 'test-hash', ?, ?)
   `).run(
     username,
     `${username}@example.test`,
     new Date().toISOString(),
+    Date.now(),
     Date.now(),
     role,
     username,
@@ -136,7 +138,7 @@ test('messages, chat uploads, and creator gallery metadata survive server restar
       await waitForServer(url, child);
     } catch (error) {
       if (child.exitCode === null &&
-          output.join('').includes('GPC server running on port')) {
+          output.join('').includes('TheUniGallery server running on port')) {
         t.skip(`Sandbox blocked local HTTP access: ${error.message}`);
         return;
       }

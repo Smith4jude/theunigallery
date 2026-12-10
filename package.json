@@ -1,5 +1,5 @@
 {
-  "name": "gpc-photo-network",
+  "name": "theunigallery",
   "version": "1.0.0",
   "private": true,
   "engines": {
@@ -7,6 +7,7 @@
   },
   "scripts": {
     "start": "node server.js",
+    "backup": "node backup-database.cjs",
     "test": "node test/run-tests"
   },
   "dependencies": {
@@ -16,11 +17,12 @@
     "better-sqlite3": "^13.0.3",
     "dotenv": "^18.0.9",
     "geolib": "^4.0.2",
+    "google-auth-library": "^11.4.0",
     "sharp": "^0.35.5",
     "socket.io": "^4.8.4"
   },
-  "description": "GPC is a campus photo network with client and photographer portals, photographer profiles and event bookings, messaging, photo uploads, and optional Gemini photo matching.",
-  "main": "auth.js",
+  "description": "TheUniGallery - Campus social network",
+  "main": "server.js",
   "keywords": [],
   "author": "",
   "license": "ISC",

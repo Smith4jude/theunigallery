@@ -219,6 +219,28 @@ export default function ProfilePanel({
     }
   }
 
+  const [sharingDuration, setSharingDuration] = useState('1_hour')
+
+  async function updatePersonalSharing(mode, duration) {
+    setActionError('')
+    setActionNotice('')
+    setBusyAction('sharing')
+    try {
+      await requestJson('/api/map-sharing', {
+        method: 'POST',
+        body: JSON.stringify({ mode, ...(duration ? { duration } : {}) }),
+      })
+      await onIdentityChanged?.()
+      setActionNotice(mode === 'friends'
+        ? 'Friends sharing is on.'
+        : 'Sharing is off. Nobody can see you on the map.')
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not update map sharing.'))
+    } finally {
+      setBusyAction('')
+    }
+  }
+
   async function toggleBookings() {
     if (!user?.emailVerified) return
     const nextAcceptBookings = user.creatorProfile?.acceptBookings !== true
@@ -374,7 +396,7 @@ export default function ProfilePanel({
               photoUrl={displayPhoto}
               role={isCreator ? 'creator' : 'student'}
             />
-            <span>{isUploadingPhoto ? 'Uploading…' : 'Change photo'}</span>
+            <span className="account-panel__change-photo">{isUploadingPhoto ? 'Uploading…' : 'Change photo'}</span>
           </button>
           <input
             ref={photoInputRef}
@@ -685,12 +707,45 @@ export default function ProfilePanel({
         <>
           <section className="creator-tools__section profile-map-sharing">
             <h3>Map sharing</h3>
-            <div aria-label="Student map visibility" className="profile-map-sharing__segments" role="group">
-              <button aria-pressed="true" className="is-active" type="button">Ghost</button>
-              <button aria-describedby="friends-coming-soon" disabled type="button">Friends</button>
+            <p role="status">
+              {user?.personalSharingMode === 'friends'
+                ? user?.emailVerified
+                  ? `Friends sharing is on${user?.personalSharingExpiresAt
+                    ? ` until ${new Date(user.personalSharingExpiresAt)
+                      .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
+                    : ''}. Only accepted friends can see you.`
+                  : 'Friends sharing is paused until your email is verified.'
+                : 'Ghost: nobody can see you on the map.'}
+            </p>
+            <div className="profile-map-sharing__row">
+              <button
+                aria-pressed={user?.personalSharingMode !== 'friends'}
+                className={user?.personalSharingMode !== 'friends' ? 'is-active' : ''}
+                disabled={busyAction === 'sharing'}
+                onClick={() => void updatePersonalSharing('ghost')}
+                type="button"
+              >Ghost</button>
+              <label className="profile-map-sharing__duration">
+                <span>Share with friends for</span>
+                <select
+                  aria-label="Sharing duration"
+                  disabled={!user?.emailVerified || busyAction === 'sharing'}
+                  onChange={(event) => setSharingDuration(event.currentTarget.value)}
+                  value={sharingDuration}
+                >
+                  <option value="1_hour">1 hour</option>
+                  <option value="until_midnight">Until midnight</option>
+                  <option value="until_off">Until I turn it off</option>
+                </select>
+              </label>
+              <button
+                aria-pressed={user?.personalSharingMode === 'friends'}
+                className={user?.personalSharingMode === 'friends' ? 'is-active' : ''}
+                disabled={!user?.emailVerified || busyAction === 'sharing'}
+                onClick={() => void updatePersonalSharing('friends', sharingDuration)}
+                type="button"
+              >Friends</button>
             </div>
-            <p>Ghost: nobody can see you on the map.</p>
-            <span className="profile-map-sharing__hint" id="friends-coming-soon">Coming soon</span>
           </section>
 
           <section className="profile-content-card" aria-label="My posts">
@@ -725,7 +780,12 @@ export default function ProfilePanel({
           {!hasCreatorProfile && (
             <section className="become-creator-card">
               <div className="become-creator-card__top">
-                <span className="become-creator-card__camera" aria-hidden="true">📷</span>
+                <span className="become-creator-card__camera" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M4 8h3l2-2.5h6L17 8h3v11H4z" />
+                    <circle cx="12" cy="13.5" r="3.2" />
+                  </svg>
+                </span>
                 <div>
                   <p className="account-panel__eyebrow">GROW YOUR PRESENCE</p>
                   <h3>{hasLegacyCreatorData ? 'Finish creator setup' : 'Become a Creator'}</h3>

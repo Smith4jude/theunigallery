@@ -112,13 +112,15 @@ test('registration response is equivalent for existing and new emails and create
       const rolelessUserId = database.prepare(`
         INSERT INTO users (
           username, email, email_verified, password_hash, role, spot,
-          privacy_policy_accepted_at, privacy_policy_version
+          privacy_policy_accepted_at, privacy_policy_version,
+          terms_accepted_at, terms_version
         )
-        VALUES (?, NULL, 0, ?, NULL, ?, ?, 'placeholder-v1')
+        VALUES (?, NULL, 0, ?, NULL, ?, ?, 'placeholder-v1', ?, 'placeholder-v1')
       `).run(
         'roleless-account',
         rolelessPasswordHash,
         'Roleless account',
+        Date.now(),
         Date.now(),
       ).lastInsertRowid;
       const identityId = database.prepare(`

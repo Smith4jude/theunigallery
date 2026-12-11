@@ -153,14 +153,15 @@ function createAccount(database, {
   const userId = Number(database.prepare(`
     INSERT INTO users (
       username, email, email_verified, verified_at, age_confirmed_at,
-      privacy_policy_accepted_at, privacy_policy_version,
+      privacy_policy_accepted_at, privacy_policy_version, terms_accepted_at, terms_version,
       password_hash, role, spot
     )
-    VALUES (?, ?, 1, ?, ?, ?, 'placeholder-v1', ?, ?, ?)
+    VALUES (?, ?, 1, ?, ?, ?, 'placeholder-v1', ?, 'placeholder-v1', ?, ?, ?)
   `).run(
     username,
     `${username}@example.test`,
     new Date().toISOString(),
+    Date.now(),
     Date.now(),
     Date.now(),
     passwordHash,

@@ -144,6 +144,15 @@ function sessionAngle(sessionId, userId) {
   return (value / 0x100000000) * 360;
 }
 
+// Stable per-session ordering key. Results are ordered by this hash of the
+// entity ID, never by exact distance, so list order reveals nothing about
+// who is closer within a ring band.
+function stableRadarOrderKey(sessionId, entityId) {
+  return crypto.createHmac('sha256', String(sessionId || 'radar'))
+    .update(String(entityId))
+    .digest('hex');
+}
+
 function getNearbyCreators({
   requesterId,
   requesterPosition,
@@ -195,6 +204,7 @@ function getNearbyCreators({
 
     results.push({
       exactDistance,
+      orderKey: stableRadarOrderKey(sessionId, device.creatorProfileId),
       creator: {
         id: device.creatorProfileId,
         businessName: device.businessName,
@@ -210,7 +220,7 @@ function getNearbyCreators({
   }
 
   return results
-    .sort((first, second) => first.exactDistance - second.exactDistance)
+    .sort((first, second) => (first.orderKey < second.orderKey ? -1 : first.orderKey > second.orderKey ? 1 : 0))
     .map(({ creator }) => creator);
 }
 
@@ -223,6 +233,7 @@ function getNearbyStudents({
   isBlockedBetween,
   hasAcceptedFriendship,
   requesterIdentityType,
+  sessionId,
   now = Date.now(),
 }) {
   if (typeof isBlockedBetween !== 'function') {
@@ -268,6 +279,7 @@ function getNearbyStudents({
 
     results.push({
       exactDistance,
+      orderKey: stableRadarOrderKey(sessionId, device.personalProfileId),
       student: {
         id: device.personalProfileId,
         uid: userId,
@@ -284,7 +296,7 @@ function getNearbyStudents({
   }
 
   return results
-    .sort((first, second) => first.exactDistance - second.exactDistance)
+    .sort((first, second) => (first.orderKey < second.orderKey ? -1 : first.orderKey > second.orderKey ? 1 : 0))
     .map(({ student }) => student);
 }
 

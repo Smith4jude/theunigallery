@@ -78,9 +78,10 @@ function insertUser(database, {
     INSERT INTO users (
       username, email, email_verified, password_hash, password_auth_enabled,
       google_subject, role, spot, age_confirmed_at,
-      privacy_policy_accepted_at, privacy_policy_version
+      privacy_policy_accepted_at, privacy_policy_version,
+      terms_accepted_at, terms_version
     )
-    VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     username,
     email,
@@ -90,6 +91,8 @@ function insertUser(database, {
     role,
     username,
     Date.now(),
+    privacyVersion ? Date.now() : null,
+    privacyVersion,
     privacyVersion ? Date.now() : null,
     privacyVersion,
   ).lastInsertRowid);
@@ -242,7 +245,10 @@ test('Google auth hardening binds state, rechecks credentials, gates stale polic
       },
       cookie: passwordSession,
     });
-    assert.equal(mapResponse.status, 200);
+    // Caller-supplied coordinates are ignored and this user has no
+    // server-validated position, so the search is refused (CSP still sent).
+    assert.equal(mapResponse.status, 409);
+    assert.match((await readJson(mapResponse)).error, /LOCATION_REQUIRED/);
     assert.equal(mapResponse.headers.get('content-security-policy'), csp);
 
     const firstStart = await request(url, '/api/auth/google/start', {

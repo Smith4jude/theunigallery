@@ -179,7 +179,7 @@ export default function Friends() {
             onClick={() => navigate('/home', { state: { openProfile: true } })}
             type="button"
           >
-            ‹
+            {'‹ Back'}
           </button>
           <div>
             <p className="friends-header__eyebrow">YOUR COMMUNITY</p>
@@ -298,7 +298,12 @@ export default function Friends() {
                         />
                       ))}
                     </ul>
-                  ) : <p className="friends-empty">No friend requests.</p>}
+                  ) : (
+                    <>
+                      <p className="friends-empty">No friend requests.</p>
+                      <p className="friends-empty__hint">New requests will appear here. Add someone using the form above.</p>
+                    </>
+                  )}
                 </section>
 
                 <section className="friends-card" aria-labelledby="friends-list-title">
@@ -342,7 +347,12 @@ export default function Friends() {
                         />
                       ))}
                     </ul>
-                  ) : <p className="friends-empty">You haven’t added any friends yet.</p>}
+                  ) : (
+                    <>
+                      <p className="friends-empty">You haven’t added any friends yet.</p>
+                      <p className="friends-empty__hint">Send a request with the add-friend form above, then share your location with friends from your profile.</p>
+                    </>
+                  )}
                 </section>
 
                 <section className="friends-card" aria-labelledby="friends-sent-title">
@@ -368,7 +378,12 @@ export default function Friends() {
                         />
                       ))}
                     </ul>
-                  ) : <p className="friends-empty">No sent requests.</p>}
+                  ) : (
+                    <>
+                      <p className="friends-empty">No sent requests.</p>
+                      <p className="friends-empty__hint">Requests you send will appear here until they are answered.</p>
+                    </>
+                  )}
                 </section>
               </>
             )}

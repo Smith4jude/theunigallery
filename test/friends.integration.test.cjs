@@ -78,14 +78,15 @@ function insertAccount(database, {
   const userId = Number(database.prepare(`
     INSERT INTO users (
       username, email, email_verified, age_confirmed_at,
-      privacy_policy_accepted_at, privacy_policy_version,
+      privacy_policy_accepted_at, privacy_policy_version, terms_accepted_at, terms_version,
       password_hash, role, spot, phone
-    ) VALUES (?, ?, ?, ?, ?, 'placeholder-v1', 'test-hash', ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, 'placeholder-v1', ?, 'placeholder-v1', 'test-hash', ?, ?, ?)
   `).run(
     username,
     `${username}@example.test`,
     emailVerified ? 1 : 0,
     ageConfirmed ? Date.now() : null,
+    Date.now(),
     Date.now(),
     role,
     displayName,

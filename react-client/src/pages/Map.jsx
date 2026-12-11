@@ -10,6 +10,7 @@ import ProfilePanel from '../components/ProfilePanel.jsx'
 import ReportDialog from '../components/ReportDialog.jsx'
 import Avatar from '../components/Avatar.jsx'
 import BookingRequestSheet from '../components/BookingRequestSheet.jsx'
+import BottomSheet from '../components/BottomSheet.jsx'
 import { getErrorMessage, requestJson } from '../lib/api.js'
 import './Map.css'
 
@@ -97,8 +98,8 @@ function layoutNearbyAvatars(creators, canvas, createButton, navigationBar) {
   const width = bounds.width
   const height = bounds.height
   const centerX = width / 2
-  const centerY = height * 0.54
-  const maxRadius = Math.min(width * 0.42, 170)
+  const centerY = height * 0.62
+  const maxRadius = Math.min(width * 0.42, 150)
   const createButtonBounds = getLocalRect(createButton, bounds, 16)
   const navigationBounds = getLocalRect(navigationBar, bounds, 8)
   const placedAreas = []
@@ -162,7 +163,7 @@ function Icon({ name, size = 24 }) {
     search: <><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 5 5" /></>,
     camera: <><path d="M4 8.5h3l1.5-2h7l1.5 2h3A1.5 1.5 0 0 1 21.5 10v9A1.5 1.5 0 0 1 20 20.5H4A1.5 1.5 0 0 1 2.5 19v-9A1.5 1.5 0 0 1 4 8.5Z" /><circle cx="12" cy="14" r="4" /></>,
     map: <><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Z" /><path d="M9 3v15m6-12v15" /></>,
-    compass: <><circle cx="12" cy="12" r="9" /><path d="m15.8 8.2-2.5 5.1-5.1 2.5 2.5-5.1 5.1-2.5Z" /></>,
+    discovery: <><circle cx="12" cy="12" r="9" /><path d="m15.8 8.2-2.5 5.1-5.1 2.5 2.5-5.1 5.1-2.5Z" /></>,
     plus: <><path d="M12 5v14M5 12h14" /></>,
     chat: <><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l-2 2v-6a7.5 7.5 0 1 1 17-3.5Z" /></>,
     profile: <><circle cx="12" cy="8" r="3.5" /><path d="M5 21a7 7 0 0 1 14 0" /></>,
@@ -174,7 +175,7 @@ function Icon({ name, size = 24 }) {
 
 const navigation = [
   { label: 'Map', icon: 'map' },
-  { label: 'Compass', icon: 'compass' },
+  { label: 'Discover', icon: 'discovery' },
   { label: 'Create post', icon: 'plus' },
   { label: 'Chat', icon: 'chat' },
   { label: 'Profile', icon: 'profile' },
@@ -220,12 +221,25 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
   const [isChatOpen, setIsChatOpen] = useState(false)
   const [isFeedOpen, setIsFeedOpen] = useState(false)
   const [isCreateOpen, setIsCreateOpen] = useState(false)
+  const [isSharingOpen, setIsSharingOpen] = useState(false)
   const [feedRefreshKey, setFeedRefreshKey] = useState(0)
   const [chatPeer, setChatPeer] = useState(null)
   const [bookingCreator, setBookingCreator] = useState(null)
   const [notice, setNotice] = useState('')
   const [sharingError, setSharingError] = useState('')
   const [sharingBusy, setSharingBusy] = useState(false)
+  const [sharingDuration, setSharingDuration] = useState('1_hour')
+  const [isPageHidden, setIsPageHidden] = useState(
+    () => typeof document !== 'undefined' && document.hidden,
+  )
+
+  useEffect(() => {
+    function handleVisibilityChange() {
+      setIsPageHidden(document.hidden)
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }, [])
 
   const visibleUsers = useMemo(
     () => resultFilter === mapFilter ? filterNearbyUsers(creators, query) : [],
@@ -676,7 +690,7 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
       setChatPeer(null)
       return
     }
-    if (label === 'Compass') {
+    if (label === 'Discover') {
       setSelectedUser(null)
       setIsProfileOpen(false)
       setIsChatOpen(false)
@@ -722,14 +736,29 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
   const activePhotoUrl = activeIdentity?.type === 'creator'
     ? user?.creatorProfile?.profilePhotoUrl || activeIdentity?.profilePhotoUrl
     : activeIdentity?.photoUrl
+  const personalVisible = user?.personalSharingMode === 'friends' && user?.emailVerified
+  const sharingEndsAt = user?.personalSharingExpiresAt
+    ? new Date(user.personalSharingExpiresAt)
+      .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : ''
+  const sharingSummary = user?.activeIdentity?.type === 'creator'
+    ? (user?.creatorProfile?.available
+      ? 'Visible to everyone as a creator'
+      : 'Ghost: nobody can see you')
+    : personalVisible
+      ? (sharingEndsAt
+        ? `Visible to friends until ${sharingEndsAt}`
+        : 'Visible to friends until you turn it off')
+      : 'Ghost: nobody can see you'
 
   return (
     <main
       className={`map-screen${selectedUser || isProfileOpen || isChatOpen
         || isFeedOpen || isCreateOpen || bookingCreator ? ' map-screen--panel-open'
-        : ''}${isFeedOpen ? ' map-screen--compass-active' : ''}${isProfileOpen
+        : ''}${isFeedOpen ? ' map-screen--discovery-active' : ''}${isProfileOpen
           ? ' map-screen--profile-active'
-          : ''}${isChatOpen ? ' map-screen--chat-active' : ''}`}
+          : ''}${isChatOpen ? ' map-screen--chat-active' : ''}${isPageHidden
+          ? ' map-screen--page-hidden' : ''}`}
     >
       <div
         className="map-canvas campus-map-bg"
@@ -857,67 +886,18 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         {user?.needsEmailVerification && (
           <EmailVerificationNotice email={user.email} />
         )}
-        {user?.activeIdentity?.type === 'personal' && (
-          <div className="map-sharing-controls">
-            {user.personalSharingMode === 'friends' && user.emailVerified ? (
-              <div className="map-sharing-banner" role="status">
-                <p>You're visible to friends</p>
-                {user.personalSharingExpiresAt && (
-                  <p>
-                    Sharing ends {new Date(user.personalSharingExpiresAt)
-                      .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.
-                  </p>
-                )}
-                <button
-                  disabled={sharingBusy}
-                  onClick={() => void updatePersonalSharing('ghost')}
-                  type="button"
-                >Ghost</button>
-              </div>
-            ) : (
-              <>
-                <p>{user.personalSharingMode === 'friends'
-                  ? 'Friends sharing is paused until your email is verified.'
-                  : 'Your personal profile is hidden on the Map.'}</p>
-                <p>Share with friends for:</p>
-                <div className="map-sharing-options">
-                  {[
-                    ['1_hour', '1 hour'],
-                    ['until_midnight', 'Until midnight'],
-                    ['until_off', 'Until I turn it off'],
-                  ].map(([duration, label]) => (
-                    <button
-                      disabled={!user.emailVerified || sharingBusy}
-                      key={duration}
-                      onClick={() => void updatePersonalSharing('friends', duration)}
-                      type="button"
-                    >{label}</button>
-                  ))}
-                </div>
-                {user.personalSharingMode === 'friends' && (
-                  <button
-                    disabled={sharingBusy}
-                    onClick={() => void updatePersonalSharing('ghost')}
-                    type="button"
-                  >Ghost</button>
-                )}
-              </>
-            )}
-            {sharingError && <p className="map-sharing-error" role="alert">{sharingError}</p>}
-          </div>
+        {(user?.activeIdentity?.type === 'personal' ||
+          user?.activeIdentity?.type === 'creator') && (
+          <button
+            className="map-sharing-summary"
+            onClick={() => setIsSharingOpen(true)}
+            type="button"
+          >
+            <span>{sharingSummary}</span>
+            <span className="map-sharing-summary__action" aria-hidden="true">Change</span>
+          </button>
         )}
-        {user?.activeIdentity?.type === 'creator' &&
-          user.creatorProfile?.available === true && (
-            <div className="map-sharing-banner" role="status">
-              <p>You're visible to everyone as a creator</p>
-              <button
-                disabled={sharingBusy}
-                onClick={() => void makeCreatorGhost()}
-                type="button"
-              >Ghost</button>
-            </div>
-          )}
-        {sharingError && user?.activeIdentity?.type === 'creator' && (
+        {sharingError && !isSharingOpen && (
           <p className="map-sharing-error" role="alert">{sharingError}</p>
         )}
         <button
@@ -939,6 +919,88 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
             : '')}
         </p>
       </section>
+
+      {isSharingOpen && (
+        <BottomSheet
+          className="map-sharing-sheet"
+          eyebrow="MAP VISIBILITY"
+          onClose={() => setIsSharingOpen(false)}
+          title="Who can see you"
+        >
+          {user?.activeIdentity?.type === 'personal' && (
+            <div className="map-sharing-controls">
+              {user.personalSharingMode === 'friends' && user.emailVerified ? (
+                <div className="map-sharing-banner" role="status">
+                  <p>You're visible to friends</p>
+                  {user.personalSharingExpiresAt && (
+                    <p>
+                      Sharing ends {new Date(user.personalSharingExpiresAt)
+                        .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.
+                    </p>
+                  )}
+                  <button
+                    disabled={sharingBusy}
+                    onClick={() => void updatePersonalSharing('ghost')}
+                    type="button"
+                  >Ghost</button>
+                </div>
+              ) : (
+                <>
+                  <p>{user.personalSharingMode === 'friends'
+                    ? 'Friends sharing is paused until your email is verified.'
+                    : 'Your personal profile is hidden on the Map.'}</p>
+                  <div className="map-sharing-row">
+                    <label className="map-sharing-duration">
+                      <span>Share with friends for</span>
+                      <select
+                        aria-label="Sharing duration"
+                        disabled={!user.emailVerified || sharingBusy}
+                        onChange={(event) => setSharingDuration(event.currentTarget.value)}
+                        value={sharingDuration}
+                      >
+                        <option value="1_hour">1 hour</option>
+                        <option value="until_midnight">Until midnight</option>
+                        <option value="until_off">Until I turn it off</option>
+                      </select>
+                    </label>
+                    <button
+                      disabled={!user.emailVerified || sharingBusy}
+                      onClick={() => void updatePersonalSharing('friends', sharingDuration)}
+                      type="button"
+                    >Share</button>
+                    {user.personalSharingMode === 'friends' && (
+                      <button
+                        disabled={sharingBusy}
+                        onClick={() => void updatePersonalSharing('ghost')}
+                        type="button"
+                      >Ghost</button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          {user?.activeIdentity?.type === 'creator' && (
+            user.creatorProfile?.available === true ? (
+              <div className="map-sharing-banner" role="status">
+                <p>You're visible to everyone as a creator</p>
+                <button
+                  disabled={sharingBusy}
+                  onClick={() => void makeCreatorGhost()}
+                  type="button"
+                >Ghost</button>
+              </div>
+            ) : (
+              <p className="map-sharing-sheet__note">
+                You are hidden from the Map as a creator.
+              </p>
+            )
+          )}
+          {sharingError && (
+            <p className="map-sharing-error" role="alert">{sharingError}</p>
+          )}
+        </BottomSheet>
+      )}
 
       {notice && <p className="map-notice" role="status">{notice}</p>}
 
@@ -1079,7 +1141,7 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
           const isActive = (item.label === 'Map' && isMapActive) ||
             (item.label === 'Profile' && isProfileOpen) ||
             (item.label === 'Chat' && isChatOpen) ||
-            (item.label === 'Compass' && isFeedOpen)
+            (item.label === 'Discover' && isFeedOpen)
           return (
             <button
               aria-current={isActive ? 'page' : undefined}

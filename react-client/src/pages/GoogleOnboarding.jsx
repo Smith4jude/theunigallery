@@ -32,7 +32,8 @@ export default function GoogleOnboarding() {
           username: String(formData.get('username') ?? '').trim(),
           displayName: String(formData.get('displayName') ?? '').trim(),
           ageConsent: formData.get('ageConsent') === 'on',
-          privacyAccepted: formData.get('privacyAccepted') === 'on',
+          termsAccepted: formData.get('termsAccepted') === 'on',
+          privacyAccepted: formData.get('termsAccepted') === 'on',
           remember,
         }),
       })
@@ -90,10 +91,11 @@ export default function GoogleOnboarding() {
             <span>I confirm that I am 18 years or older.</span>
           </label>
           <label className="uni-register__age-confirmation">
-            <input name="privacyAccepted" type="checkbox" required />
+            <input name="termsAccepted" type="checkbox" required />
             <span>
-              I acknowledge the{' '}
-              <Link to="/privacy-policy">Privacy Policy</Link>, including that its full text is being finalised.
+              I agree to the{' '}
+              <Link to="/terms-of-service">Terms of Service</Link> and{' '}
+              <Link to="/privacy-policy">Privacy Policy</Link>.
             </span>
           </label>
 

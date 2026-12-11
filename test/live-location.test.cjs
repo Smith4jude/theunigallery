@@ -92,7 +92,9 @@ test('nearby results include only available creators and omit exact coordinates'
     now,
   });
 
-  assert.deepEqual(creators.map((creator) => creator.id), [1002, 1005, 1006]);
+  // Ordered by the stable per-session hash of the creator ID, not by distance:
+  // HMAC('session-one', id) sorts 1005 < 1002 < 1006.
+  assert.deepEqual(creators.map((creator) => creator.id), [1005, 1002, 1006]);
   assert.deepEqual(
     Object.keys(creators[0]).sort(),
     [
@@ -100,14 +102,18 @@ test('nearby results include only available creators and omit exact coordinates'
       'hourlyRate', 'id', 'photoUrl', 'username',
     ].sort(),
   );
-  assert.equal(creators[0].acceptBookings, false);
-    assert.equal(creators[0].hourlyRate, null);
+  const closest = creators.find((creator) => creator.id === 1002);
+  assert.equal(closest.acceptBookings, false);
+  assert.equal(closest.hourlyRate, null);
   assert.doesNotMatch(JSON.stringify(creators), /latitude|longitude|"lat"|"lng"/i);
-  assert.equal(creators[0].businessName, 'Studio 2');
-  assert.equal(creators[0].category, 'Portrait');
-  assert.equal(creators[0].photoUrl, '/photographer/1002/photo');
-  assert.equal(creators[0].username, 'user2');
-  assert.deepEqual(creators.map((creator) => creator.distance), [50, 100, 200]);
+  assert.equal(closest.businessName, 'Studio 2');
+  assert.equal(closest.category, 'Portrait');
+  assert.equal(closest.photoUrl, '/photographer/1002/photo');
+  assert.equal(closest.username, 'user2');
+  assert.deepEqual(
+    creators.map((creator) => creator.distance).sort((a, b) => a - b),
+    [50, 100, 200],
+  );
   assert.doesNotMatch(JSON.stringify(creators), /email|userId/i);
 
   const sameSession = getNearbyCreators({
@@ -130,8 +136,8 @@ test('nearby results include only available creators and omit exact coordinates'
     isBlockedBetween: () => false,
     now,
   });
-  assert.equal(sameSession[0].angle, creators[0].angle);
-  assert.notEqual(anotherSession[0].angle, creators[0].angle);
+  assert.equal(sameSession[0].angle, closest.angle);
+  assert.notEqual(anotherSession[0].angle, closest.angle);
 });
 
 test('only accepted friends see verified Students sharing in Friends mode', () => {
@@ -492,4 +498,43 @@ test('position validation and per-user update limit reject invalid or early upda
   assert.equal(allowPositionUpdate(lastUpdates, 7, now), true);
   assert.equal(allowPositionUpdate(lastUpdates, 7, now + 4999), false);
   assert.equal(allowPositionUpdate(lastUpdates, 7, now + 5000), true);
+});
+
+test('radar results order by stable hash, not exact distance within a band', () => {
+  const crypto = require('node:crypto');
+  const positions = new Map([
+    [2, { lat: 0, lng: 0.0001, updatedAt: now }],
+    [3, { lat: 0, lng: 0.0002, updatedAt: now }],
+    [4, { lat: 0, lng: 0.0003, updatedAt: now }],
+  ]);
+  const devices = [
+    makeDevice(2, 'photographer', true),
+    makeDevice(3, 'photographer', true),
+    makeDevice(4, 'photographer', true),
+  ];
+  const query = {
+    requesterId: 1,
+    requesterPosition: { lat: 0, lng: 0 },
+    radius: 200,
+    positions,
+    devices,
+    sessionId: 'order-session',
+    isBlockedBetween: () => false,
+    now,
+  };
+  const creators = getNearbyCreators(query);
+  // HMAC('order-session', creatorId) sorts 1002 < 1004 < 1003; distance order
+  // would be 1002, 1003, 1004. All three are in the same 50 m band.
+  const expectedOrder = [1002, 1003, 1004].sort((first, second) => {
+    const firstKey = crypto.createHmac('sha256', 'order-session').update(String(first)).digest('hex');
+    const secondKey = crypto.createHmac('sha256', 'order-session').update(String(second)).digest('hex');
+    return firstKey < secondKey ? -1 : 1;
+  });
+  assert.deepEqual(creators.map((creator) => creator.id), expectedOrder);
+  assert.notDeepEqual(creators.map((creator) => creator.id), [1002, 1003, 1004]);
+  assert.deepEqual(creators.map((creator) => creator.distance), [50, 50, 50]);
+  assert.deepEqual(
+    getNearbyCreators(query).map((creator) => creator.id),
+    creators.map((creator) => creator.id),
+  );
 });

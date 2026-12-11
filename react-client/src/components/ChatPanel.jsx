@@ -416,10 +416,11 @@ export default function ChatPanel({ user, initialPeer = null }) {
           {threads.length === 0 && !inboxError && (
             <p className="chat-panel__empty">
               No conversations yet. Find someone nearby to start chatting.
+              Open Discover, tap a person, and send your first message.
             </p>
           )}
           {threads.length > 0 && visibleThreads.length === 0 && (
-            <p className="chat-panel__empty">No conversations match your search.</p>
+            <p className="chat-panel__empty">No conversations match your search. Try a different username.</p>
           )}
           {visibleThreads.map((thread) => (
             <button

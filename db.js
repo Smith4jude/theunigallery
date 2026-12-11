@@ -56,7 +56,50 @@ function createDatabaseBackup(migrationName) {
   }
   fs.copyFileSync(databasePath, backupPath, fs.constants.COPYFILE_EXCL);
   console.info(`[DB] Created pre-migration backup: ${backupPath}`);
+  cleanupOldMigrationBackups(databasePath);
   return backupPath;
+}
+
+const MIGRATION_BACKUP_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+
+// Deletes pre-migration .bak copies older than 90 days next to the database,
+// including the newest copy once it passes 90 days. Returns removed paths.
+function cleanupOldMigrationBackups(
+  targetDatabasePath = databasePath,
+  now = Date.now(),
+) {
+  if (targetDatabasePath === ':memory:') return [];
+  const directory = path.dirname(targetDatabasePath);
+  const prefix = `${path.basename(targetDatabasePath)}.`;
+  let names;
+  try {
+    names = fs.readdirSync(directory);
+  } catch {
+    return [];
+  }
+  const backups = names
+    .filter((name) => name.startsWith(prefix) && name.endsWith('.bak'))
+    .map((name) => {
+      const filePath = path.join(directory, name);
+      let mtimeMs = 0;
+      try {
+        mtimeMs = fs.statSync(filePath).mtimeMs;
+      } catch {
+        mtimeMs = 0;
+      }
+      return { filePath, mtimeMs };
+    })
+    .sort((first, second) => second.mtimeMs - first.mtimeMs ||
+      (second.filePath < first.filePath ? -1 : second.filePath > first.filePath ? 1 : 0));
+  const removed = [];
+  backups.forEach((backup) => {
+    const tooOld = now - backup.mtimeMs > MIGRATION_BACKUP_RETENTION_MS;
+    if (tooOld) {
+      fs.rmSync(backup.filePath, { force: true });
+      removed.push(backup.filePath);
+    }
+  });
+  return removed;
 }
 
 function migrationRequiredBeforeSchemaInitialization() {
@@ -112,6 +155,8 @@ db.exec(`
     age_confirmed_at INTEGER,
     privacy_policy_accepted_at INTEGER,
     privacy_policy_version TEXT NOT NULL DEFAULT '',
+    terms_accepted_at INTEGER,
+    terms_version TEXT NOT NULL DEFAULT '',
     bio TEXT NOT NULL DEFAULT '',
     verified INTEGER NOT NULL DEFAULT 0 CHECK (verified IN (0, 1)),
     allow_gemini INTEGER NOT NULL DEFAULT 0 CHECK (allow_gemini IN (0, 1)),
@@ -742,6 +787,8 @@ ensureColumn(
 ensureColumn('users', 'google_subject', 'TEXT');
 ensureColumn('users', 'privacy_policy_accepted_at', 'INTEGER');
 ensureColumn('users', 'privacy_policy_version', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('users', 'terms_accepted_at', 'INTEGER');
+ensureColumn('users', 'terms_version', "TEXT NOT NULL DEFAULT ''");
 db.exec(`
   CREATE UNIQUE INDEX IF NOT EXISTS users_google_subject_unique_idx
   ON users(google_subject)
@@ -819,6 +866,16 @@ ensureColumn(
 ensureColumn(
   'pending_registrations',
   'privacy_policy_version',
+  "TEXT NOT NULL DEFAULT ''",
+);
+ensureColumn(
+  'pending_registrations',
+  'terms_accepted_at',
+  'INTEGER NOT NULL DEFAULT 0',
+);
+ensureColumn(
+  'pending_registrations',
+  'terms_version',
   "TEXT NOT NULL DEFAULT ''",
 );
 
@@ -1275,6 +1332,11 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS account_export_grants (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS email_verification_codes (
     user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     code_hash TEXT NOT NULL,
@@ -1293,7 +1355,9 @@ function ensureGoogleAuthStateSchema() {
   `).get()?.sql || '';
   if (columns.some((column) => column.name === 'browser_hash') &&
       schema.includes("'unlink'") &&
-      schema.includes("'delete'")) {
+      schema.includes("'delete'") &&
+      schema.includes("'export'") &&
+      schema.includes("'set-password'")) {
     return;
   }
 
@@ -1303,13 +1367,13 @@ function ensureGoogleAuthStateSchema() {
       CREATE TABLE google_auth_states (
         state_hash TEXT PRIMARY KEY,
         browser_hash TEXT NOT NULL,
-        purpose TEXT NOT NULL CHECK (purpose IN ('login', 'link', 'unlink', 'delete')),
+        purpose TEXT NOT NULL CHECK (purpose IN ('login', 'link', 'unlink', 'delete', 'export', 'set-password')),
         user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
         expires_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL,
         CHECK (
           (purpose = 'login' AND user_id IS NULL) OR
-          (purpose IN ('link', 'unlink', 'delete') AND user_id IS NOT NULL)
+          (purpose IN ('link', 'unlink', 'delete', 'export', 'set-password') AND user_id IS NOT NULL)
         )
       );
     `);
@@ -1379,6 +1443,7 @@ const statements = {
            verified, allow_gemini, hourly_rate, accept_bookings,
            face_match_opt_in, age_confirmed_at, password_auth_enabled, google_subject,
            privacy_policy_accepted_at, privacy_policy_version,
+           terms_accepted_at, terms_version,
            (profile_photo <> '') AS has_profile_photo, created_at
     FROM users
     WHERE username = @identifier COLLATE NOCASE
@@ -1397,14 +1462,15 @@ const statements = {
   `),
   findAccountByEmail: db.prepare(`
     SELECT id, username, email, email_verified, password_hash, password_auth_enabled,
-           google_subject, role, age_confirmed_at
+           google_subject, role, age_confirmed_at, privacy_policy_accepted_at,
+           privacy_policy_version, terms_accepted_at, terms_version
     FROM users
     WHERE email = ? COLLATE NOCASE
   `),
   findByGoogleSubject: db.prepare(`
     SELECT id, username, email, email_verified, password_hash, password_auth_enabled,
            google_subject, role, age_confirmed_at, privacy_policy_accepted_at,
-           privacy_policy_version
+           privacy_policy_version, terms_accepted_at, terms_version
     FROM users
     WHERE google_subject = ?
   `),
@@ -1416,6 +1482,14 @@ const statements = {
     UPDATE users
     SET privacy_policy_accepted_at = ?, privacy_policy_version = ?
     WHERE id = ?
+  `),
+  setLegalAcceptance: db.prepare(`
+    UPDATE users
+    SET privacy_policy_accepted_at = @accepted_at,
+        privacy_policy_version = @version,
+        terms_accepted_at = @accepted_at,
+        terms_version = @version
+    WHERE id = @user_id
   `),
   insertGoogleAuthState: db.prepare(`
     INSERT INTO google_auth_states (
@@ -1455,12 +1529,14 @@ const statements = {
     INSERT INTO users (
       username, email, email_verified, verified_at, password_hash,
       password_auth_enabled, google_subject, role, spot, age_confirmed_at,
-      privacy_policy_accepted_at, privacy_policy_version
+      privacy_policy_accepted_at, privacy_policy_version,
+      terms_accepted_at, terms_version
     )
     VALUES (
       @username, @email, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
       @password_hash, 0, @google_subject, NULL, @spot, @age_confirmed_at,
-      @privacy_policy_accepted_at, @privacy_policy_version
+      @privacy_policy_accepted_at, @privacy_policy_version,
+      @terms_accepted_at, @terms_version
     )
   `),
   linkGoogleIdentity: db.prepare(`
@@ -1680,6 +1756,22 @@ const statements = {
     SELECT 'upload', file_name
     FROM chat_uploads WHERE owner_id = ?
   `),
+  listRegisteredFileNames: db.prepare(`
+    SELECT profile_photo AS file_name
+    FROM users WHERE profile_photo <> ''
+    UNION
+    SELECT profile_photo
+    FROM creator_profiles WHERE profile_photo <> ''
+    UNION
+    SELECT photo_filename
+    FROM posts
+    UNION
+    SELECT file_name
+    FROM creator_photos
+    UNION
+    SELECT file_name
+    FROM chat_uploads
+  `),
   deleteAccount: db.prepare(`
     DELETE FROM users WHERE id = ? AND (role IS NULL OR role <> 'admin')
   `),
@@ -1718,11 +1810,13 @@ const statements = {
     INSERT INTO pending_registrations (
       email, username, spot, password_hash, phone, flow_token_hash, existing_email,
       age_confirmed_at, privacy_policy_accepted_at, privacy_policy_version,
+      terms_accepted_at, terms_version,
       code_hash, salt, code_expires_at, attempts, last_sent_at, expires_at, created_at
     )
     VALUES (
       @email, @username, @spot, @password_hash, @phone, @flow_token_hash, @existing_email,
       @age_confirmed_at, @privacy_policy_accepted_at, @privacy_policy_version,
+      @terms_accepted_at, @terms_version,
       @code_hash, @salt, @code_expires_at, @attempts, @last_sent_at, @expires_at, @created_at
     )
     ON CONFLICT(email) DO UPDATE SET
@@ -1735,6 +1829,8 @@ const statements = {
       age_confirmed_at = excluded.age_confirmed_at,
       privacy_policy_accepted_at = excluded.privacy_policy_accepted_at,
       privacy_policy_version = excluded.privacy_policy_version,
+      terms_accepted_at = excluded.terms_accepted_at,
+      terms_version = excluded.terms_version,
       code_hash = excluded.code_hash,
       salt = excluded.salt,
       code_expires_at = excluded.code_expires_at,
@@ -1758,7 +1854,8 @@ const statements = {
   findPendingRegistrationByFlowTokenHash: db.prepare(`
     SELECT email, username, spot, password_hash, phone, flow_token_hash,
            existing_email, age_confirmed_at, privacy_policy_accepted_at,
-           privacy_policy_version, code_hash, salt, code_expires_at, attempts, last_sent_at,
+           privacy_policy_version, terms_accepted_at, terms_version,
+           code_hash, salt, code_expires_at, attempts, last_sent_at,
            expires_at, created_at
     FROM pending_registrations
     WHERE flow_token_hash = ?
@@ -1795,12 +1892,14 @@ const statements = {
     INSERT INTO users (
       username, email, email_verified, verified_at, password_hash,
       role, spot, phone, age_confirmed_at,
-      privacy_policy_accepted_at, privacy_policy_version
+      privacy_policy_accepted_at, privacy_policy_version,
+      terms_accepted_at, terms_version
     )
     VALUES (
       @username, @email, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
       @password_hash, NULL, @spot, @phone, @age_confirmed_at,
-      @privacy_policy_accepted_at, @privacy_policy_version
+      @privacy_policy_accepted_at, @privacy_policy_version,
+      @terms_accepted_at, @terms_version
     )
   `),
   findEmailVerificationCode: db.prepare(`
@@ -1878,6 +1977,7 @@ const statements = {
            u.id AS user_id_value, u.username, u.role, u.spot, u.phone,
            u.email, u.email_verified, u.verified_at, u.age_confirmed_at,
            u.privacy_policy_accepted_at, u.privacy_policy_version,
+           u.terms_accepted_at, u.terms_version,
            u.bio, u.verified, u.allow_gemini, u.face_match_opt_in,
            u.hourly_rate, u.accept_bookings,
            (u.profile_photo <> '') AS has_profile_photo, u.created_at,
@@ -2552,6 +2652,83 @@ const statements = {
   deleteOldModerationAudit: db.prepare(`
     DELETE FROM moderation_audit_log WHERE created_at <= ?
   `),
+  deleteExpiredPasswordResetTokens: db.prepare(`
+    DELETE FROM password_reset_tokens WHERE expires_at <= ?
+  `),
+  deleteExpiredEmailVerificationCodes: db.prepare(`
+    DELETE FROM email_verification_codes WHERE expires_at <= ?
+  `),
+  upsertAccountExportGrant: db.prepare(`
+    INSERT INTO account_export_grants (user_id, expires_at)
+    VALUES (@user_id, @expires_at)
+    ON CONFLICT(user_id) DO UPDATE SET expires_at = excluded.expires_at
+  `),
+  findAccountExportGrant: db.prepare(`
+    SELECT expires_at FROM account_export_grants WHERE user_id = ?
+  `),
+  deleteAccountExportGrant: db.prepare(`
+    DELETE FROM account_export_grants WHERE user_id = ?
+  `),
+  findOwnProfileForExport: db.prepare(`
+    SELECT id, username, email, email_verified, role, spot, phone, bio, verified,
+           allow_gemini, hourly_rate, accept_bookings, face_match_opt_in,
+           profile_photo, age_confirmed_at, privacy_policy_accepted_at,
+           privacy_policy_version, created_at
+    FROM users WHERE id = ?
+  `),
+  listOwnPostsForExport: db.prepare(`
+    SELECT id, caption, preset, photo_filename, created_at, removed_at
+    FROM posts WHERE owner_id = ? ORDER BY created_at, id
+  `),
+  listOwnCommentsForExport: db.prepare(`
+    SELECT c.id, c.post_id, c.body, c.created_at
+    FROM post_comments c
+    JOIN profile_identities i ON i.id = c.actor_identity_id
+    WHERE i.account_id = ?
+    ORDER BY c.created_at, c.id
+  `),
+  listOwnLikesForExport: db.prepare(`
+    SELECT l.post_id, l.created_at
+    FROM post_likes l
+    JOIN profile_identities i ON i.id = l.actor_identity_id
+    WHERE i.account_id = ?
+    ORDER BY l.created_at, l.post_id
+  `),
+  listBookingsForExport: db.prepare(`
+    SELECT id,
+           CASE WHEN client_id = ? THEN 'client' ELSE 'photographer' END AS role,
+           event_date, event_time, details, status, completed_at, created_at
+    FROM bookings
+    WHERE client_id = ? OR photographer_id = ?
+    ORDER BY created_at, id
+  `),
+  listAcceptedFriendUsernamesForExport: db.prepare(`
+    SELECT u.username
+    FROM friendships f
+    JOIN users u ON u.id = CASE WHEN f.user_low_id = ? THEN f.user_high_id ELSE f.user_low_id END
+    WHERE (f.user_low_id = ? OR f.user_high_id = ?) AND f.status = 'accepted'
+    ORDER BY u.username
+  `),
+  listPendingFriendUsernamesForExport: db.prepare(`
+    SELECT u.username,
+           CASE WHEN f.requester_id = ? THEN 'outgoing' ELSE 'incoming' END AS direction
+    FROM friendships f
+    JOIN users u ON u.id = CASE WHEN f.user_low_id = ? THEN f.user_high_id ELSE f.user_low_id END
+    WHERE (f.user_low_id = ? OR f.user_high_id = ?) AND f.status = 'pending'
+    ORDER BY u.username
+  `),
+  listBlockedUsernamesForExport: db.prepare(`
+    SELECT u.username
+    FROM user_blocks b
+    JOIN users u ON u.id = b.blocked_id
+    WHERE b.blocker_id = ?
+    ORDER BY u.username
+  `),
+  listSentMessagesForExport: db.prepare(`
+    SELECT id, to_user_id, text, image_url, ai_match, created_at
+    FROM messages WHERE from_user_id = ?
+    ORDER BY created_at, id
+  `),
 };
 
 function mapMessage(row) {
@@ -2705,6 +2882,8 @@ function findSession(sessionId, now = Date.now()) {
       age_confirmed_at: row.age_confirmed_at,
       privacy_policy_accepted_at: row.privacy_policy_accepted_at,
       privacy_policy_version: row.privacy_policy_version,
+      terms_accepted_at: row.terms_accepted_at,
+      terms_version: row.terms_version,
       verified_at: row.verified_at,
       role: row.role,
       activeIdentityId: row.active_identity_id,
@@ -3178,6 +3357,10 @@ function listOwnedFilesForAccount(userId) {
   );
 }
 
+function listRegisteredFileNames() {
+  return statements.listRegisteredFileNames.all().map((row) => row.file_name);
+}
+
 function deleteAccount(userId) {
   return db.transaction(() => {
     const deleted = statements.deleteAccount.run(userId).changes === 1;
@@ -3248,7 +3431,13 @@ function deleteEmailVerificationCode(userId) {
 }
 
 function upsertPendingRegistration(registration) {
-  return statements.upsertPendingRegistration.run(registration);
+  return statements.upsertPendingRegistration.run({
+    ...registration,
+    terms_accepted_at:
+      registration.terms_accepted_at ?? registration.privacy_policy_accepted_at ?? 0,
+    terms_version:
+      registration.terms_version || registration.privacy_policy_version || '',
+  });
 }
 
 function findPendingRegistrationByEmail(email) {
@@ -3336,6 +3525,10 @@ function completePendingRegistration(tokenHash, expectedCodeHash, now = Date.now
         registration.privacy_policy_accepted_at <= 0 ||
         typeof registration.privacy_policy_version !== 'string' ||
         !registration.privacy_policy_version ||
+        !Number.isSafeInteger(registration.terms_accepted_at) ||
+        registration.terms_accepted_at <= 0 ||
+        typeof registration.terms_version !== 'string' ||
+        !registration.terms_version ||
         registration.code_expires_at <= now ||
         registration.code_hash !== expectedCodeHash) return null;
     const userId = statements.insertVerifiedUser.run({
@@ -3347,6 +3540,8 @@ function completePendingRegistration(tokenHash, expectedCodeHash, now = Date.now
       age_confirmed_at: registration.age_confirmed_at,
       privacy_policy_accepted_at: registration.privacy_policy_accepted_at,
       privacy_policy_version: registration.privacy_policy_version,
+      terms_accepted_at: registration.terms_accepted_at,
+      terms_version: registration.terms_version,
     }).lastInsertRowid;
     statements.insertIdentity.run(userId, 'personal');
     if (statements.deletePendingRegistrationByFlowTokenHash.run(tokenHash).changes !== 1) {
@@ -3396,6 +3591,8 @@ function completeGoogleOnboarding(tokenHash, account, now = Date.now()) {
       google_subject: token.google_subject,
       age_confirmed_at: now,
       privacy_policy_accepted_at: now,
+      terms_accepted_at: now,
+      terms_version: account.terms_version || account.privacy_policy_version || '',
     }).lastInsertRowid;
     statements.insertIdentity.run(userId, 'personal');
     if (statements.deleteGoogleOnboardingToken.run(tokenHash).changes !== 1) {
@@ -3445,6 +3642,120 @@ function getAuthMethods(userId) {
   };
 }
 
+function grantAccountExport(userId, expiresAt) {
+  return statements.upsertAccountExportGrant.run({
+    user_id: userId,
+    expires_at: expiresAt,
+  }).changes;
+}
+
+function consumeAccountExportGrant(userId, now = Date.now()) {
+  const grant = statements.findAccountExportGrant.get(userId);
+  if (!grant) return false;
+  statements.deleteAccountExportGrant.run(userId);
+  return grant.expires_at > now;
+}
+
+// Returns only the account owner's own data with an explicit column
+// allowlist: never password hashes, Google subjects, tokens, or sessions,
+// and never other people's profile data (friends/blocks are usernames only).
+function buildAccountExport(userId) {
+  const user = statements.findOwnProfileForExport.get(userId);
+  if (!user) return null;
+  const creator = statements.findCreatorProfileByUserId.get(userId) || null;
+  let gear = null;
+  if (creator) {
+    try {
+      gear = JSON.parse(creator.gear || '[]');
+    } catch {
+      gear = creator.gear;
+    }
+  }
+  return {
+    exportedAt: new Date().toISOString(),
+    profile: {
+      id: user.id,
+      username: user.username,
+      email: user.email || null,
+      emailVerified: user.email_verified === 1,
+      displayName: user.spot || '',
+      phone: user.phone || '',
+      bio: user.bio || '',
+      role: user.role || null,
+      verified: user.verified === 1,
+      profilePhoto: user.profile_photo || '',
+      hourlyRate: user.hourly_rate ?? null,
+      createdAt: user.created_at,
+    },
+    creatorProfile: creator ? {
+      businessName: creator.business_name,
+      category: creator.category,
+      bio: creator.bio || '',
+      gear,
+      hourlyRate: creator.hourly_rate ?? null,
+      acceptBookings: creator.accept_bookings === 1,
+      messagePolicy: creator.message_policy || 'everyone',
+      createdAt: creator.created_at,
+    } : null,
+    posts: statements.listOwnPostsForExport.all(userId).map((post) => ({
+      id: post.id,
+      caption: post.caption,
+      preset: post.preset || '',
+      photoFileName: post.photo_filename,
+      createdAt: post.created_at,
+      removedAt: post.removed_at || null,
+    })),
+    comments: statements.listOwnCommentsForExport.all(userId).map((comment) => ({
+      id: comment.id,
+      postId: comment.post_id,
+      body: comment.body,
+      createdAt: comment.created_at,
+    })),
+    likes: statements.listOwnLikesForExport.all(userId).map((like) => ({
+      postId: like.post_id,
+      createdAt: like.created_at,
+    })),
+    bookings: statements.listBookingsForExport.all(userId, userId, userId).map((booking) => ({
+      id: booking.id,
+      role: booking.role,
+      eventDate: booking.event_date,
+      eventTime: booking.event_time,
+      details: booking.details,
+      status: booking.status,
+      completedAt: booking.completed_at || null,
+      createdAt: booking.created_at,
+    })),
+    friends: {
+      accepted: statements.listAcceptedFriendUsernamesForExport
+        .all(userId, userId, userId)
+        .map((row) => row.username),
+      pending: statements.listPendingFriendUsernamesForExport
+        .all(userId, userId, userId, userId)
+        .map((row) => ({ username: row.username, direction: row.direction })),
+    },
+    blocks: statements.listBlockedUsernamesForExport
+      .all(userId)
+      .map((row) => row.username),
+    notificationPreferences: getNotificationPreferences(userId),
+    consent: {
+      ageConfirmedAt: user.age_confirmed_at || null,
+      privacyPolicyVersion: user.privacy_policy_version || '',
+      privacyPolicyAcceptedAt: user.privacy_policy_accepted_at || null,
+      faceMatchOptIn: user.face_match_opt_in === 1,
+      creatorPhotoMatchingEnabled: user.allow_gemini === 1,
+      ...getAuthMethods(userId),
+    },
+    messagesSent: statements.listSentMessagesForExport.all(userId).map((message) => ({
+      id: message.id,
+      toUserId: message.to_user_id,
+      text: message.text,
+      imageUrl: message.image_url || null,
+      aiMatch: message.ai_match === 1,
+      createdAt: message.created_at,
+    })),
+  };
+}
+
 function getGoogleLinkDetails(userId) {
   const methods = statements.findGoogleLinkForUser.get(userId);
   if (!methods) return null;
@@ -3462,6 +3773,14 @@ function acceptPrivacyPolicy(userId, version, acceptedAt = Date.now()) {
     version,
     userId,
   ).changes;
+}
+
+function acceptLegal(userId, version, acceptedAt = Date.now()) {
+  return statements.setLegalAcceptance.run({
+    user_id: userId,
+    version,
+    accepted_at: acceptedAt,
+  }).changes;
 }
 
 function consumePasswordReset(tokenHash, passwordHash, now = Date.now()) {
@@ -3865,6 +4184,26 @@ function deleteOldModerationAudit(now = Date.now()) {
   return statements.deleteOldModerationAudit.run(cutoff).changes;
 }
 
+function deleteExpiredPasswordResetTokens(now = Date.now()) {
+  return statements.deleteExpiredPasswordResetTokens.run(now).changes;
+}
+
+function deleteExpiredEmailVerificationCodes(now = Date.now()) {
+  return statements.deleteExpiredEmailVerificationCodes.run(now).changes;
+}
+
+function pruneDeclinedFriendRequests(now = Date.now()) {
+  return statements.deleteExpiredDeclinedFriendRequests.run(
+    now - 7 * 24 * 60 * 60 * 1000,
+  ).changes;
+}
+
+try {
+  cleanupOldMigrationBackups();
+} catch (error) {
+  console.warn(`[DB] Migration backup cleanup failed: ${error instanceof Error ? error.name : 'Unknown error'}`);
+}
+
 module.exports = {
   db,
   databasePath,
@@ -3881,6 +4220,7 @@ module.exports = {
   getAuthMethods,
   getGoogleLinkDetails,
   acceptPrivacyPolicy,
+  acceptLegal,
   confirmUserAge,
   findByUsername,
   findByEmail,
@@ -3907,6 +4247,7 @@ module.exports = {
   hasAcceptedBookingBetween,
   hasFutureAcceptedBooking,
   listOwnedFilesForAccount,
+  listRegisteredFileNames,
   deleteAccount,
   upsertPasswordResetToken,
   deletePasswordResetTokenByHash,
@@ -4029,4 +4370,11 @@ module.exports = {
   listExpiredRemovedPostFiles,
   markRemovedPostFilePurged,
   deleteOldModerationAudit,
+  deleteExpiredPasswordResetTokens,
+  deleteExpiredEmailVerificationCodes,
+  pruneDeclinedFriendRequests,
+  cleanupOldMigrationBackups,
+  grantAccountExport,
+  consumeAccountExportGrant,
+  buildAccountExport,
 };

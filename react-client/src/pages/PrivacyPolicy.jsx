@@ -37,11 +37,11 @@ export default function PrivacyPolicy() {
         <header className="settings-header">
           <button
             aria-label="Back to Settings"
-            className="settings-header__back"
+            className="settings-header__back settings-header__back--label"
             onClick={() => navigate('/settings')}
             type="button"
           >
-            ‹
+            {'‹ Back'}
           </button>
           <div>
             <p className="settings-header__eyebrow">THEUNIGALLERY</p>

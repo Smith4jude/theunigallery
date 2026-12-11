@@ -19,6 +19,9 @@ export default function BottomSheet({
   }, [onClose])
 
   useEffect(() => {
+    const previouslyFocused = document.activeElement
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
     closeRef.current?.focus()
 
     function handleKeyDown(event) {
@@ -46,7 +49,13 @@ export default function BottomSheet({
     }
 
     window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+      document.body.style.overflow = previousOverflow
+      if (previouslyFocused instanceof HTMLElement) {
+        previouslyFocused.focus()
+      }
+    }
   }, [])
 
   const root = document.querySelector('.map-screen') || document.body

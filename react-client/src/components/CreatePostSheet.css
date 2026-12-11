@@ -25,8 +25,8 @@
 
 .create-post-sheet__tabs button.is-active,
 .create-post-form__presets button.is-active {
-  background: #18181b;
-  color: #fff;
+  background: #ff6b00;
+  color: #111;
 }
 
 .create-post-sheet .bottom-sheet__eyebrow {
@@ -73,12 +73,16 @@
 .create-post-form__preview {
   position: relative;
   display: grid;
-  min-height: 220px;
+  min-height: 180px;
   place-items: center;
   overflow: hidden;
   border: 1px dashed #d4d4d8;
   border-radius: 18px;
   background: #f4f4f5;
+}
+
+.create-post-form__preview:has(> div) {
+  min-height: 120px;
 }
 
 .create-post-form__preview > img {
@@ -93,13 +97,18 @@
   display: grid;
   justify-items: center;
   gap: 5px;
-  color: #71717a;
+  color: #52525b;
 }
 
 .create-post-form__preview > div > span {
+  display: grid;
+  place-items: center;
   color: #ff6b00;
-  font-size: 36px;
-  font-weight: 400;
+}
+
+.create-post-form__preview > div > span svg {
+  width: 32px;
+  height: 32px;
 }
 
 .create-post-form__preview small {
@@ -143,6 +152,13 @@
   overflow-x: auto;
   padding: 0 2px 3px;
   scrollbar-width: none;
+  scroll-snap-type: x proximity;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+
+.create-post-form__presets button {
+  scroll-snap-align: start;
 }
 
 .create-post-form__presets > div::-webkit-scrollbar {
@@ -200,5 +216,53 @@
 }
 
 .create-post-sheet button:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.95);
+}
+
+/* Dark sheet surface matching the app chrome; light controls inside the
+   form (text inputs, upload button) keep their own light backgrounds. */
+.create-post-sheet {
+  background: var(--uni-surface);
+  color: var(--uni-text);
+}
+
+.create-post-sheet .bottom-sheet__handle {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.create-post-sheet .bottom-sheet__eyebrow {
+  color: #ffb36b;
+}
+
+.create-post-sheet .bottom-sheet__close {
+  background: var(--uni-surface-raised);
+  color: #fff;
+}
+
+.create-post-sheet__tabs {
+  background: var(--uni-surface-raised);
+}
+
+.create-post-sheet__tabs button:not(.is-active),
+.create-post-sheet .create-post-form__presets button:not(.is-active),
+.create-post-sheet .create-post-form__option-actions button:not(:disabled) {
+  color: #d4d4d8;
+}
+
+.create-post-sheet .create-post-form > label,
+.create-post-sheet .create-post-form__presets legend {
+  color: var(--uni-text);
+}
+
+.create-post-sheet .create-post-form__preview {
+  border-color: rgba(255, 255, 255, 0.32);
+  background: var(--uni-surface-raised);
+}
+
+.create-post-sheet .create-post-form__preview > div {
+  color: #d4d4d8;
+}
+
+.create-post-sheet__error {
+  color: #fca5a5;
 }

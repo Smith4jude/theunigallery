@@ -52,7 +52,7 @@ export async function requestGoogleAuthorizationCode(purpose) {
     try {
       const client = google.accounts.oauth2.initCodeClient({
         client_id: clientId,
-        scope: 'openid email profile',
+        scope: 'openid email',
         ux_mode: 'popup',
         ...(purpose === 'unlink' || purpose === 'delete' ? { prompt: 'select_account' } : {}),
         state,

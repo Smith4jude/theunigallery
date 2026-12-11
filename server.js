@@ -23,6 +23,7 @@ const {
   verifyGoogleAuthorizationCode,
 } = require('./google-auth');
 const sharp = require('sharp');
+const { geminiBillingBlock } = require('./gemini-policy');
 const db = require('./db');
 const { resetCreatorLocationForPersonalSwitch } = require('./creator-location-switch');
 const {
@@ -94,7 +95,8 @@ const GOOGLE_ONBOARDING_TTL_MS = 10 * 60 * 1000;
 const GOOGLE_AUTH_RATE_WINDOW_MS = 15 * 60 * 1000;
 const MAX_GOOGLE_AUTH_REQUESTS_PER_IP = 20;
 const MAX_GOOGLE_AUTH_REQUESTS_PER_ACCOUNT = 10;
-const PRIVACY_POLICY_VERSION = 'placeholder-v1';
+const LEGAL_VERSION = 'placeholder-v1';
+const PRIVACY_POLICY_VERSION = LEGAL_VERSION;
 const RADAR_FILTERS = new Set(['all', 'creators', 'friends']);
 const CONTENT_SECURITY_POLICY = [
   "default-src 'self'",
@@ -103,7 +105,7 @@ const CONTENT_SECURITY_POLICY = [
   "script-src 'self' https://accounts.google.com/gsi/client",
   "style-src 'self' https://accounts.google.com/gsi/style",
   "style-src-attr 'unsafe-inline'",
-  "img-src 'self' data: blob: https://*.tile.openstreetmap.org",
+  "img-src 'self' data: blob:",
   "font-src 'self' data:",
   "connect-src 'self' https://accounts.google.com/gsi/",
   "frame-src https://accounts.google.com/gsi/",
@@ -114,8 +116,15 @@ const PRIVACY_POLICY_GATE_EXEMPT_API_ROUTES = new Set([
   '/api/session',
   '/api/public-config',
   '/api/privacy/accept',
+  '/api/legal/accept',
   '/api/account/age-confirm',
 ]);
+
+function needsLegalAcceptance(user) {
+  return !user ||
+    user.privacy_policy_version !== PRIVACY_POLICY_VERSION ||
+    user.terms_version !== LEGAL_VERSION;
+}
 function normalizeIpAddress(address) {
   if (typeof address !== 'string') return null;
   const trimmed = address.trim().toLowerCase();
@@ -249,6 +258,11 @@ const MAX_PASSWORD_CHANGES_PER_HOUR = 5;
 const MAX_PASSWORD_CHANGES_PER_IP_PER_HOUR = 20;
 const MAX_ACCOUNT_DELETIONS_PER_HOUR = 3;
 const MAX_ACCOUNT_DELETIONS_PER_IP_PER_HOUR = 10;
+const ACCOUNT_EXPORT_RATE_WINDOW_MS = 24 * 60 * 60 * 1000;
+const MAX_ACCOUNT_EXPORTS_PER_DAY = 3;
+const MAX_POSTS_PER_HOUR = 10;
+const MAX_PORTFOLIO_UPLOADS_PER_HOUR = 10;
+const ACCOUNT_EXPORT_GRANT_TTL_MS = 5 * 60 * 1000;
 const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000;
 const PASSWORD_RESET_WINDOW_MS = 60 * 60 * 1000;
 const MAX_PASSWORD_RESET_REQUESTS_PER_HOUR = 5;
@@ -333,6 +347,9 @@ const passwordChangeUserRequestTimes = new Map();
 const passwordChangeIpRequestTimes = new Map();
 const accountDeletionUserRequestTimes = new Map();
 const accountDeletionIpRequestTimes = new Map();
+const accountExportUserRequestTimes = new Map();
+const postCreationUserRequestTimes = new Map();
+const portfolioUploadUserRequestTimes = new Map();
 const matchRequestTimes = new Map();
 const matchIpRequestTimes = new Map();
 const radarRequestTimes = new Map();
@@ -558,7 +575,8 @@ function toAccountUser(user) {
     emailVerified,
     ageConfirmed: Number.isSafeInteger(user.age_confirmed_at) &&
       user.age_confirmed_at > 0,
-    needsPrivacyAcceptance: user.privacy_policy_version !== PRIVACY_POLICY_VERSION,
+    needsPrivacyAcceptance: needsLegalAcceptance(user),
+    needsLegalAcceptance: needsLegalAcceptance(user),
     needsEmailVerification: !emailVerified,
     faceMatchOptIn: user.faceMatchOptIn === true ||
       user.face_match_opt_in === 1,
@@ -1104,6 +1122,7 @@ function nearbyRadarResults({
         isBlockedBetween,
         hasAcceptedFriendship: (firstId, secondId) =>
           db.hasAcceptedFriendship(firstId, secondId),
+        sessionId,
         now,
       });
   return { creators, students };
@@ -1217,8 +1236,8 @@ function requireSession(
     throw new HttpError(403, ACCOUNT_UNAVAILABLE_MESSAGE);
   }
   if (!allowUnacceptedPrivacyPolicy &&
-      req.session.user.privacy_policy_version !== PRIVACY_POLICY_VERSION) {
-    throw new HttpError(428, 'Accept the updated Privacy Policy to continue.');
+      needsLegalAcceptance(req.session.user)) {
+    throw new HttpError(428, 'Accept the updated Privacy Policy and Terms of Service to continue.');
   }
   if (!allowUnconfirmedAge &&
       (!Number.isSafeInteger(req.session.user.age_confirmed_at) ||
@@ -1232,7 +1251,7 @@ function getPostLoginRedirect(user) {
   if (!Number.isSafeInteger(user.age_confirmed_at) || user.age_confirmed_at <= 0) {
     return '/confirm-age';
   }
-  if (user.privacy_policy_version !== PRIVACY_POLICY_VERSION) {
+  if (needsLegalAcceptance(user)) {
     return '/accept-privacy';
   }
   if (user.role !== null) return '/home';
@@ -1309,40 +1328,52 @@ function removeUserFromLiveNetwork(userId) {
   broadcastRadarUpdates();
 }
 
-async function performAccountDeletion(user, res) {
-  if (db.hasFutureAcceptedBooking(user.id)) {
+async function deleteAccountForUser(userId) {
+  if (db.hasFutureAcceptedBooking(userId)) {
     throw new HttpError(409, 'Resolve your accepted future bookings before deleting your account.');
   }
-  const account = db.findById(user.id);
-  const ownedFiles = db.listOwnedFilesForAccount(user.id);
-  if (!db.deleteAccount(user.id)) {
-    throw new HttpError(409, 'Your account could not be deleted.');
+  const account = db.findById(userId);
+  if (!account) throw new HttpError(404, 'Account not found.');
+  const ownedFiles = db.listOwnedFilesForAccount(userId);
+  if (!db.deleteAccount(userId)) {
+    throw new HttpError(409, 'Account could not be deleted.');
   }
-  disconnectUserSockets(user.id);
-  removeAvailablePosition(user.id);
-  removeStudentPosition(user.id);
-  clearUserRadarSearches(user.id);
-  radarContinuationRequestTimes.delete(user.id);
-  const device = getDevice(user.id);
+  disconnectUserSockets(userId);
+  removeAvailablePosition(userId);
+  removeStudentPosition(userId);
+  clearUserRadarSearches(userId);
+  radarContinuationRequestTimes.delete(userId);
+  const device = getDevice(userId);
   if (device) {
     devices.splice(devices.indexOf(device), 1);
   }
   broadcastRadarUpdates();
   let filesDeleted = true;
+  let orphansDeleted = 0;
   try {
     await removeOwnedAccountFiles(ownedFiles);
   } catch (error) {
     filesDeleted = false;
-    console.error(`[ACCOUNT] Account ${user.id} was deleted, but some registered files remain:`, error);
+    console.error(`[ACCOUNT] Account ${userId} was deleted, but some registered files remain:`, error instanceof Error ? `${error.name}: ${error.message}` : 'Unknown error');
   }
-  clearSessionCookie(res);
+  try {
+    orphansDeleted = await removeOrphanedUploadFiles();
+  } catch (error) {
+    console.error(`[ACCOUNT] Account ${userId} was deleted, but orphaned uploads could not be cleaned up:`, error instanceof Error ? `${error.name}: ${error.message}` : 'Unknown error');
+  }
   const noticeSent = await sendAccountNotice(
     isEmailVerified(account) ? account.email : null,
     'Your TheUniGallery account was deleted',
     'Your TheUniGallery account has been deleted. If you did not request this, contact support.',
     'Account deletion',
   );
-  sendJSON(res, 200, { ok: true, filesDeleted, noticeSent });
+  return { filesDeleted, orphansDeleted, noticeSent };
+}
+
+async function performAccountDeletion(user, res) {
+  const { filesDeleted, orphansDeleted, noticeSent } = await deleteAccountForUser(user.id);
+  clearSessionCookie(res);
+  sendJSON(res, 200, { ok: true, filesDeleted, orphansDeleted, noticeSent });
 }
 
 function requireSameOriginMutation(req) {
@@ -1774,6 +1805,46 @@ async function removeOwnedAccountFiles(files) {
   }
 }
 
+const ORPHAN_UPLOAD_MIN_AGE_MS = 60 * 60 * 1000;
+
+function isManagedUploadFileName(fileName) {
+  return /^avatar_[0-9a-f-]{36}\.jpg$/i.test(fileName) ||
+    PORTFOLIO_FILENAME_PATTERN.test(fileName) ||
+    /^[0-9a-f-]{36}\.jpg$/i.test(fileName);
+}
+
+// Remove files that no account row references any more (for example, an
+// upload that was written to disk but whose database row was never created).
+// Only known upload-file names older than one hour are touched, so a file
+// that is still being written is never removed.
+async function removeOrphanedUploadFiles(now = Date.now()) {
+  const registered = new Set(db.listRegisteredFileNames());
+  let removed = 0;
+  for (const directory of [UPLOADS_DIR, POST_UPLOADS_DIR]) {
+    let entries;
+    try {
+      entries = await fs.promises.readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || !isManagedUploadFileName(entry.name)) continue;
+      if (registered.has(entry.name)) continue;
+      const filePath = path.join(directory, entry.name);
+      try {
+        const stat = await fs.promises.stat(filePath);
+        if (now - stat.mtimeMs < ORPHAN_UPLOAD_MIN_AGE_MS) continue;
+        await fs.promises.unlink(filePath);
+        removed += 1;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+  }
+  return removed;
+}
+
 function emailVerificationFailure(error) {
   if (error instanceof EmailServiceError) {
     const isDevelopment = process.env.NODE_ENV === 'development';
@@ -1949,6 +2020,8 @@ async function normalizeMatchImage(image) {
 }
 
 function geminiModel(options = {}) {
+  const billingBlock = geminiBillingBlock();
+  if (billingBlock) throw new Error(billingBlock);
   const baseUrl = process.env.GEMINI_API_BASE_URL;
   const ai = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
   // Per-model request options are the only ones the SDK honours for the base URL.
@@ -2284,6 +2357,11 @@ function createAiMatchMessage(photo, photographer, client) {
 
 async function runReferenceImageAutoMatch(photo, photographer, clients) {
   if (clients.length === 0 || !process.env.GEMINI_API_KEY) return;
+  const billingBlock = geminiBillingBlock();
+  if (billingBlock) {
+    console.info(`[AUTO-MATCH] Skipped ${photo.fileName}: ${billingBlock}`);
+    return;
+  }
   let photoJpeg;
   try {
     const image = await fs.promises.readFile(path.join(UPLOADS_DIR, photo.fileName));
@@ -2324,7 +2402,7 @@ async function runReferenceImageAutoMatch(photo, photographer, clients) {
         if (createAiMatchMessage(photo, photographer, client)) matched += 1;
       }
     } catch (error) {
-      console.error(`[AUTO-MATCH] Gemini check failed for client ${client.id}:`, error);
+      console.error(`[AUTO-MATCH] Gemini check failed for client ${client.id}:`, error instanceof Error ? `${error.name}: ${error.message}` : 'Unknown error');
     }
   }
   if (matched > 0) {
@@ -2380,11 +2458,24 @@ function createSession(res, user, remember) {
 
 function cleanupExpiredSessions() {
   try {
-    const count = db.deleteExpiredSessions(Date.now());
+    const now = Date.now();
+    const count = db.deleteExpiredSessions(now);
     if (count > 0) console.info(`[AUTH] Removed ${count} expired session(s).`);
-    db.deleteExpiredPendingRegistrations(Date.now());
+    db.deleteExpiredPendingRegistrations(now);
+    const resetTokens = db.deleteExpiredPasswordResetTokens(now);
+    if (resetTokens > 0) {
+      console.info(`[AUTH] Removed ${resetTokens} expired password reset token(s).`);
+    }
+    const verificationCodes = db.deleteExpiredEmailVerificationCodes(now);
+    if (verificationCodes > 0) {
+      console.info(`[AUTH] Removed ${verificationCodes} expired verification code(s).`);
+    }
+    const declinedRequests = db.pruneDeclinedFriendRequests(now);
+    if (declinedRequests > 0) {
+      console.info(`[FRIENDS] Removed ${declinedRequests} expired declined friend request(s).`);
+    }
   } catch (error) {
-    console.error('[AUTH] Could not clean expired sessions:', error);
+    console.error('[AUTH] Could not clean expired sessions:', error instanceof Error ? `${error.name}: ${error.message}` : 'Unknown error');
   }
 }
 
@@ -2395,6 +2486,9 @@ function cleanupRateLimitBuckets() {
     [loginIdentifierRequestTimes, RATE_WINDOW_MS],
     [registerRequestTimes, RATE_WINDOW_MS],
     [friendRequestUserTimes, FRIEND_REQUEST_RATE_WINDOW_MS],
+    [accountExportUserRequestTimes, ACCOUNT_EXPORT_RATE_WINDOW_MS],
+    [postCreationUserRequestTimes, ACCOUNT_SETTINGS_RATE_WINDOW_MS],
+    [portfolioUploadUserRequestTimes, ACCOUNT_SETTINGS_RATE_WINDOW_MS],
     [friendRequestIpTimes, FRIEND_REQUEST_RATE_WINDOW_MS],
     [googleAuthIpRequestTimes, GOOGLE_AUTH_RATE_WINDOW_MS],
     [googleAuthAccountRequestTimes, GOOGLE_AUTH_RATE_WINDOW_MS],
@@ -2595,21 +2689,22 @@ async function handleRequest(req, res) {
   }
 
   if (req.session &&
-      req.session.user.privacy_policy_version !== PRIVACY_POLICY_VERSION &&
+      needsLegalAcceptance(req.session.user) &&
       pathname.startsWith('/api/') &&
       !PRIVACY_POLICY_GATE_EXEMPT_API_ROUTES.has(pathname)) {
-    throw new HttpError(428, 'Accept the updated Privacy Policy to continue.');
+    throw new HttpError(428, 'Accept the updated Privacy Policy and Terms of Service to continue.');
   }
 
-  if (req.method === 'POST' && pathname === '/api/privacy/accept') {
+  if (req.method === 'POST' &&
+      (pathname === '/api/privacy/accept' || pathname === '/api/legal/accept')) {
     requireSameOriginMutation(req);
     const user = requireSession(req, true, true);
     const body = await readJSON(req);
     if (body.accepted !== true) {
-      throw new HttpError(400, 'Acknowledge the current Privacy Policy to continue.');
+      throw new HttpError(400, 'Acknowledge the current Privacy Policy and Terms of Service to continue.');
     }
-    if (db.acceptPrivacyPolicy(user.id, PRIVACY_POLICY_VERSION, Date.now()) !== 1) {
-      throw new HttpError(409, 'The Privacy Policy acceptance could not be saved.');
+    if (db.acceptLegal(user.id, LEGAL_VERSION, Date.now()) !== 1) {
+      throw new HttpError(409, 'Your acceptance could not be saved.');
     }
     const updatedSession = db.findSession(req.session.id);
     if (!updatedSession) throw new HttpError(401, 'Please log in to continue');
@@ -2640,7 +2735,17 @@ async function handleRequest(req, res) {
     if (!filter) {
       throw new HttpError(400, 'Choose all, creators, or friends for the nearby filter.');
     }
-    const { lat, lng } = parseCoordinates(body.latitude, body.longitude);
+    // Caller-supplied coordinates are ignored: search from the server's last
+    // validated position (socket or REST-published, speed-checked on entry).
+    const lastPosition = lastKnownPositionForUser(user.id);
+    if (!lastPosition ||
+        !Number.isFinite(lastPosition.lat) ||
+        !Number.isFinite(lastPosition.lng) ||
+        !Number.isFinite(lastPosition.updatedAt) ||
+        Date.now() - lastPosition.updatedAt > LOCATION_TTL_MS) {
+      throw new HttpError(409, 'LOCATION_REQUIRED: Share your location to search nearby.');
+    }
+    const { lat, lng } = lastPosition;
     const start = body.start === undefined ? 50 : Number(body.start);
     const max = body.max === undefined ? 200 : Number(body.max);
     if (start !== 50 || max !== 200) {
@@ -2751,13 +2856,16 @@ async function handleRequest(req, res) {
         hasAcceptedFutureBooking: futureBooking,
         willDelete: [
           'Your account and profile identities',
-          'Your posts, messages, and registered photo uploads',
+          'Your posts and registered photo uploads',
+          'Messages you sent — they are removed for the people who received them',
           'Your saved face data and active sessions',
         ],
         retainedEvidence:
           'Account deletion does not delete copied report evidence. Open reports are retained for up to 12 months, dismissed reports for 30 days, and other resolved reports for 90 days.',
         fileScope:
-          'Only files still registered to your account are included; older untracked files may remain.',
+          'Photo files still registered to your account are deleted. Files that were never registered to any account (for example, an interrupted upload) are not linked to you; unregistered leftover uploads older than an hour are removed at the same time.',
+        backups:
+          'Copies may remain in backups until they expire: nightly backups keep the newest 14 snapshots, and pre-migration .bak copies are deleted after 90 days. These figures are placeholders until the final retention periods are published in the Privacy Policy.',
       });
       return;
     }
@@ -2772,7 +2880,7 @@ async function handleRequest(req, res) {
         redirect(res, '/confirm-age');
         return;
       }
-      if (req.session.user.privacy_policy_version !== PRIVACY_POLICY_VERSION) {
+      if (needsLegalAcceptance(req.session.user)) {
         redirect(res, '/accept-privacy');
         return;
       }
@@ -2833,7 +2941,7 @@ async function handleRequest(req, res) {
     if ([
       '/', '/index.html', '/login', '/register', '/forgot-password',
       '/reset-password', '/add-email', '/verify-email', '/who-are-you', '/role-select',
-      '/home', '/first-post', '/creator-setup', '/settings', '/privacy-policy',
+      '/home', '/first-post', '/creator-setup', '/settings', '/privacy-policy', '/terms-of-service',
       '/accept-privacy', '/friends',
       '/google-onboarding', '/client', '/photographer',
     ].includes(pathname)) {
@@ -3437,12 +3545,12 @@ async function handleRequest(req, res) {
     requireSameOriginMutation(req);
     googleOAuthConfiguration();
     const body = await readJSON(req);
-    if (!['login', 'link', 'unlink', 'delete'].includes(body.purpose)) {
+    if (!['login', 'link', 'unlink', 'delete', 'export', 'set-password'].includes(body.purpose)) {
       throw new HttpError(400, 'Google sign-in purpose is invalid.');
     }
 
     let user = null;
-    if (['link', 'unlink', 'delete'].includes(body.purpose)) {
+    if (['link', 'unlink', 'delete', 'export', 'set-password'].includes(body.purpose)) {
       user = requireVerifiedEmail(requireSession(req));
       const methods = db.getAuthMethods(user.id);
       if (body.purpose === 'link' && !user.email) {
@@ -3456,6 +3564,15 @@ async function handleRequest(req, res) {
       }
       if (body.purpose === 'delete' && !methods.googleLinked) {
         throw new HttpError(409, 'This account does not use Google sign-in.');
+      }
+      if (body.purpose === 'export' && !methods.googleLinked) {
+        throw new HttpError(409, 'This account does not use Google sign-in.');
+      }
+      if (body.purpose === 'set-password' && !methods.googleLinked) {
+        throw new HttpError(409, 'Link Google sign-in before setting a password.');
+      }
+      if (body.purpose === 'set-password' && methods.passwordLoginEnabled) {
+        throw new HttpError(409, 'Password login is already enabled for this account.');
       }
       enforceGoogleAuthRateLimit(req, user.id);
     } else {
@@ -3510,7 +3627,9 @@ async function handleRequest(req, res) {
     let actionMethods = null;
     if (googleState.purpose === 'link' ||
         googleState.purpose === 'unlink' ||
-        googleState.purpose === 'delete') {
+        googleState.purpose === 'delete' ||
+        googleState.purpose === 'export' ||
+        googleState.purpose === 'set-password') {
       actionUser = requireVerifiedEmail(requireSession(req));
       if (actionUser.id !== googleState.user_id) {
         throw new HttpError(403, 'Google account changes must be completed by the account that started them.');
@@ -3590,6 +3709,46 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (googleState.purpose === 'export') {
+      const linkDetails = db.getGoogleLinkDetails(actionUser.id);
+      if (!linkDetails?.googleSubject ||
+          linkDetails.googleSubject !== googleIdentity.subject) {
+        throw new HttpError(401, 'Could not verify account credentials. Please retry.');
+      }
+      db.grantAccountExport(
+        actionUser.id,
+        Date.now() + ACCOUNT_EXPORT_GRANT_TTL_MS,
+      );
+      sendJSON(res, 200, { ok: true, exportAuthorized: true });
+      return;
+    }
+
+    if (googleState.purpose === 'set-password') {
+      const linkDetails = db.getGoogleLinkDetails(actionUser.id);
+      if (!linkDetails?.googleSubject ||
+          linkDetails.googleSubject !== googleIdentity.subject) {
+        throw new HttpError(401, 'Could not verify account credentials. Please retry.');
+      }
+      if (linkDetails.passwordLoginEnabled) {
+        throw new HttpError(409, 'Password login is already enabled for this account.');
+      }
+      if (typeof body.newPassword !== 'string' ||
+          body.newPassword.length < 8 || body.newPassword.length > 128) {
+        throw new HttpError(400, 'Choose a password between 8 and 128 characters.');
+      }
+      const passwordHash = await hashPassword(body.newPassword);
+      endOtherAccountSessions(actionUser.id, req.session.id);
+      if (!db.updatePasswordAndDeleteOtherSessions(
+        actionUser.id,
+        req.session.id,
+        passwordHash,
+      )) {
+        throw new HttpError(409, 'Your password could not be set.');
+      }
+      sendJSON(res, 200, { ok: true, passwordLoginEnabled: true });
+      return;
+    }
+
     if (googleState.purpose === 'delete') {
       if (body.confirmed !== true) {
         throw new HttpError(400, 'Confirm account deletion to continue.');
@@ -3663,8 +3822,8 @@ async function handleRequest(req, res) {
     if (body.ageConsent !== true) {
       throw new HttpError(400, 'Confirm that you are 18 or older to create an account.');
     }
-    if (body.privacyAccepted !== true) {
-      throw new HttpError(400, 'Acknowledge the Privacy Policy to create an account.');
+    if (body.termsAccepted !== true && body.privacyAccepted !== true) {
+      throw new HttpError(400, 'Agree to the Terms of Service and Privacy Policy to create an account.');
     }
     if (body.role !== undefined) {
       throw new HttpError(400, 'Choose your role after creating your account.');
@@ -3695,6 +3854,7 @@ async function handleRequest(req, res) {
         spot: displayName,
         password_hash: passwordHash,
         privacy_policy_version: PRIVACY_POLICY_VERSION,
+        terms_version: LEGAL_VERSION,
       }, timestamp);
     } catch (error) {
       if (error.code === 'SQLITE_CONSTRAINT_UNIQUE') {
@@ -3760,8 +3920,8 @@ async function handleRequest(req, res) {
     if (body.ageConsent !== true) {
       throw new HttpError(400, 'Confirm that you are 18 or older to create an account.');
     }
-    if (body.privacyAccepted !== true) {
-      throw new HttpError(400, 'Acknowledge the Privacy Policy to create an account.');
+    if (body.termsAccepted !== true && body.privacyAccepted !== true) {
+      throw new HttpError(400, 'Agree to the Terms of Service and Privacy Policy to create an account.');
     }
     const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
     const email = normalizeEmail(body.email);
@@ -3808,6 +3968,8 @@ async function handleRequest(req, res) {
         age_confirmed_at: timestamp,
         privacy_policy_accepted_at: timestamp,
         privacy_policy_version: PRIVACY_POLICY_VERSION,
+        terms_accepted_at: timestamp,
+        terms_version: LEGAL_VERSION,
         code_hash: null,
         salt: null,
         code_expires_at: null,
@@ -4468,6 +4630,36 @@ async function handleRequest(req, res) {
     return;
   }
 
+  const adminCloseUnderageMatch = pathname.match(
+    /^\/admin\/users\/([0-9]+)\/close-underage$/,
+  );
+  if (req.method === 'POST' && adminCloseUnderageMatch) {
+    const admin = requireAdminAccess(req, '/admin/users/close-underage', true);
+    requireSameOriginAdminMutation(req);
+    const body = await readJSON(req);
+    if (body.confirmed !== true) {
+      throw new HttpError(400, 'Confirm this moderation action before continuing.');
+    }
+    const targetId = Number(adminCloseUnderageMatch[1]);
+    const targetUser = isValidId(targetId) ? db.findById(targetId) : null;
+    if (!targetUser) throw new HttpError(404, 'User not found.');
+    if (targetUser.role === 'admin') {
+      throw new HttpError(403, 'Admin accounts cannot be closed this way.');
+    }
+    const { filesDeleted, orphansDeleted, noticeSent } = await deleteAccountForUser(targetId);
+    db.insertModerationAudit({
+      admin_id: admin.id,
+      report_id: null,
+      action: 'account.close_underage',
+      target_type: 'account',
+      target_id: String(targetId),
+      reason: 'Account closed: confirmed under 18.',
+      created_at: Date.now(),
+    });
+    sendJSON(res, 200, { ok: true, filesDeleted, orphansDeleted, noticeSent });
+    return;
+  }
+
   const adminReportActionMatch = pathname.match(
     /^\/admin\/reports\/([0-9]+)\/action$/,
   );
@@ -4954,6 +5146,53 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (pathname === '/api/account/export') {
+      requireSameOriginMutation(req);
+      const exportUser = requireSession(req);
+      if (!takeRateLimit(
+        accountExportUserRequestTimes,
+        exportUser.id,
+        MAX_ACCOUNT_EXPORTS_PER_DAY,
+        ACCOUNT_EXPORT_RATE_WINDOW_MS,
+      )) {
+        throw new HttpError(429, 'Too many data exports. Try again tomorrow.');
+      }
+      // The password travels only in this JSON body: never a header or URL,
+      // and the body is never logged.
+      const exportBody = await readJSON(req, 16 * 1024);
+      let authorized = db.consumeAccountExportGrant(exportUser.id, Date.now());
+      if (!authorized) {
+        const methods = db.getAuthMethods(exportUser.id);
+        const suppliedPassword = typeof exportBody?.password === 'string'
+          ? exportBody.password
+          : null;
+        const passwordHash = methods.passwordLoginEnabled
+          ? db.findPasswordHash(exportUser.id)
+          : null;
+        authorized = Boolean(passwordHash &&
+          suppliedPassword !== null &&
+          suppliedPassword.length >= 1 &&
+          suppliedPassword.length <= 128 &&
+          await verifyPassword(suppliedPassword, passwordHash));
+      }
+      if (!authorized) {
+        throw new HttpError(
+          401,
+          'Confirm your password or your linked Google account to download your data.',
+        );
+      }
+      const exportData = db.buildAccountExport(exportUser.id);
+      if (!exportData) throw new HttpError(404, 'Your account could not be loaded.');
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="theunigallery-account-export.json"',
+        'Cache-Control': 'no-store',
+        'Pragma': 'no-cache',
+      });
+      res.end(JSON.stringify(exportData));
+      return;
+    }
+
     if (pathname === '/api/settings/password') {
       requireSameOriginMutation(req);
       const ip = requestIp(req);
@@ -5314,6 +5553,14 @@ async function handleRequest(req, res) {
           !['personal', 'creator'].includes(user.activeIdentityType)) {
         throw new HttpError(403, 'Choose a profile identity before posting.');
       }
+      if (!takeRateLimit(
+        postCreationUserRequestTimes,
+        user.id,
+        MAX_POSTS_PER_HOUR,
+        ACCOUNT_SETTINGS_RATE_WINDOW_MS,
+      )) {
+        throw new HttpError(429, 'Too many posts. Try again later.');
+      }
       if (typeof body.photo !== 'string') {
         throw new HttpError(400, 'A post photo is required');
       }
@@ -5575,7 +5822,8 @@ async function handleRequest(req, res) {
     if (pathname === '/remove-face') {
       requireSameOriginMutation(req);
       const client = requirePersonalIdentity(req);
-      if (db.setFaceMatchOptIn(client.id, false) !== 1) {
+      if (db.setFaceMatchOptIn(client.id, false) !== 1 ||
+          db.setReferenceImage(client.id, '') !== 1) {
         throw new HttpError(404, 'Your saved reference image could not be deleted.');
       }
       sendJSON(res, 200, {
@@ -5587,6 +5835,7 @@ async function handleRequest(req, res) {
     }
 
     if (pathname === '/chat-upload') {
+      requireSameOriginMutation(req);
       const client = requireMemberIdentity(req);
       if (!takeRateLimit(
         chatUploadRequestTimes,
@@ -5596,23 +5845,21 @@ async function handleRequest(req, res) {
       )) {
         throw new HttpError(429, 'Too many photo uploads. Please try again later.');
       }
-      const body = await readJSON(req, MAX_JSON_BYTES);
+      const body = await readJSON(req, MAX_PORTFOLIO_REQUEST_BYTES);
       if (typeof body.image !== 'string') throw new HttpError(400, 'image is required');
-      const match = body.image.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/);
-      if (!match || match[1].length % 4 === 1) {
-        throw new HttpError(400, 'A Base64 JPEG image is required');
-      }
-      const imageData = Buffer.from(match[1], 'base64');
-      const validJpeg = imageData.length >= 4 &&
-        imageData[0] === 0xff && imageData[1] === 0xd8 &&
-        imageData[imageData.length - 2] === 0xff &&
-        imageData[imageData.length - 1] === 0xd9;
-      if (!validJpeg) throw new HttpError(400, 'Image data is not a valid JPEG');
-      if (imageData.length > MAX_IMAGE_BYTES) {
-        throw new HttpError(413, 'Image must be 50 MB or smaller');
+      // Re-encode through Sharp (10MB decode cap, 40MP pixel limit): strips
+      // EXIF/GPS metadata and guarantees a clean JPEG on disk.
+      let normalizedImage;
+      try {
+        normalizedImage = await normalizePortfolioImage(body.image);
+      } catch (error) {
+        if (error instanceof ImageUploadError) {
+          throw new HttpError(error.status, error.message);
+        }
+        throw error;
       }
 
-      const fileName = await saveJpegUpload(imageData);
+      const fileName = await saveJpegUpload(normalizedImage);
       try {
         db.insertChatUpload({
           file_name: fileName,
@@ -5628,7 +5875,16 @@ async function handleRequest(req, res) {
     }
 
     if (pathname === '/upload') {
+      requireSameOriginMutation(req);
       const creatorUser = requireActiveCreator(req);
+      if (!takeRateLimit(
+        portfolioUploadUserRequestTimes,
+        creatorUser.id,
+        MAX_PORTFOLIO_UPLOADS_PER_HOUR,
+        ACCOUNT_SETTINGS_RATE_WINDOW_MS,
+      )) {
+        throw new HttpError(429, 'Too many photo uploads. Try again later.');
+      }
       const body = await readJSON(req, MAX_PORTFOLIO_REQUEST_BYTES);
       const photographer = ensureDevice(creatorUser.id);
       if (!photographer.creatorProfileId) {
@@ -5764,6 +6020,8 @@ async function handleRequest(req, res) {
       if (!process.env.GEMINI_API_KEY) {
         throw new HttpError(503, 'Photo matching is not configured. Set GEMINI_API_KEY on the server.');
       }
+      const billingBlock = geminiBillingBlock();
+      if (billingBlock) throw new HttpError(503, billingBlock);
 
       const now = Date.now();
       const userRequests = (matchRequestTimes.get(clientId) || [])
@@ -5822,7 +6080,7 @@ async function handleRequest(req, res) {
         try {
           generated = await model.generateContent(parts);
         } catch (error) {
-          console.error('[MATCH] Gemini request failed:', error);
+          console.error('[MATCH] Gemini request failed:', error instanceof Error ? `${error.name}: ${error.message}` : 'Unknown error');
           throw new HttpError(502, 'Gemini photo matching failed. Please try again later.');
         }
         matches.push(...parseGeminiMatches(generated.response.text(), allowedNames));
@@ -6104,7 +6362,7 @@ const server = http.createServer((req, res) => {
       sendJSON(res, error.status, { ok: false, error: error.message });
       return;
     }
-    console.error('[SERVER] Request failed:', error);
+    console.error('[SERVER] Request failed:', error instanceof Error ? `${error.name}: ${error.message}` : 'Unknown error');
     sendJSON(res, 500, { ok: false, error: 'Internal server error' });
   });
 });
@@ -6127,7 +6385,7 @@ io.use(createSocketAuthMiddleware({
   sessionCookie: SESSION_COOKIE,
   findSession: (sessionId) => {
     const session = db.findSession(sessionId);
-    return session?.user.privacy_policy_version === PRIVACY_POLICY_VERSION
+    return session && !needsLegalAcceptance(session.user)
       ? session
       : null;
   },

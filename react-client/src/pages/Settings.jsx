@@ -190,6 +190,47 @@ export default function Settings() {
     }
   }
 
+  async function downloadMyData() {
+    setActionError('')
+    setActionNotice('')
+    setPendingAction('export')
+    try {
+      let exportPassword = null
+      if (settings?.passwordLoginEnabled) {
+        exportPassword = window.prompt('Enter your password to download your data')
+        if (!exportPassword) return
+      } else {
+        const { code, state } = await requestGoogleAuthorizationCode('export')
+        await completeGoogleAuthorization({ code, state })
+      }
+      const response = await fetch('/api/account/export', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(exportPassword ? { password: exportPassword } : {}),
+      })
+      if (!response.ok) {
+        const data = await response.json().catch(() => null)
+        throw new Error(data?.error || 'Could not download your data.')
+      }
+      const blob = await response.blob()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'theunigallery-account-export.json'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+      setActionNotice('Your data download has started.')
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not download your data.'))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
   async function updateMessagePolicy(event) {
     const messagePolicy = event.currentTarget.value
     setActionError('')
@@ -313,6 +354,33 @@ export default function Settings() {
     }
   }
 
+  async function setPasswordWithGoogle(event) {
+    event.preventDefault()
+    setActionError('')
+    setActionNotice('')
+    if (newPassword !== confirmNewPassword) {
+      setActionError('The new passwords do not match.')
+      return
+    }
+    setGoogleActionBusy(true)
+    try {
+      const authorization = await requestGoogleAuthorizationCode('set-password')
+      await completeGoogleAuthorization({
+        ...authorization,
+        newPassword,
+      })
+      setNewPassword('')
+      setConfirmNewPassword('')
+      setSettings((current) => ({ ...current, passwordLoginEnabled: true }))
+      await refreshSession()
+      setActionNotice('Password set. Other sessions were signed out.')
+    } catch (error) {
+      setGoogleActionError(getErrorMessage(error, 'Could not set your password.'))
+    } finally {
+      setGoogleActionBusy(false)
+    }
+  }
+
   async function deleteAccount(event) {
     event.preventDefault()
     setActionError('')
@@ -373,11 +441,11 @@ export default function Settings() {
         <header className="settings-header">
           <button
             aria-label={view === 'account' ? 'Back to home' : 'Back to settings'}
-            className="settings-header__back"
+            className="settings-header__back settings-header__back--label"
             onClick={() => view === 'account' ? navigate('/home') : openSection('account')}
             type="button"
           >
-            ‹
+            {'‹ Back'}
           </button>
           <div>
             <p className="settings-header__eyebrow">THEUNIGALLERY</p>
@@ -525,9 +593,46 @@ export default function Settings() {
                         </button>
                       )}
                     {settings.googleLinked && !settings.passwordLoginEnabled && (
-                      <Link className="settings-link-pill" to="/forgot-password">
-                        Set password
-                      </Link>
+                      <form
+                        className="settings-form"
+                        onSubmit={(submitEvent) => void setPasswordWithGoogle(submitEvent)}
+                      >
+                        <p className="settings-help">
+                          Confirm with Google, then choose a password for this account.
+                          Other sessions will be signed out.
+                        </p>
+                        <label>
+                          <span>New password</span>
+                          <input
+                            autoComplete="new-password"
+                            maxLength={128}
+                            minLength={8}
+                            onChange={(event) => setNewPassword(event.target.value)}
+                            required
+                            type="password"
+                            value={newPassword}
+                          />
+                        </label>
+                        <label>
+                          <span>Confirm new password</span>
+                          <input
+                            autoComplete="new-password"
+                            maxLength={128}
+                            minLength={8}
+                            onChange={(event) => setConfirmNewPassword(event.target.value)}
+                            required
+                            type="password"
+                            value={confirmNewPassword}
+                          />
+                        </label>
+                        <button
+                          className="settings-pill"
+                          disabled={googleActionBusy}
+                          type="submit"
+                        >
+                          {googleActionBusy ? 'CONFIRMING…' : 'CONFIRM WITH GOOGLE AND SET PASSWORD'}
+                        </button>
+                      </form>
                     )}
                   </div>
                   {googleActionError && (
@@ -734,6 +839,21 @@ export default function Settings() {
 
                 <section className="settings-card" aria-labelledby="settings-legal-title">
                   <p className="settings-card__eyebrow" id="settings-legal-title">LEGAL AND ABOUT</p>
+                  <Link className="settings-link-row" to="/terms-of-service">
+                    Terms of Service <span aria-hidden="true">›</span>
+                  </Link>
+                  <Link className="settings-link-row" to="/privacy-policy">
+                    Privacy Policy <span aria-hidden="true">›</span>
+                  </Link>
+                  <button
+                    className="settings-link-row"
+                    disabled={pendingAction === 'export'}
+                    onClick={() => void downloadMyData()}
+                    type="button"
+                  >
+                    {pendingAction === 'export' ? 'Preparing download…' : 'Download my data'}
+                    <span aria-hidden="true">›</span>
+                  </button>
                   {showSupport && (
                     <a className="settings-link-row" href={`mailto:${settings.supportEmail}`}>
                       Contact support <span aria-hidden="true">›</span>
@@ -780,6 +900,9 @@ export default function Settings() {
                     )}
                     {deletionSummary.fileScope && (
                       <p className="settings-delete-note">{deletionSummary.fileScope}</p>
+                    )}
+                    {deletionSummary.backups && (
+                      <p className="settings-delete-note">{deletionSummary.backups}</p>
                     )}
                     {deletionSummary.hasAcceptedFutureBooking && (
                       <p className="settings-delete-warning" role="alert">

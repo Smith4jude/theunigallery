@@ -71,12 +71,13 @@ function insertAccount(database, {
   const userId = Number(database.prepare(`
     INSERT INTO users (
       username, email, email_verified, age_confirmed_at,
-      privacy_policy_accepted_at, privacy_policy_version,
+      privacy_policy_accepted_at, privacy_policy_version, terms_accepted_at, terms_version,
       password_hash, role, spot, phone
-    ) VALUES (?, ?, 1, ?, ?, 'placeholder-v1', ?, ?, ?, '')
+    ) VALUES (?, ?, 1, ?, ?, 'placeholder-v1', ?, 'placeholder-v1', ?, ?, ?, '')
   `).run(
     username,
     `${username}@example.test`,
+    Date.now(),
     Date.now(),
     Date.now(),
     passwordHash,
@@ -517,7 +518,23 @@ test('Settings endpoints enforce preferences, blocks, privacy, and account delet
       cookie: otherStudent.cookie,
     });
     assert.equal(deletionSummary.status, 200);
-    assert.match((await readJson(deletionSummary)).retainedEvidence, /90 days/);
+    const deletionSummaryBody = await readJson(deletionSummary);
+    assert.match(deletionSummaryBody.retainedEvidence, /90 days/);
+    assert.match(deletionSummaryBody.fileScope, /never registered/);
+    assert.doesNotMatch(deletionSummaryBody.fileScope, /untracked/);
+    assert.match(deletionSummaryBody.backups, /14/);
+    assert.match(deletionSummaryBody.backups, /90 days/);
+    assert.ok(deletionSummaryBody.willDelete.some(
+      (item) => /Messages you sent/.test(item),
+    ));
+    const orphanName = 'avatar_11111111-1111-4111-8111-111111111111.jpg';
+    const orphanPath = path.join(uploadsDirectory, orphanName);
+    fs.writeFileSync(orphanPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    fs.utimesSync(orphanPath, twoHoursAgo, twoHoursAgo);
+    const recentName = 'avatar_22222222-2222-4222-8222-222222222222.jpg';
+    const recentPath = path.join(uploadsDirectory, recentName);
+    fs.writeFileSync(recentPath, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
     const deleteResponse = await request(url, '/api/account/delete', {
       method: 'POST',
       body: { confirmed: true, password: 'valid-password-123' },
@@ -525,6 +542,9 @@ test('Settings endpoints enforce preferences, blocks, privacy, and account delet
     });
     assert.equal(deleteResponse.status, 200, await readText(deleteResponse));
     assert.match(deleteResponse.headers.get('set-cookie') || '', /Max-Age=0/);
+    assert.equal(fs.existsSync(orphanPath), false);
+    assert.equal(fs.existsSync(recentPath), true);
+    fs.rmSync(recentPath, { force: true });
     assert.equal(database.prepare(
       'SELECT 1 FROM users WHERE id = ?',
     ).get(otherStudent.userId), undefined);

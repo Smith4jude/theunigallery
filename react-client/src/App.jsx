@@ -18,6 +18,7 @@ import VerifyEmail from './pages/VerifyEmail.jsx'
 import CreatorSetup from './pages/CreatorSetup.jsx'
 import Settings from './pages/Settings.jsx'
 import PrivacyPolicy from './pages/PrivacyPolicy.jsx'
+import TermsOfService from './pages/TermsOfService.jsx'
 import GoogleOnboarding from './pages/GoogleOnboarding.jsx'
 import PrivacyAcceptance from './pages/PrivacyAcceptance.jsx'
 import Friends from './pages/Friends.jsx'
@@ -44,6 +45,7 @@ function AppRoutes() {
       '/settings': 'TheUniGallery — Settings',
       '/friends': 'TheUniGallery — Friends',
       '/privacy-policy': 'TheUniGallery — Privacy Policy',
+      '/terms-of-service': 'TheUniGallery — Terms of Service',
     }
     document.title = titles[pathname] || 'TheUniGallery'
   }, [pathname])
@@ -54,6 +56,7 @@ function AppRoutes() {
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
       <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+      <Route path="/terms-of-service" element={<TermsOfService />} />
       <Route path="/google-onboarding" element={<GoogleOnboarding />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />

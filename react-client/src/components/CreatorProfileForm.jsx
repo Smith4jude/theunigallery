@@ -1,7 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { compressPhotographerPhoto } from '../photographerImageCompression.js'
 import { getErrorMessage, requestJson } from '../lib/api.js'
+import {
+  validateCreatorBasics,
+  validateCreatorPricing,
+} from '../lib/creatorWizardValidation.js'
 import { CURRENCY_SYMBOL } from '../config.js'
+
+const STEP_TITLES = ['Basics', 'Gear', 'Pricing']
 
 const CATEGORIES = ['Photographer', 'Videographer', 'Event', 'Portrait', 'Landscape']
 const GEAR_OPTIONS = [
@@ -43,6 +49,46 @@ export default function CreatorProfileForm({
   const [nameAvailabilityMessage, setNameAvailabilityMessage] = useState('')
   const [isPreparingPhoto, setIsPreparingPhoto] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
+  const [step, setStep] = useState(0)
+  const [fieldErrors, setFieldErrors] = useState({})
+  const stepHeadingRef = useRef(null)
+  const isFirstStepRender = useRef(true)
+
+  useEffect(() => {
+    if (isFirstStepRender.current) {
+      isFirstStepRender.current = false
+      return
+    }
+    stepHeadingRef.current?.focus()
+  }, [step])
+
+  function clearFieldError(field) {
+    setFieldErrors((current) =>
+      current[field] ? { ...current, [field]: '' } : current)
+  }
+
+  function validateBasicsStep() {
+    const errors = validateCreatorBasics({
+      hasPhoto: Boolean(profilePhoto || profile?.profilePhotoUrl),
+      businessName,
+      category,
+      bio,
+      nameAvailability,
+    })
+    setFieldErrors(errors)
+    return Object.keys(errors).length === 0
+  }
+
+  function goToNextStep() {
+    if (step === 0 && !validateBasicsStep()) return
+    setError('')
+    setStep((current) => Math.min(current + 1, STEP_TITLES.length - 1))
+  }
+
+  function goToPreviousStep() {
+    setError('')
+    setStep((current) => Math.max(current - 1, 0))
+  }
 
   useEffect(() => {
     const name = businessName.trim()
@@ -92,6 +138,7 @@ export default function CreatorProfileForm({
       const dataUrl = await compressPhotographerPhoto(file)
       setProfilePhoto(dataUrl)
       setPhotoPreview(dataUrl)
+      clearFieldError('photo')
     } catch (photoError) {
       setError(photoError instanceof Error
         ? photoError.message
@@ -103,30 +150,32 @@ export default function CreatorProfileForm({
 
   async function handleSubmit(event) {
     event.preventDefault()
+    if (step === 0) {
+      goToNextStep()
+      return
+    }
+    if (step === 1) {
+      goToNextStep()
+      return
+    }
     setError('')
+    if (!validateBasicsStep()) {
+      setStep(0)
+      setError('Fix the highlighted Basics fields before saving.')
+      return
+    }
     if (!emailVerified) {
       setError('Verify your email before creating a Creator profile.')
       return
     }
-    if (!category) {
-      setError('Choose a Creator category to continue.')
+    const pricingError = validateCreatorPricing({ hourlyPrice, acceptBookings })
+    if (pricingError) {
+      setError(pricingError)
       return
     }
     const hourlyRateMinor = hourlyPrice.trim() === ''
       ? null
       : Math.round(Number(hourlyPrice) * 100)
-    if (hourlyPrice.trim() !== '' &&
-        (!Number.isSafeInteger(hourlyRateMinor) ||
-          hourlyRateMinor < 1 ||
-          hourlyRateMinor > 500_000 ||
-          !/^\d+(?:\.\d{1,2})?$/.test(hourlyPrice.trim()))) {
-      setError('Enter an hourly price with up to two decimal places.')
-      return
-    }
-    if (acceptBookings && hourlyRateMinor === null) {
-      setError('Set an hourly price before accepting bookings.')
-      return
-    }
     setIsSaving(true)
     try {
       const data = await requestJson('/api/creator-profile', {
@@ -160,16 +209,48 @@ export default function CreatorProfileForm({
   return (
     <form className="creator-form" onSubmit={handleSubmit}>
       <div className="creator-form__intro">
-        <p className="creator-form__eyebrow">CREATOR PROFILE</p>
         <h1>{profile ? 'Edit your Creator profile' : 'Become a Creator'}</h1>
         <p>Your Creator identity is separate from your personal profile.</p>
       </div>
 
+      <div
+        aria-label={`Step ${step + 1} of 3: ${STEP_TITLES[step]}`}
+        aria-valuemax="3"
+        aria-valuemin="1"
+        aria-valuenow={step + 1}
+        className="creator-form__progress"
+        role="progressbar"
+      >
+        <span
+          className="creator-form__progress-fill"
+          style={{ width: `${((step + 1) / STEP_TITLES.length) * 100}%` }}
+        />
+      </div>
+      <p className="creator-form__step-label">
+        Step {step + 1} of 3: {STEP_TITLES[step]}
+      </p>
+      <h2
+        className="creator-form__step-heading"
+        ref={stepHeadingRef}
+        tabIndex={-1}
+      >
+        {STEP_TITLES[step]}
+      </h2>
+
+      {step === 0 && (
+        <>
       <label className="creator-form__photo">
         <span>Creator profile photo <strong aria-hidden="true">*</strong></span>
         {photoPreview
           ? <img src={photoPreview} alt="Creator profile preview" />
-          : <span className="creator-form__photo-empty" aria-hidden="true">📷</span>}
+          : (
+            <span className="creator-form__photo-empty" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M4 8h3l2-2.5h6L17 8h3v11H4z" />
+                <circle cx="12" cy="13.5" r="3.2" />
+              </svg>
+            </span>
+          )}
         <input
           type="file"
           accept="image/jpeg,image/png,image/webp"
@@ -178,6 +259,9 @@ export default function CreatorProfileForm({
         />
         <span className="creator-form__help">Choose a clear photo for your Creator profile.</span>
       </label>
+      {fieldErrors.photo && (
+        <span className="creator-form__field-error" role="alert">{fieldErrors.photo}</span>
+      )}
 
       <label>
         <span>Business name <strong aria-hidden="true">*</strong></span>
@@ -187,6 +271,7 @@ export default function CreatorProfileForm({
           minLength={2}
           onChange={(event) => {
             const value = event.target.value
+            clearFieldError('businessName')
             setBusinessName(value)
             setNameAvailability(
               Array.from(value.trim()).length >= 2 ? 'checking' : 'idle',
@@ -206,6 +291,9 @@ export default function CreatorProfileForm({
             : 'Your name is checked as you type.')}
         </span>
         <span className="creator-form__help">2–60 characters; must be unique.</span>
+        {fieldErrors.businessName && (
+          <span className="creator-form__field-error" role="alert">{fieldErrors.businessName}</span>
+        )}
       </label>
 
       <fieldset className="creator-form__option-group">
@@ -220,13 +308,16 @@ export default function CreatorProfileForm({
               aria-pressed={category === item}
               className={`creator-form__chip${category === item ? ' is-selected' : ''}`}
               key={item}
-              onClick={() => setCategory(item)}
+              onClick={() => { setCategory(item); clearFieldError('category') }}
               type="button"
             >
               {item}
             </button>
           ))}
         </div>
+        {fieldErrors.category && (
+          <span className="creator-form__field-error" role="alert">{fieldErrors.category}</span>
+        )}
       </fieldset>
 
       <label className="creator-form__field">
@@ -234,7 +325,7 @@ export default function CreatorProfileForm({
         <textarea
           aria-describedby="creator-bio-help"
           maxLength={500}
-          onChange={(event) => setBio(event.target.value)}
+          onChange={(event) => { setBio(event.target.value); clearFieldError('bio') }}
           rows={3}
           value={bio}
         />
@@ -242,8 +333,14 @@ export default function CreatorProfileForm({
           Anything you write here is public. Avoid sharing your home address or exact location.
         </span>
         <span className="creator-form__help">{bio.length}/500 characters.</span>
+        {fieldErrors.bio && (
+          <span className="creator-form__field-error" role="alert">{fieldErrors.bio}</span>
+        )}
       </label>
+        </>
+      )}
 
+      {step === 1 && (
       <fieldset className="creator-form__option-group">
         <legend>My Gear <span className="creator-form__optional">Optional</span></legend>
         <div className="creator-form__gear-grid">
@@ -261,7 +358,10 @@ export default function CreatorProfileForm({
           ))}
         </div>
       </fieldset>
+      )}
 
+      {step === 2 && (
+        <>
       <label className="creator-form__field">
         <span>Hourly price <span className="creator-form__optional">Optional</span></span>
         <span className="creator-form__price-input">
@@ -302,6 +402,8 @@ export default function CreatorProfileForm({
           )}
         </span>
       </label>
+        </>
+      )}
 
       {!emailVerified && (
         <p className="creator-form__warning" role="status">
@@ -321,15 +423,37 @@ export default function CreatorProfileForm({
             Cancel
           </button>
         )}
-        <button
-          className="creator-form__submit"
-          type="submit"
-          disabled={!emailVerified || isPreparingPhoto || isSaving ||
-            (!profilePhoto && !profile?.profilePhotoUrl)}
-          aria-busy={isSaving || isPreparingPhoto}
-        >
-          {isPreparingPhoto ? 'PREPARING PHOTO…' : isSaving ? 'SAVING…' : 'SAVE AND CONTINUE'}
-        </button>
+        {step > 0 && (
+          <button
+            className="creator-form__secondary"
+            type="button"
+            onClick={goToPreviousStep}
+            disabled={isSaving}
+          >
+            Back
+          </button>
+        )}
+        {step < STEP_TITLES.length - 1 ? (
+          <button
+            className="creator-form__submit"
+            type="button"
+            onClick={goToNextStep}
+            disabled={isPreparingPhoto}
+            aria-busy={isPreparingPhoto}
+          >
+            {isPreparingPhoto ? 'PREPARING PHOTO…' : 'NEXT'}
+          </button>
+        ) : (
+          <button
+            className="creator-form__submit"
+            type="submit"
+            disabled={!emailVerified || isPreparingPhoto || isSaving ||
+              (!profilePhoto && !profile?.profilePhotoUrl)}
+            aria-busy={isSaving || isPreparingPhoto}
+          >
+            {isPreparingPhoto ? 'PREPARING PHOTO…' : isSaving ? 'SAVING…' : 'SAVE AND CONTINUE'}
+          </button>
+        )}
       </div>
     </form>
   )

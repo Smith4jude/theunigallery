@@ -1,10 +1,10 @@
 .bottom-sheet-backdrop {
   position: absolute;
-  z-index: 20;
+  z-index: 60;
   inset: 0;
   display: flex;
   align-items: flex-end;
-  background: rgba(0, 0, 0, 0.68);
+  background: rgba(0, 0, 0, 0.8);
   animation: bottom-sheet-fade-in 160ms ease-out both;
 }
 
@@ -46,17 +46,17 @@
 
 .bottom-sheet__eyebrow {
   margin: 0 0 4px;
-  color: #ff6b00;
-  font-size: 9px;
-  font-weight: 900;
+  color: #8e3900;
+  font-size: 12px;
+  font-weight: 700;
   letter-spacing: 0.12em;
 }
 
 .bottom-sheet__close {
   display: grid;
-  width: 42px;
-  min-width: 42px;
-  height: 42px;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
   place-items: center;
   border: 0;
   border-radius: 50%;
@@ -86,7 +86,8 @@
 }
 
 @keyframes bottom-sheet-rise {
-  from { transform: translateY(28px); }
+  from { transform: translateY(48px); }
+  60% { transform: translateY(-4px); }
   to { transform: translateY(0); }
 }
 

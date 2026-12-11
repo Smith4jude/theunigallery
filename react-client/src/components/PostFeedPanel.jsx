@@ -87,6 +87,12 @@ export default function PostFeedPanel({
   function refreshPosts() {
     if (isFeedLoading || isRefreshing) return
     setIsRefreshing(true)
+    if (error) {
+      // Retry after a failed load: re-enter the same skeleton loading
+      // state as the initial feed load.
+      setError('')
+      setIsLoading(true)
+    }
     setRefreshKey((key) => key + 1)
   }
 
@@ -363,14 +369,35 @@ export default function PostFeedPanel({
         role="tabpanel"
         tabIndex={0}
       >
-        {isRefreshing && (
+        {isRefreshing && !isFeedLoading && (
           <p className="post-feed__refresh-status" role="status">Refreshing posts…</p>
         )}
-        {isFeedLoading && <p className="post-feed__state" role="status">Loading posts…</p>}
-        {error && <p className="post-feed__error" role="alert">{error}</p>}
+        {isFeedLoading && (
+          <>
+            <div className="post-feed__skeletons" aria-hidden="true">
+              <div className="post-feed__skeleton" />
+              <div className="post-feed__skeleton" />
+              <div className="post-feed__skeleton" />
+            </div>
+            <p className="post-feed__state" role="status">Loading posts…</p>
+          </>
+        )}
+        {error && (
+          <div className="post-feed__error-wrap">
+            <p className="post-feed__error" role="alert">{error}</p>
+            <button
+              className="post-feed__create"
+              disabled={isRefreshing}
+              onClick={refreshPosts}
+              type="button"
+            >
+              {isRefreshing ? 'RETRYING…' : 'RETRY'}
+            </button>
+          </div>
+        )}
         {actionError && <p className="post-feed__error" role="alert">{actionError}</p>}
         {!isFeedLoading && !error && activeTab === 'nearby' && (
-          <p className="post-feed__state">Nearby posts aren&apos;t available yet.</p>
+          <p className="post-feed__state">Nearby posts aren&apos;t available yet. Posts from people near you will appear here.</p>
         )}
         {!isFeedLoading && !error && activeTab === 'for-you' &&
           visibleItems.length === 0 && !query.trim() && (
@@ -385,12 +412,12 @@ export default function PostFeedPanel({
           )}
         {!isFeedLoading && !error && activeTab === 'events' && visibleItems.length === 0 && (
           <p className="post-feed__state">
-            {query.trim() ? 'No events match your search.' : 'No events yet.'}
+            {query.trim() ? 'No events match your search. Try a different search.' : 'No events yet. Events near you will appear here.'}
           </p>
         )}
         {!isFeedLoading && !error && activeTab === 'polls' && visibleItems.length === 0 && (
           <p className="post-feed__state">
-            {query.trim() ? 'No polls match your search.' : 'No polls yet.'}
+            {query.trim() ? 'No polls match your search. Try a different search.' : 'No polls yet. Polls near you will appear here.'}
           </p>
         )}
         {!isFeedLoading && !error && activeTab === 'for-you' &&

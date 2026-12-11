@@ -48,7 +48,7 @@ function Register() {
     const password = String(formData.get('password') ?? '')
     const phone = String(formData.get('phone') ?? '').trim()
     const ageConsent = formData.get('ageConsent') === 'on'
-    const privacyAccepted = formData.get('privacyAccepted') === 'on'
+    const termsAccepted = formData.get('termsAccepted') === 'on'
 
     if (displayName.length < 2 || displayName.length > 40 ||
         !/[\p{L}\p{N}]/u.test(displayName) || /[<>]/u.test(displayName)) {
@@ -75,8 +75,8 @@ function Register() {
       setError('Confirm that you are 18 or older to create an account.')
       return
     }
-    if (!privacyAccepted) {
-      setError('Acknowledge the Privacy Policy to create an account.')
+    if (!termsAccepted) {
+      setError('Agree to the Terms of Service and Privacy Policy to create an account.')
       return
     }
 
@@ -93,7 +93,8 @@ function Register() {
           password,
           phone,
           ageConsent,
-          privacyAccepted,
+          termsAccepted,
+          privacyAccepted: termsAccepted,
         }),
       })
       let data = null
@@ -168,6 +169,8 @@ function Register() {
           <h1>CREATE YOUR ACCOUNT</h1>
           <p className="uni-register__intro">Join TheUniGallery.</p>
 
+          <fieldset className="uni-register__group">
+            <legend>About you</legend>
           <label>
             <span>Display name</span>
             <input
@@ -179,7 +182,6 @@ function Register() {
               maxLength="40"
               required
             />
-            <span className="uni-register__help">2–40 characters. You can change this later.</span>
           </label>
 
           <label>
@@ -197,6 +199,20 @@ function Register() {
           </label>
 
           <label>
+            <span>Phone <span className="uni-register__help">(optional)</span></span>
+            <input
+              className="uni-input"
+              name="phone"
+              type="tel"
+              maxLength="40"
+              autoComplete="tel"
+            />
+          </label>
+          </fieldset>
+
+          <fieldset className="uni-register__group">
+            <legend>Sign-in details</legend>
+          <label>
             <span>Email</span>
             <input
               className="uni-input"
@@ -206,7 +222,6 @@ function Register() {
               maxLength="254"
               required
             />
-            <span className="uni-register__help">Used to reset your password.</span>
           </label>
 
           <label>
@@ -233,28 +248,18 @@ function Register() {
             </span>
             <span className="uni-register__help">Use at least 8 characters.</span>
           </label>
-
-          <label>
-            <span>Phone <span className="uni-register__help">(optional)</span></span>
-            <input
-              className="uni-input"
-              name="phone"
-              type="tel"
-              maxLength="40"
-              autoComplete="tel"
-            />
-            <span className="uni-register__help">Only used for account security.</span>
-          </label>
+          </fieldset>
 
           <label className="uni-register__age-confirmation">
             <input name="ageConsent" type="checkbox" required />
             <span>I confirm that I am 18 years or older.</span>
           </label>
           <label className="uni-register__age-confirmation">
-            <input name="privacyAccepted" type="checkbox" required />
+            <input name="termsAccepted" type="checkbox" required />
             <span>
-              I acknowledge the{' '}
-              <Link to="/privacy-policy">Privacy Policy</Link>, including that its full text is being finalised.
+              I agree to the{' '}
+              <Link to="/terms-of-service">Terms of Service</Link> and{' '}
+              <Link to="/privacy-policy">Privacy Policy</Link>.
             </span>
           </label>
 

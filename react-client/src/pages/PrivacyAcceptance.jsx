@@ -16,7 +16,7 @@ export default function PrivacyAcceptance() {
     setError('')
     setBusy(true)
     try {
-      const result = await requestJson('/api/privacy/accept', {
+      const result = await requestJson('/api/legal/accept', {
         method: 'POST',
         body: JSON.stringify({ accepted: true }),
       })
@@ -38,14 +38,15 @@ export default function PrivacyAcceptance() {
         <header className="settings-header">
           <div>
             <p className="settings-header__eyebrow">THEUNIGALLERY</p>
-            <h1>PRIVACY POLICY UPDATE</h1>
+            <h1>Terms and Privacy Policy update</h1>
           </div>
         </header>
         <section className="settings-card privacy-placeholder" aria-labelledby="privacy-acceptance-title">
           <h2 id="privacy-acceptance-title">Review and accept to continue</h2>
           <p>
-            Our full Privacy Policy is being finalised. Review the current{' '}
-            <Link to="/privacy-policy">Privacy Policy notice</Link> before continuing.
+            Review the current{' '}
+            <Link to="/terms-of-service">Terms of Service</Link> and{' '}
+            <Link to="/privacy-policy">Privacy Policy</Link> before continuing.
           </p>
           <form onSubmit={submit}>
             <label className="privacy-acceptance-check">
@@ -54,7 +55,7 @@ export default function PrivacyAcceptance() {
                 onChange={(event) => setAccepted(event.target.checked)}
                 type="checkbox"
               />
-              I accept the current Privacy Policy version.
+              I accept the current Terms of Service and Privacy Policy.
             </label>
             {error && <p role="alert">{error}</p>}
             <button

@@ -146,7 +146,7 @@
   text-decoration: none;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
-  transition: transform 120ms ease, filter 120ms ease;
+  transition: transform 120ms ease;
 }
 
 .first-post__skip {
@@ -269,7 +269,7 @@
   cursor: pointer;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
-  transition: transform 120ms ease, filter 120ms ease;
+  transition: transform 120ms ease;
 }
 
 .first-post__shutter span {
@@ -407,12 +407,12 @@
 }
 
 .first-post button:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.95);
   filter: brightness(0.9);
 }
 
 .first-post__shutter:active:not(:disabled) {
-  transform: scale(0.94);
+  transform: scale(0.95);
 }
 
 .first-post button:disabled {

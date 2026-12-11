@@ -20,7 +20,7 @@
   align-content: start;
   justify-items: center;
   gap: 16px;
-  width: min(100%, 560px);
+  width: min(100%, 414px);
   min-height: 0;
   padding: 24px clamp(18px, 5vw, 30px) max(28px, env(safe-area-inset-bottom));
   border: 1px solid var(--uni-border);
@@ -28,6 +28,24 @@
   background: var(--uni-card-background);
   color: var(--uni-text);
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
+}
+
+.creator-setup__back {
+  display: inline-grid;
+  width: auto;
+  min-width: 44px;
+  min-height: 44px;
+  align-items: center;
+  justify-self: start;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+  background: transparent;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
 }
 
 .creator-setup__card > .brand {
@@ -71,7 +89,7 @@
 .creator-form__intro .creator-form__eyebrow {
   color: #ffb36b;
   font-family: var(--uni-display-font);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 900;
   letter-spacing: 0.1em;
 }
@@ -135,7 +153,7 @@
 .creator-form__help,
 .creator-form__optional {
   color: var(--uni-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   text-transform: none;
 }
@@ -186,7 +204,7 @@
 
 .creator-form__availability {
   min-height: 16px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
 }
 
@@ -202,14 +220,14 @@
 }
 
 .creator-form__chip {
-  min-height: 42px;
+  min-height: 44px;
   padding: 0 14px;
-  border: 1px solid rgba(255, 106, 0, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 999px;
-  background: #fff;
-  color: #4a2a19;
+  background: transparent;
+  color: var(--uni-text);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   cursor: pointer;
 }
@@ -218,6 +236,11 @@
   border-color: #ff6a00;
   background: #ff6a00;
   color: #111;
+  font-weight: 900;
+}
+
+.creator-form__chip.is-selected::after {
+  content: ' ✓';
 }
 
 .creator-form__chip:focus-visible {
@@ -245,9 +268,39 @@
 }
 
 .creator-form__check input {
-  width: 20px;
-  height: 20px;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
   accent-color: #ff6a00;
+}
+
+.creator-form__check > span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  line-height: 1.3;
+}
+
+.creator-form__check .creator-form__help {
+  display: block;
+  color: #51443c;
+  line-height: 1.3;
+}
+
+/* Keep the label at full contrast when the checkbox is disabled; only the
+   control and its hint are dimmed so the label never drops below 4.5:1. */
+.creator-form__check:has(input:disabled) {
+  color: #17110e;
+}
+
+.creator-form__check:has(input:disabled) input {
+  opacity: 0.55;
+}
+
+.creator-form input::placeholder,
+.creator-form textarea::placeholder {
+  color: #a1a1aa;
+  opacity: 1;
 }
 
 .creator-form__check input:focus-visible {
@@ -304,6 +357,48 @@
   color: #fecaca;
 }
 
+.creator-form__progress {
+  width: 100%;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--uni-surface-raised);
+}
+
+.creator-form__progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #ff6a00;
+}
+
+.creator-form__step-label {
+  margin: 0;
+  color: var(--uni-muted);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.creator-form__step-heading {
+  margin: 0;
+  font-size: var(--uni-text-heading);
+  line-height: 1.25;
+}
+
+.creator-form__step-heading:focus-visible {
+  outline: 3px solid #ff6a00;
+  outline-offset: 3px;
+}
+
+.creator-form__field-error {
+  color: #fca5a5;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
 .creator-form__actions {
   display: flex;
   flex-wrap: wrap;
@@ -324,7 +419,7 @@
   font-size: 12px;
   font-weight: 900;
   cursor: pointer;
-  transition: transform 120ms ease, filter 120ms ease;
+  transition: transform 120ms ease;
 }
 
 .creator-form__submit {
@@ -341,7 +436,7 @@
 
 .creator-form__submit:active:not(:disabled),
 .creator-form__secondary:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.95);
 }
 
 .creator-form__submit:focus-visible,

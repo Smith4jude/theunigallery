@@ -13,7 +13,7 @@ export default function SwitchProfileSheet({
 }) {
   const personalIdentity = {
     ...user?.personalIdentity,
-    name: user?.username || 'Personal account',
+    name: user?.personalIdentity?.name || user?.spot || user?.username || 'Personal account',
     type: 'personal',
   }
   const creatorIdentity = {

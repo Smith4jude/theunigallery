@@ -761,6 +761,7 @@ test('authenticated live radar filters availability and never returns coordinate
       method: 'POST',
       cookie: activeCreatorCookie,
       body: { image: profilePhoto },
+      origin: url,
     });
     assert.equal(portfolioUpload.status, 201, await readText(portfolioUpload));
     const portfolioUploadData = await readJson(portfolioUpload);
@@ -824,8 +825,12 @@ test('authenticated live radar filters availability and never returns coordinate
       cookie: unverifiedStudentCookie,
       body: { latitude: 0, longitude: 0, start: 50, max: 200 },
     });
-    assert.equal(unverifiedRadar.status, 200);
-    assert.doesNotMatch(await readText(unverifiedRadar), /latitude|longitude|"lat"|"lng"/i);
+    // No server-validated position exists for this user yet, and caller-
+    // supplied coordinates are ignored, so the search is refused.
+    assert.equal(unverifiedRadar.status, 409);
+    const unverifiedRadarBody = await readText(unverifiedRadar);
+    assert.match(unverifiedRadarBody, /LOCATION_REQUIRED/);
+    assert.doesNotMatch(unverifiedRadarBody, /latitude|longitude|"lat"|"lng"/i);
     const unverifiedMessages = await request(url, '/messages', {
       cookie: unverifiedStudentCookie,
     });
@@ -1167,6 +1172,18 @@ test('authenticated live radar filters availability and never returns coordinate
     });
     assert.equal((await widenedFilterPromise).code, 'INVALID_FILTER');
 
+    // Refresh validated socket positions so the HTTP fallback (which now
+    // ignores caller-supplied coordinates) searches from them.
+    assert.deepEqual(await emitWithAck(friendViewer, 'location:update', {
+      latitude: 0,
+      longitude: 0.0013,
+      accuracy: 5,
+    }), { ok: true });
+    assert.deepEqual(await emitWithAck(stranger, 'location:update', {
+      latitude: 0,
+      longitude: 0.0013,
+      accuracy: 5,
+    }), { ok: true });
     const friendHttpResults = await request(url, '/find-expanding', {
       method: 'POST',
       cookie: friendViewerCookie,
@@ -1345,6 +1362,15 @@ test('authenticated live radar filters availability and never returns coordinate
     assert.ok(await forbiddenOriginError);
     forbiddenOrigin.close();
 
+    // Refresh the student's validated socket position at the creator's
+    // location (waiting out the impossible-jump speed check); the HTTP
+    // fallback searches from it and ignores the coordinates in the body.
+    await new Promise((resolve) => setTimeout(resolve, 10100));
+    assert.deepEqual(await emitWithAck(student, 'location:update', {
+      latitude: 0,
+      longitude: 0.0001,
+      accuracy: 5,
+    }), { ok: true });
     const fallbackResponse = await request(url, '/find-expanding', {
       method: 'POST',
       cookie: studentCookie,

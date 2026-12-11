@@ -26,6 +26,43 @@ function resolveBackupTimestamp() {
   return new Date().toISOString().replace(/[:.]/g, '-');
 }
 
+const DEFAULT_BACKUP_KEEP = 14;
+
+function resolveBackupKeep(options = {}) {
+  const raw = options.keepCount ?? process.env.GPC_BACKUP_KEEP;
+  if (raw === undefined || raw === null || raw === '') return DEFAULT_BACKUP_KEEP;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    throw new Error('GPC_BACKUP_KEEP must be a positive integer.');
+  }
+  return parsed;
+}
+
+// Keeps the newest `keepCount` gpc-backup-* folders (names sort
+// chronologically) and deletes the rest. Returns the removed folder names.
+async function pruneBackupFolders(backupRoot, keepCount) {
+  const keep = resolveBackupKeep({ keepCount });
+  let entries;
+  try {
+    entries = await fs.promises.readdir(backupRoot, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  const folders = entries
+    .filter((entry) => entry.isDirectory() &&
+      !entry.isSymbolicLink() &&
+      entry.name.startsWith('gpc-backup-'))
+    .map((entry) => entry.name)
+    .sort()
+    .reverse();
+  const removed = folders.slice(keep);
+  for (const name of removed) {
+    await fs.promises.rm(path.join(backupRoot, name), { recursive: true, force: true });
+  }
+  return removed;
+}
+
 async function createBackup(options = {}) {
   const sourceDatabasePath = options.sourceDatabasePath || resolveDatabasePath();
   if (sourceDatabasePath === ':memory:') {
@@ -45,7 +82,16 @@ async function createBackup(options = {}) {
     if (fs.existsSync(uploadsDir)) {
       fs.cpSync(uploadsDir, path.join(backupDir, 'uploads'), { recursive: true });
     }
-    return { backupDir, databasePath, uploadsPath: path.join(backupDir, 'uploads') };
+    const removedBackups = await pruneBackupFolders(
+      backupRoot,
+      resolveBackupKeep(options),
+    );
+    return {
+      backupDir,
+      databasePath,
+      uploadsPath: path.join(backupDir, 'uploads'),
+      removedBackups,
+    };
   } finally {
     source.close();
   }
@@ -112,4 +158,6 @@ module.exports = {
   resolveDatabasePath,
   resolveUploadsDir,
   resolveBackupRoot,
+  resolveBackupKeep,
+  pruneBackupFolders,
 };

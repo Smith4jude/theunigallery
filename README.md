@@ -146,6 +146,8 @@ This overwrites the configured database file (and its WAL sidecars) and copies t
 
 A test (`test/backup-database.test.cjs`) creates a backup, restores it into a temporary folder, and passes `PRAGMA integrity_check`.
 
+Rotation: each successful backup deletes older backup folders so only the newest `GPC_BACKUP_KEEP` (default 14) remain. Pre-migration `.bak` copies next to the database are deleted after 90 days, including the newest copy once it passes 90 days. Deleted data therefore survives in backups for at most 90 days in `.bak` copies and at most the newest `GPC_BACKUP_KEEP` nightly snapshots.
+
 ## Proxy header diagnostic
 
 The server does not trust `CF-Connecting-IP` or `X-Forwarded-For` unless `TRUST_PROXY_HEADER=cf-connecting-ip` (Render) or `TRUSTED_PROXY_IPS` (exact proxy peers) is set.
@@ -179,7 +181,7 @@ each other's posts, events, or polls.
 
 ## Visual Search (Gemini)
 
-A client can open a photographer's gallery and search it using a photo of a person, pet, clothing item, vehicle, building, or other object. Gemini checks for the exact reference rather than general visual similarity. It requires `GEMINI_API_KEY` on the server and a photographer who enabled **Gemini photo matching** in their profile.
+A client can open a photographer's gallery and search it using a photo of a person, pet, clothing item, vehicle, building, or other object. Gemini checks for the exact reference rather than general visual similarity. It requires `GEMINI_API_KEY` on the server and a photographer who enabled **Gemini photo matching** in their profile. In production, face matching refuses to run until `GEMINI_BILLING_CONFIRMED=true` is set; set it only after billing is enabled on the Google Cloud project that owns the API key (the refusal message never includes the key).
 
 ## Saved reference image auto-matching
 

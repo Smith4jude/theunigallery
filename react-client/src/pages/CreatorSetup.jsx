@@ -23,6 +23,14 @@ export default function CreatorSetup() {
   return (
     <main className="creator-setup">
       <section className="glass-card creator-setup__card">
+        <button
+          aria-label="Back to settings"
+          className="creator-setup__back"
+          onClick={() => navigate('/settings')}
+          type="button"
+        >
+          {'‹ Back'}
+        </button>
         <Brand />
         {!user?.emailVerified ? (
           <>

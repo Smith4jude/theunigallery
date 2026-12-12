@@ -199,7 +199,7 @@ test('radar ignores caller coordinates; uploads are re-encoded and rate-limited'
     const availability = await request(url, '/api/availability', {
       method: 'POST',
       cookie: creator.cookie,
-      body: { available: true },
+      body: { available: true, duration: '1_hour' },
     });
     assert.equal(availability.status, 200, await readText(availability.clone()).catch(() => ''));
 

@@ -194,6 +194,37 @@ function nextRadarResults(socket, eventName = 'radar:results') {
   return new Promise((resolve) => socket.once(eventName, resolve));
 }
 
+function waitForCreatorGone(socket, creatorId, timeoutMs = 18000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      socket.off('radar:update', handleUpdate);
+      reject(new Error('Creator expiry was not broadcast to the live radar.'));
+    }, timeoutMs);
+    function handleUpdate(data) {
+      if (!Array.isArray(data?.creators) ||
+          data.creators.some((creator) => creator.id === creatorId)) return;
+      clearTimeout(timer);
+      socket.off('radar:update', handleUpdate);
+      resolve(data);
+    }
+    socket.on('radar:update', handleUpdate);
+  });
+}
+
+function waitForSocketEvent(socket, eventName, timeoutMs = 18000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      socket.off(eventName, handleEvent);
+      reject(new Error(`Socket did not emit ${eventName}.`));
+    }, timeoutMs);
+    function handleEvent(data) {
+      clearTimeout(timer);
+      resolve(data);
+    }
+    socket.once(eventName, handleEvent);
+  });
+}
+
 test('authenticated live radar filters availability and never returns coordinates', async (t) => {
   const port = await findAvailablePort();
   const url = `http://127.0.0.1:${port}`;
@@ -263,6 +294,51 @@ test('authenticated live radar filters availability and never returns coordinate
       profilePhoto,
       verificationIp: '192.0.2.3',
     });
+    const sharingStateDatabase = new Database(databasePath);
+    let activeSharingExpiry;
+    try {
+      const personalIdentityId = sharingStateDatabase.prepare(`
+        SELECT id FROM profile_identities
+        WHERE account_id = (SELECT id FROM users WHERE username = 'radarstudent')
+          AND identity_type = 'personal'
+      `).get().id;
+      activeSharingExpiry = Date.now() + 60_000;
+      sharingStateDatabase.prepare(`
+        UPDATE profile_identities
+        SET sharing_mode = 'friends', sharing_expires_at = ?
+        WHERE id = ?
+      `).run(activeSharingExpiry, personalIdentityId);
+    } finally {
+      sharingStateDatabase.close();
+    }
+    const activeSharingMe = (await readJson(await request(url, '/api/me', {
+      cookie: studentCookie,
+    }))).user;
+    assert.equal(activeSharingMe.personalSharingMode, 'friends');
+    assert.equal(activeSharingMe.personalSharingExpiresAt, activeSharingExpiry);
+    const activeSharingSession = (await readJson(await request(url, '/api/session', {
+      cookie: studentCookie,
+    }))).user;
+    assert.equal(activeSharingSession.personalSharingMode, 'friends');
+    assert.equal(activeSharingSession.personalSharingExpiresAt, activeSharingExpiry);
+
+    const expiredSharingDatabase = new Database(databasePath);
+    try {
+      expiredSharingDatabase.prepare(`
+        UPDATE profile_identities
+        SET sharing_expires_at = ?
+        WHERE account_id = (SELECT id FROM users WHERE username = 'radarstudent')
+          AND identity_type = 'personal'
+      `).run(Date.now() + 100);
+    } finally {
+      expiredSharingDatabase.close();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const expiredSharingMe = (await readJson(await request(url, '/api/me', {
+      cookie: studentCookie,
+    }))).user;
+    assert.equal(expiredSharingMe.personalSharingMode, 'ghost');
+    assert.equal(expiredSharingMe.personalSharingExpiresAt, null);
     const friendViewerCookie = await createUser(url, {
       username: 'radarfriendviewer',
       role: 'student',
@@ -525,12 +601,58 @@ test('authenticated live radar filters availability and never returns coordinate
     });
     assert.equal(studentIdentitySwitch.status, 409);
 
-    const makeAvailableBeforeSwitch = await request(url, '/api/availability', {
+    const refusedWithoutExpiry = await request(url, '/api/availability', {
       method: 'POST',
       cookie: activeCreatorCookie,
       body: { available: true },
     });
+    assert.equal(refusedWithoutExpiry.status, 400);
+    assert.match((await readJson(refusedWithoutExpiry)).error, /duration of 1, 3, or 8 hours/i);
+    for (const duration of ['until_midnight', 'until_off']) {
+      const refusedDuration = await request(url, '/api/availability', {
+        method: 'POST',
+        cookie: activeCreatorCookie,
+        body: { available: true, duration },
+      });
+      assert.equal(refusedDuration.status, 400);
+    }
+
+    const makeAvailableBeforeSwitch = await request(url, '/api/availability', {
+      method: 'POST',
+      cookie: activeCreatorCookie,
+      body: { available: true, duration: '1_hour' },
+    });
     assert.equal(makeAvailableBeforeSwitch.status, 200);
+    const firstAvailability = await readJson(makeAvailableBeforeSwitch);
+    assert.equal(firstAvailability.available, true);
+    assert.ok(firstAvailability.availableUntil > Date.now());
+    assert.ok(firstAvailability.availableUntil <= Date.now() + 60 * 60 * 1000);
+    let previousExpiry = firstAvailability.availableUntil;
+    for (const [duration, expectedMs] of [
+      ['3_hours', 3 * 60 * 60 * 1000],
+      ['8_hours', 8 * 60 * 60 * 1000],
+    ]) {
+      const extended = await request(url, '/api/availability', {
+        method: 'POST',
+        cookie: activeCreatorCookie,
+        body: { available: true, duration, extend: true },
+      });
+      assert.equal(extended.status, 200, await readText(extended));
+      const extendedData = await readJson(extended);
+      assert.ok(extendedData.availableUntil > previousExpiry);
+      assert.ok(extendedData.availableUntil <= Date.now() + expectedMs);
+      previousExpiry = extendedData.availableUntil;
+    }
+    const activeCreatorAccount = await request(url, '/api/me', {
+      cookie: activeCreatorCookie,
+    });
+    assert.equal(activeCreatorAccount.status, 200);
+    const activeCreatorAccountData = await readJson(activeCreatorAccount);
+    assert.equal(activeCreatorAccountData.user.creatorProfile.available, true);
+    assert.equal(
+      activeCreatorAccountData.user.creatorProfile.availableUntil,
+      previousExpiry,
+    );
     const personalSwitch = await request(url, '/api/identity', {
       method: 'POST',
       cookie: activeCreatorCookie,
@@ -555,6 +677,12 @@ test('authenticated live radar filters availability and never returns coordinate
     const creatorSwitchData = await readJson(creatorSwitch);
     assert.equal(creatorSwitchData.activeIdentity.businessName, 'activecreator Studio');
     assert.equal(creatorSwitchData.available, false);
+    const refusedInactiveExtension = await request(url, '/api/availability', {
+      method: 'POST',
+      cookie: activeCreatorCookie,
+      body: { available: true, duration: '1_hour', extend: true },
+    });
+    assert.equal(refusedInactiveExtension.status, 409);
 
     const ownNameCheck = await request(url, '/api/creator-profile/name-availability', {
       method: 'POST',
@@ -787,7 +915,7 @@ test('authenticated live radar filters availability and never returns coordinate
       const response = await request(url, '/api/availability', {
         method: 'POST',
         cookie,
-        body: { available: true },
+        body: { available: true, duration: '1_hour' },
       });
       assert.equal(response.status, 200);
       assert.doesNotMatch(await readText(response), /latitude|longitude|"lat"|"lng"/i);
@@ -951,7 +1079,7 @@ test('authenticated live radar filters availability and never returns coordinate
     const enableBeforeIdentityChange = await request(url, '/api/availability', {
       method: 'POST',
       cookie: activeCreatorCookie,
-      body: { available: true },
+      body: { available: true, duration: '1_hour' },
     });
     assert.equal(enableBeforeIdentityChange.status, 200);
     assert.deepEqual(await emitWithAck(activeCreator, 'location:update', {
@@ -997,7 +1125,7 @@ test('authenticated live radar filters availability and never returns coordinate
     const reenabledAvailability = await request(url, '/api/availability', {
       method: 'POST',
       cookie: activeCreatorCookie,
-      body: { available: true },
+      body: { available: true, duration: '1_hour' },
     });
     assert.equal(reenabledAvailability.status, 200);
     await new Promise((resolve) => setTimeout(resolve, 5100));
@@ -1115,6 +1243,7 @@ test('authenticated live radar filters availability and never returns coordinate
     const hiddenSearch = await hiddenSearchPromise;
     assert.deepEqual(hiddenSearch.students, [], 'Hidden students stay hidden from friends');
 
+    const oneHourStartedAt = Date.now();
     const sharingOneHour = await request(url, '/api/map-sharing', {
       method: 'POST',
       cookie: studentCookie,
@@ -1124,32 +1253,26 @@ test('authenticated live radar filters availability and never returns coordinate
     const oneHourSharing = await readJson(sharingOneHour);
     assert.equal(sharingOneHour.status, 200);
     assert.equal(oneHourSharing.sharingMode, 'friends');
-    assert.ok(oneHourSharing.sharingExpiresAt > Date.now());
-    assert.ok(oneHourSharing.sharingExpiresAt <= Date.now() + 60 * 60 * 1000);
+    assert.ok(oneHourSharing.sharingExpiresAt >= oneHourStartedAt + 60 * 60 * 1000 - 1000);
+    assert.ok(oneHourSharing.sharingExpiresAt <= oneHourStartedAt + 60 * 60 * 1000 + 1000);
 
-    const sharingThreeHours = await request(url, '/api/map-sharing', {
+    const sharingUntilMidnight = await request(url, '/api/map-sharing', {
       method: 'POST',
       cookie: studentCookie,
-      body: { mode: 'friends', duration: '3_hours' },
+      body: { mode: 'friends', duration: 'until_midnight' },
       origin: url,
     });
-    const threeHourSharing = await readJson(sharingThreeHours);
-    assert.equal(sharingThreeHours.status, 200);
-    assert.equal(threeHourSharing.sharingMode, 'friends');
-    assert.ok(threeHourSharing.sharingExpiresAt > Date.now());
-    assert.ok(threeHourSharing.sharingExpiresAt <= Date.now() + 3 * 60 * 60 * 1000);
+    assert.equal(sharingUntilMidnight.status, 400);
+    assert.match(JSON.stringify(await readJson(sharingUntilMidnight)), /1, 3, or 8 hours/);
 
-    const sharingEightHours = await request(url, '/api/map-sharing', {
+    const sharingUntilOff = await request(url, '/api/map-sharing', {
       method: 'POST',
       cookie: studentCookie,
-      body: { mode: 'friends', duration: '8_hours' },
+      body: { mode: 'friends', duration: 'until_off' },
       origin: url,
     });
-    const eightHourSharing = await readJson(sharingEightHours);
-    assert.equal(sharingEightHours.status, 200);
-    assert.equal(eightHourSharing.sharingMode, 'friends');
-    assert.ok(eightHourSharing.sharingExpiresAt > Date.now());
-    assert.ok(eightHourSharing.sharingExpiresAt <= Date.now() + 8 * 60 * 60 * 1000);
+    assert.equal(sharingUntilOff.status, 400);
+    assert.match(JSON.stringify(await readJson(sharingUntilOff)), /1, 3, or 8 hours/);
 
     const missingDuration = await request(url, '/api/map-sharing', {
       method: 'POST',
@@ -1159,13 +1282,29 @@ test('authenticated live radar filters availability and never returns coordinate
     });
     assert.equal(missingDuration.status, 400);
 
-    const legacyDuration = await request(url, '/api/map-sharing', {
+    const threeHoursStartedAt = Date.now();
+    const threeHoursResponse = await request(url, '/api/map-sharing', {
       method: 'POST',
       cookie: studentCookie,
-      body: { mode: 'friends', duration: 'until_off' },
+      body: { mode: 'friends', duration: '3_hours' },
       origin: url,
     });
-    assert.equal(legacyDuration.status, 400);
+    assert.equal(threeHoursResponse.status, 200);
+    const threeHoursSharing = await readJson(threeHoursResponse);
+    assert.ok(threeHoursSharing.sharingExpiresAt >= threeHoursStartedAt + 3 * 60 * 60 * 1000 - 1000);
+    assert.ok(threeHoursSharing.sharingExpiresAt <= threeHoursStartedAt + 3 * 60 * 60 * 1000 + 1000);
+
+    const eightHoursStartedAt = Date.now();
+    const eightHoursResponse = await request(url, '/api/map-sharing', {
+      method: 'POST',
+      cookie: studentCookie,
+      body: { mode: 'friends', duration: '8_hours' },
+      origin: url,
+    });
+    assert.equal(eightHoursResponse.status, 200);
+    const eightHoursSharing = await readJson(eightHoursResponse);
+    assert.ok(eightHoursSharing.sharingExpiresAt >= eightHoursStartedAt + 8 * 60 * 60 * 1000 - 1000);
+    assert.ok(eightHoursSharing.sharingExpiresAt <= eightHoursStartedAt + 8 * 60 * 60 * 1000 + 1000);
 
     // Reciprocal visibility: the friend viewer is hidden, so they receive no
     // friends even though the Student is sharing — but Available Creators
@@ -1200,7 +1339,7 @@ test('authenticated live radar filters availability and never returns coordinate
     const friendViewerSharing = await request(url, '/api/map-sharing', {
       method: 'POST',
       cookie: friendViewerCookie,
-      body: { mode: 'friends', duration: '8_hours' },
+      body: { mode: 'friends', duration: '3_hours' },
       origin: url,
     });
     assert.equal(friendViewerSharing.status, 200);
@@ -1209,13 +1348,27 @@ test('authenticated live radar filters availability and never returns coordinate
     friendViewer.emit('radar:query', { radius: 50, filter: 'friends' });
     const friendResults = await friendResultsPromise;
     assert.equal(friendResults.students.length, 1);
+    const identityDatabase = new Database(databasePath);
+    let expectedStudentProfileId;
+    try {
+      expectedStudentProfileId = identityDatabase.prepare(`
+        SELECT p.id
+        FROM profile_identities p
+        JOIN users u ON u.id = p.account_id
+        WHERE u.username = 'radarstudent' AND p.identity_type = 'personal'
+      `).get().id;
+    } finally {
+      identityDatabase.close();
+    }
     assert.deepEqual(
       {
+        id: friendResults.students[0].id,
         roleBadge: friendResults.students[0].roleBadge,
         displayName: friendResults.students[0].displayName,
         ringBand: friendResults.students[0].ringBand,
       },
       {
+        id: expectedStudentProfileId,
         roleBadge: 'Student',
         displayName: 'Test radarstudent',
         ringBand: 50,
@@ -1223,7 +1376,7 @@ test('authenticated live radar filters availability and never returns coordinate
     );
     assert.doesNotMatch(
       JSON.stringify(friendResults.students),
-      /latitude|longitude|"lat"|"lng"|exactDistance|updatedAt|"uid"|angle|email|phone|location/i,
+      /latitude|longitude|"lat"|"lng"|exactDistance|updatedAt|angle|email|phone|location|uid|userId/i,
     );
     const hideStudentUpdatePromise = nextRadarResults(friendViewer, 'radar:update');
     const hideStudentResponse = await request(url, '/api/map-sharing', {
@@ -1246,7 +1399,7 @@ test('authenticated live radar filters availability and never returns coordinate
     const reshareResponse = await request(url, '/api/map-sharing', {
       method: 'POST',
       cookie: studentCookie,
-      body: { mode: 'friends', duration: '8_hours' },
+      body: { mode: 'friends', duration: '3_hours' },
       origin: url,
     });
     assert.equal(reshareResponse.status, 200);
@@ -1262,7 +1415,7 @@ test('authenticated live radar filters availability and never returns coordinate
         WHERE identity_type = 'personal' AND account_id = (
           SELECT id FROM users WHERE username = 'radarstudent'
         )
-      `).run(Date.now() - 1000);
+      `).run(Date.now() + 1500);
     } finally {
       expiryDatabase.close();
     }
@@ -1271,10 +1424,32 @@ test('authenticated live radar filters availability and never returns coordinate
       [],
       'sharing expiry removes the Student from live radar updates',
     );
+    const expiredFriendHttpResponse = await request(url, '/find-expanding', {
+      method: 'POST',
+      cookie: friendViewerCookie,
+      body: {
+        latitude: 0,
+        longitude: 0.0013,
+        start: 50,
+        max: 200,
+        filter: 'friends',
+      },
+      origin: url,
+    });
+    assert.equal(expiredFriendHttpResponse.status, 200);
+    assert.deepEqual((await readJson(expiredFriendHttpResponse)).students, []);
+    const expiredStudentSearchPromise = nextRadarResults(student);
+    student.emit('radar:query', { radius: 50, filter: 'friends' });
+    const expiredStudentSearch = await expiredStudentSearchPromise;
+    assert.deepEqual(
+      expiredStudentSearch.students,
+      [],
+      'an expired Student cannot see friends on their own radar',
+    );
     const reshareAfterExpiry = await request(url, '/api/map-sharing', {
       method: 'POST',
       cookie: studentCookie,
-      body: { mode: 'friends', duration: '8_hours' },
+      body: { mode: 'friends', duration: '3_hours' },
       origin: url,
     });
     assert.equal(reshareAfterExpiry.status, 200);
@@ -1455,8 +1630,8 @@ test('authenticated live radar filters availability and never returns coordinate
     assert.deepEqual(
       Object.keys(socketResults.creators[0]).sort(),
       [
-        'acceptBookings', 'angle', 'businessName', 'category', 'distance',
-        'hourlyRate', 'id', 'photoUrl', 'username',
+        'acceptBookings', 'angle', 'availableUntil', 'businessName', 'category',
+        'distance', 'hourlyRate', 'id', 'photoUrl', 'username',
       ].sort(),
     );
     assert.equal(socketResults.creators[0].acceptBookings, true);
@@ -1521,7 +1696,7 @@ test('authenticated live radar filters availability and never returns coordinate
     );
     assert.equal(legacyFallbackResponse.status, 405);
 
-    const searchesAlreadyMade = 2; // The socket radius-50 query and fallback request above.
+    const searchesAlreadyMade = 3; // Includes the expired Student sharing check.
     const remainingAllowedSearches = MAX_RADAR_SEARCHES_PER_HOUR - searchesAlreadyMade;
     for (let count = 0; count < remainingAllowedSearches; count += 1) {
       const allowedSearch = await request(url, '/find-expanding', {
@@ -1588,9 +1763,64 @@ test('authenticated live radar filters availability and never returns coordinate
     const makeVisibleBeforeUnverify = await request(url, '/api/availability', {
       method: 'POST',
       cookie: activeCreatorCookie,
-      body: { available: true },
+      body: { available: true, duration: '1_hour' },
     });
     assert.equal(makeVisibleBeforeUnverify.status, 200);
+    const creatorGoneUpdate = waitForCreatorGone(friendViewer, publicCreator.id);
+    const creatorExpiryNotice = waitForSocketEvent(activeCreator, 'availability:expired');
+    const creatorExpiryDatabase = new Database(databasePath);
+    try {
+      assert.equal(creatorExpiryDatabase.prepare(`
+        UPDATE creator_profiles
+        SET available_until = ?
+        WHERE user_id = (SELECT id FROM users WHERE username = 'activecreator')
+      `).run(Date.now() + 1200).changes, 1);
+    } finally {
+      creatorExpiryDatabase.close();
+    }
+    const [expiredCreatorRadar] = await Promise.all([
+      creatorGoneUpdate,
+      creatorExpiryNotice,
+    ]);
+    assert.equal(
+      expiredCreatorRadar.creators.some((creator) => creator.id === publicCreator.id),
+      false,
+    );
+    assert.doesNotMatch(
+      JSON.stringify(expiredCreatorRadar),
+      /latitude|longitude|"lat"|"lng"/i,
+    );
+    const expiredCreatorHttp = await request(url, '/active-photographers', {
+      cookie: studentCookie,
+    });
+    assert.equal(expiredCreatorHttp.status, 200);
+    assert.equal(
+      (await readJson(expiredCreatorHttp)).some((creator) => creator.id === publicCreator.id),
+      false,
+    );
+    const expiredCreatorDatabase = new Database(databasePath);
+    try {
+      assert.deepEqual(expiredCreatorDatabase.prepare(`
+        SELECT available, available_until FROM creator_profiles
+        WHERE user_id = (SELECT id FROM users WHERE username = 'activecreator')
+      `).get(), { available: 0, available_until: null });
+    } finally {
+      expiredCreatorDatabase.close();
+    }
+    const expiredCreatorAccount = await request(url, '/api/me', {
+      cookie: activeCreatorCookie,
+    });
+    assert.equal(expiredCreatorAccount.status, 200);
+    const expiredCreatorAccountData = await readJson(expiredCreatorAccount);
+    assert.equal(expiredCreatorAccountData.user.creatorProfile.available, false);
+    assert.equal(expiredCreatorAccountData.user.creatorProfile.availableUntil, null);
+
+    const makeVisibleForUnverify = await request(url, '/api/availability', {
+      method: 'POST',
+      cookie: activeCreatorCookie,
+      body: { available: true, duration: '1_hour' },
+    });
+    assert.equal(makeVisibleForUnverify.status, 200);
     const revokeCreatorVerification = new Database(databasePath);
     try {
       assert.equal(revokeCreatorVerification.prepare(`

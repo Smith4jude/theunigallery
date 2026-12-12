@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import './SharingControl.css'
 
 const SHARING_DURATIONS = [
@@ -24,6 +24,7 @@ export default function SharingControl({
   onStop,
   className = '',
 }) {
+  const groupName = useId()
   const [duration, setDuration] = useState('1_hour')
   const [nowMs, setNowMs] = useState(null)
   useEffect(() => {
@@ -38,56 +39,64 @@ export default function SharingControl({
     Number.isFinite(expiresAt) && nowMs !== null && expiresAt > nowMs
   const paused = mode === 'friends' && !emailVerified
   const endTime = formatEndTime(expiresAt)
+  const statusText = active
+    ? `Sharing with friends${endTime ? ` · until ${endTime}` : ''}.`
+    : paused
+      ? 'Sharing is paused until your email is verified.'
+      : 'You are hidden from the Map.'
 
   return (
     <div className={`sharing-control${className ? ` ${className}` : ''}`}>
-      {active ? (
-        <div className="sharing-control__status" role="status">
-          <p>
-            You&apos;re visible to friends
-            {endTime ? ` until ${endTime}.` : '.'}
-          </p>
-          <button
-            disabled={busy}
-            onClick={() => onStop?.()}
-            type="button"
-          >Hidden</button>
-        </div>
-      ) : (
-        <>
-          <p className="sharing-control__note" role="status">
-            {paused
-              ? 'Friends sharing is paused until your email is verified.'
-              : 'You are hidden from the Map.'}
-          </p>
-          <div className="sharing-control__row">
-            <label className="sharing-control__duration">
-              <span>Share with friends for</span>
-              <select
-                aria-label="Sharing duration"
-                disabled={!emailVerified || busy}
-                onChange={(event) => setDuration(event.currentTarget.value)}
-                value={duration}
+      <p className="sharing-control__status" role="status">{statusText}</p>
+      {!active && (
+        <fieldset
+          className="sharing-control__durations"
+          disabled={!emailVerified || busy}
+        >
+          <legend>Share with friends for</legend>
+          <div className="sharing-control__options">
+            {SHARING_DURATIONS.map((option) => (
+              <label
+                className={`sharing-control__option${duration === option.value
+                  ? ' is-selected'
+                  : ''}`}
+                key={option.value}
               >
-                {SHARING_DURATIONS.map((option) => (
-                  <option key={option.value} value={option.value}>{option.label}</option>
-                ))}
-              </select>
-            </label>
-            <button
-              disabled={!emailVerified || busy}
-              onClick={() => onStart?.(duration)}
-              type="button"
-            >Share</button>
-            {mode === 'friends' && (
-              <button
-                disabled={busy}
-                onClick={() => onStop?.()}
-                type="button"
-              >Hidden</button>
-            )}
+                <input
+                  checked={duration === option.value}
+                  name={groupName}
+                  onChange={() => setDuration(option.value)}
+                  type="radio"
+                  value={option.value}
+                />
+                <span>{option.label}</span>
+              </label>
+            ))}
           </div>
-        </>
+        </fieldset>
+      )}
+      <p className="sharing-control__note">
+        Friends see which distance ring you&apos;re in (50, 100 or 200 m),
+        never your exact location.
+      </p>
+      <button
+        className="sharing-control__primary"
+        disabled={busy || (!active && !emailVerified)}
+        onClick={() => {
+          if (active) {
+            onStop?.()
+          } else {
+            onStart?.(duration)
+          }
+        }}
+        type="button"
+      >
+        {active ? 'Stop sharing' : 'Share with friends'}
+      </button>
+      {paused && (
+        <p className="sharing-control__hint">
+          Verify your email to share with friends.
+        </p>
       )}
     </div>
   )

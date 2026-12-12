@@ -136,6 +136,20 @@ function canSetAvailability(user) {
     user?.creatorProfile?.id === user?.activeIdentityId;
 }
 
+function clearCreatorAvailability(userId, devices, positions) {
+  const removed = positions.delete(userId);
+  const device = devices.find((candidate) => candidate.userId === userId);
+  if (device) {
+    device.available = false;
+    device.availableUntil = null;
+    device.online = false;
+    device.lat = null;
+    device.lng = null;
+    device.accuracy = null;
+  }
+  return removed;
+}
+
 function sessionAngle(sessionId, userId) {
   const value = crypto.createHmac('sha256', sessionId)
     .update(String(userId))
@@ -192,7 +206,9 @@ function getNearbyCreators({
       candidate.userId === userId &&
       Number.isSafeInteger(candidate.creatorProfileId) &&
       candidate.available === true &&
-      candidate.online === true);
+      candidate.online === true &&
+      Number.isSafeInteger(candidate.availableUntil) &&
+      candidate.availableUntil > now);
     if (!device || isBlockedBetween(requesterId, userId) ||
         (includeCreator && !includeCreator(userId))) continue;
 
@@ -213,6 +229,7 @@ function getNearbyCreators({
         photoUrl: `/photographer/${device.creatorProfileId}/photo`,
         acceptBookings: device.acceptBookings === true,
         hourlyRate: Number.isFinite(device.hourlyRate) ? device.hourlyRate : null,
+        availableUntil: device.availableUntil,
         distance: exactDistance <= 50 ? 50 : exactDistance <= 100 ? 100 : 200,
         angle: sessionAngle(sessionId, device.creatorProfileId),
       },
@@ -350,6 +367,7 @@ module.exports = {
   allowRadarContinuation,
   allowPositionUpdate,
   canSetAvailability,
+  clearCreatorAvailability,
   createSocketAuthMiddleware,
   getNearbyCreators,
   getNearbyStudents,

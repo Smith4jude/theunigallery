@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TheUniGallery — New Design Preview</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Inter, system-ui, sans-serif; background:#080809; color:#f5f5f5; display:flex; flex-direction:column; align-items:center; padding:24px 12px 40px; gap:16px; }
+  h1 { font-size:20px; margin:4px 0 0; }
+  .sub { color:#a1a1aa; font-size:13px; max-width:520px; text-align:center; line-height:1.5; margin:0; }
+  .preview-controls { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; }
+  .preview-controls button { min-height:44px; padding:0 16px; border-radius:999px; border:1px solid #3f3f46; background:#171719; color:#fff; font-weight:800; font-size:13px; cursor:pointer; }
+  .preview-controls button.active { background:#ff6a00; color:#111; border-color:#ff6a00; }
+  .phone { position:relative; width:min(390px, 94vw); height:min(780px, 92svh); border-radius:44px; border:1px solid #2a2a2e; background:radial-gradient(circle at 50% 62%, #2a1408 0%, #141114 55%, #0e0e10 100%); overflow:hidden; box-shadow:0 24px 80px rgba(0,0,0,.6); }
+  .search { position:absolute; top:10px; left:16px; right:16px; height:42px; border-radius:999px; background:rgba(255,255,255,.07); border:1px solid rgba(255,255,255,.12); display:flex; align-items:center; padding:0 16px; color:#a1a1aa; font-size:13px; }
+  .panel { position:absolute; top:60px; left:12px; right:12px; background:transparent; border:0; padding:2px; display:grid; gap:6px; z-index:3; }
+  .chips { display:flex; gap:6px; }
+  .chip { flex:1; min-height:38px; border-radius:999px; border:1px solid rgba(255,255,255,.1); background:rgba(255,255,255,.06); color:#e4e4e7; font-weight:800; font-size:12px; cursor:pointer; }
+  .chip.active { background:#ff6a00; color:#111; border-color:#ff6a00; }
+  .statusline { display:flex; justify-content:center; align-items:center; gap:8px; min-height:44px; border-radius:999px; border:1px solid rgba(255,255,255,.14); background:rgba(255,255,255,.06); font-size:12px; font-weight:800; }
+  .statusline .change { color:#ffd2ad; text-decoration:underline; text-underline-offset:2px; min-height:44px; display:inline-flex; align-items:center; padding:0 4px; margin:-6px -4px; cursor:pointer; }
+  .find-btn { position:absolute; left:50%; transform:translateX(-50%); bottom:calc(72px + 16px + 12px + env(safe-area-inset-bottom)); z-index:3; min-height:48px; padding:0 28px; border:0; border-radius:999px; background:#ff6a00; color:#111; font-weight:900; font-size:13px; letter-spacing:.04em; cursor:pointer; box-shadow:0 8px 24px rgba(0,0,0,.35); }
+  .rings { position:absolute; left:50%; top:64%; width:min(84%,300px); aspect-ratio:1; transform:translate(-50%,-50%); }
+  .ring { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); border-radius:50%; border:2px solid rgba(255,255,255,.55); }
+  .ring.o { width:100%; aspect-ratio:1; } .ring.m { width:70%; aspect-ratio:1; } .ring.i { width:52%; aspect-ratio:1; border-color:rgba(255,255,255,.85); }
+  .rlabel { position:absolute; top:100%; left:50%; transform:translate(-50%,-50%); background:rgba(0,0,0,.88); color:#fff; font-size:12px; font-weight:800; padding:2px 6px; border-radius:999px; white-space:nowrap; }
+  .me { position:absolute; left:50%; top:64%; transform:translate(-50%,-50%); width:64px; height:64px; border-radius:50%; background:#ff6a00; color:#111; display:grid; place-items:center; font-weight:900; font-size:20px; box-shadow:0 0 0 10px rgba(255,106,0,.18); z-index:2; }
+  .avatar { position:absolute; width:52px; height:52px; border-radius:50%; background:#ff6a00; color:#111; display:grid; place-items:center; font-weight:900; font-size:16px; border:2px solid #0e0e10; cursor:pointer; z-index:2; }
+  .avatar .dist { position:absolute; top:52px; left:50%; transform:translateX(-50%); background:rgba(0,0,0,.88); color:#fff; font-size:12px; font-weight:800; padding:1px 6px; border-radius:999px; }
+  .badge { position:absolute; top:-3px; right:-3px; width:20px; height:20px; border-radius:50%; background:#fff; color:#111; font-size:11px; display:grid; place-items:center; border:1px solid #ddd; }
+  .nav { position:absolute; left:12px; right:12px; bottom:calc(16px + env(safe-area-inset-bottom)); height:72px; background:#fff; border-radius:999px; display:flex; align-items:center; padding:8px 18px; gap:8px; z-index:3; }
+  .nav button { position:relative; flex:1; height:56px; border:0; background:transparent; border-radius:999px; color:#27272a; font-size:12px; font-weight:800; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; cursor:pointer; }
+  .nav button.active { color:#8e3900; }
+  .nav button.active::before { content:""; position:absolute; top:50%; left:50%; width:36px; height:36px; border-radius:50%; background:#ff6a00; transform:translate(-50%,-75%); }
+  .nav .ico { font-size:19px; line-height:1; position:relative; z-index:1; }
+  .nav .lbl { position:relative; z-index:1; }
+  .nav button.create { flex:0 0 48px; width:48px; height:48px; border-radius:50%; background:#ff6a00; color:#111; font-size:24px; }
+  .backdrop { position:absolute; inset:0; background:rgba(0,0,0,.45); opacity:0; pointer-events:none; transition:opacity .18s ease; z-index:5; }
+  .backdrop.show { opacity:1; pointer-events:auto; }
+  .sheet { position:absolute; left:0; right:0; bottom:0; z-index:6; background:#171719; border:1px solid rgba(255,255,255,.18); border-bottom:0; border-radius:28px 28px 0 0; padding:10px 20px calc(20px + env(safe-area-inset-bottom)); transform:translateY(105%); transition:transform .22s ease; max-height:82%; overflow-y:auto; }
+  .sheet.show { transform:translateY(0); }
+  .handle { width:44px; height:5px; border-radius:999px; background:#52525b; margin:2px auto 14px; }
+  .eyebrow { color:#ffb37a; font-size:11px; font-weight:900; letter-spacing:.14em; margin:0; }
+  .sheet h2 { margin:4px 0 6px; font-size:23px; }
+  .sheet .x { position:absolute; top:16px; right:16px; width:44px; height:44px; border-radius:50%; border:0; background:rgba(255,255,255,.08); color:#fff; font-size:18px; cursor:pointer; }
+  .sheet p { color:#d4d4d8; font-size:14px; line-height:1.5; margin:8px 0; }
+  .sheet label { display:block; color:#a1a1aa; font-size:12px; font-weight:700; margin:14px 0 6px; }
+  .sheet select { width:100%; min-height:48px; border-radius:14px; border:1px solid rgba(255,255,255,.2); background:#202023; color:#fff; font-size:15px; padding:0 12px; }
+  .primary { width:100%; min-height:54px; margin-top:14px; border:0; border-radius:999px; background:#ff6a00; color:#111; font-size:15px; font-weight:900; cursor:pointer; }
+  .secondary { width:100%; min-height:50px; margin-top:10px; border-radius:999px; border:1px solid rgba(255,255,255,.25); background:transparent; color:#fff; font-size:14px; font-weight:800; cursor:pointer; }
+  .rowbtns { display:grid; gap:10px; margin-top:6px; }
+  .creator-head { display:flex; gap:14px; align-items:center; margin-top:8px; }
+  .creator-head .photo { width:64px; height:64px; border-radius:50%; background:linear-gradient(135deg,#ff6a00,#93370d); display:grid; place-items:center; font-weight:900; font-size:20px; color:#111; flex:0 0 auto; }
+  .price { color:#ffd2ad; font-weight:900; }
+  .radio-row { display:flex; align-items:center; gap:12px; min-height:52px; border:1px solid rgba(255,255,255,.14); border-radius:16px; padding:10px 14px; margin-top:8px; font-size:14px; color:#e4e4e7; cursor:pointer; background:rgba(255,255,255,.04); }
+  .radio-row input { width:20px; height:20px; accent-color:#ff6a00; }
+  .note { color:#a1a1aa; font-size:12px; text-align:center; max-width:520px; line-height:1.5; margin:0; }
+  @media (prefers-reduced-motion: reduce) { .sheet,.backdrop { transition:none; } }
+</style>
+</head>
+<body>
+<h1>TheUniGallery — new setup preview</h1>
+<p class="sub">A simple practice page, not the real app. Tap a sheet below to see how the new bottom-sheet setup would look before we build it into the app.</p>
+<div class="preview-controls">
+  <button data-open="sharing" class="active">1 · Sharing</button>
+  <button data-open="creator">2 · Creator</button>
+  <button data-open="friend">3 · Friend request</button>
+  <button data-open="report">4 · Report</button>
+  <button data-open="">Close sheet</button>
+</div>
+
+<div class="phone" id="phone">
+  <div class="search">⌕&nbsp; Search exact username…</div>
+  <div class="panel">
+    <div class="chips">
+      <button class="chip active">All Nearby</button>
+      <button class="chip">Creators</button>
+      <button class="chip">Friends</button>
+    </div>
+    <div class="statusline"><span>Hidden: nobody can see you</span><span class="change" data-open="sharing">Change</span></div>
+  </div>
+  <button class="find-btn">FIND NEARBY</button>
+
+  <div class="rings">
+    <span class="ring o"></span><span class="ring m"></span><span class="ring i"></span>
+    <span class="rlabel" style="left:50%; top:100%;">200 m</span>
+    <span class="rlabel" style="left:50%; top:85%;">100 m</span>
+    <span class="rlabel" style="left:50%; top:76%;">50 m</span>
+  </div>
+  <div class="me">SA</div>
+  <button class="avatar" style="left:68%; top:68%;" data-open="creator">CC<span class="badge">◉</span><span class="dist">200 m</span></button>
+  <button class="avatar" style="left:24%; top:58%;" data-open="friend">SB<span class="badge">S</span><span class="dist">50 m</span></button>
+
+  <div class="backdrop" id="backdrop"></div>
+
+  <section class="sheet" id="sheet-sharing" aria-label="Who can see you">
+    <div class="handle"></div><button class="x" data-close aria-label="Close">×</button>
+    <p class="eyebrow">MAP VISIBILITY</p><h2>Who can see you</h2>
+    <p>You are hidden from the Map.</p>
+    <label for="dur">Share with friends for</label>
+    <select id="dur"><option>1 hour</option><option>3 hours</option><option>8 hours</option></select>
+    <button class="primary">Share</button>
+    <p class="note" style="margin-top:12px;">Preview note: these are the approved bounded options from the committed v1.0 — not “until midnight / until I turn it off”.</p>
+  </section>
+
+  <section class="sheet" id="sheet-creator" aria-label="Creator profile">
+    <div class="handle"></div><button class="x" data-close aria-label="Close">×</button>
+    <p class="eyebrow">CREATOR</p>
+    <div class="creator-head"><div class="photo">CC</div><div><h2 style="margin:0;">Creator C Studio</h2><p style="margin:2px 0;">@creatorc · Portrait</p><p class="price" style="margin:2px 0;">GH₵100 / hour</p></div></div>
+    <p>Available now · about 200 m away (distances are rounded)</p>
+    <div class="rowbtns"><button class="primary">BOOK</button><button class="secondary">Message</button><button class="secondary">Report profile</button></div>
+  </section>
+
+  <section class="sheet" id="sheet-friend" aria-label="Friend request">
+    <div class="handle"></div><button class="x" data-close aria-label="Close">×</button>
+    <p class="eyebrow">FRIEND REQUEST</p>
+    <div class="creator-head"><div class="photo">SB</div><div><h2 style="margin:0;">Student B</h2><p style="margin:2px 0;">@studentb · wants to be friends</p></div></div>
+    <p>If you both share, you’ll see each other on the Map in rounded distance bands.</p>
+    <div class="rowbtns"><button class="primary">Accept</button><button class="secondary">Decline</button></div>
+  </section>
+
+  <section class="sheet" id="sheet-report" aria-label="Report photo">
+    <div class="handle"></div><button class="x" data-close aria-label="Close">×</button>
+    <p class="eyebrow">COMMUNITY SAFETY</p><h2>Report this photo</h2>
+    <p>Choose a reason. Our team reviews reports — the creator isn’t told who reported.</p>
+    <label class="radio-row"><input type="radio" name="reason"> Harassment</label>
+    <label class="radio-row"><input type="radio" name="reason"> Impersonation</label>
+    <label class="radio-row"><input type="radio" name="reason"> Inappropriate content</label>
+    <label class="radio-row"><input type="radio" name="reason"> Other</label>
+    <div class="rowbtns"><button class="primary">Submit report</button><button class="secondary" data-close>Cancel</button></div>
+  </section>
+
+  <nav class="nav" aria-label="Main navigation preview">
+    <button class="active"><span class="ico">▦</span><span class="lbl">Map</span></button>
+    <button><span class="ico">◎</span><span class="lbl">Discover</span></button>
+    <button class="create">+</button>
+    <button><span class="ico">◔</span><span class="lbl">Chat</span></button>
+    <button><span class="ico">◉</span><span class="lbl">Profile</span></button>
+  </nav>
+</div>
+<p class="note">Preview only — no real data, nothing is sent anywhere. The real app keeps today’s pages for Settings/Friends/legal text; sheets are for these short actions.</p>
+
+<script>
+  const backdrop = document.getElementById('backdrop');
+  const sheets = [...document.querySelectorAll('.sheet')];
+  const buttons = [...document.querySelectorAll('[data-open]')];
+  function openSheet(name) {
+    sheets.forEach(s => s.classList.toggle('show', s.id === 'sheet-' + name));
+    backdrop.classList.toggle('show', !!name);
+    buttons.forEach(b => b.classList.toggle('active', b.dataset.open === name));
+  }
+  buttons.forEach(b => b.addEventListener('click', () => openSheet(b.dataset.open)));
+  document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => openSheet('')));
+  backdrop.addEventListener('click', () => openSheet(''));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') openSheet(''); });
+  openSheet('sharing');
+</script>
+</body>
+</html>

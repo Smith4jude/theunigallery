@@ -496,3 +496,118 @@ test('legacy accounts and posts migrate to personal identities while preserving 
     cleanupDatabaseArtifacts(databasePath);
   }
 });
+
+test('timed Creator availability migration hides legacy rows without a future expiry', () => {
+  const databasePath = path.join(
+    __dirname,
+    `creator-timed-availability-migration-${process.pid}-${Date.now()}.db`,
+  );
+  const dbModulePath = path.join(__dirname, '..', 'db.js');
+  const seed = spawnSync(process.execPath, [
+    '-e',
+    `
+      const store = require(${JSON.stringify(dbModulePath)});
+      const userId = Number(store.insertUser({
+        username: 'timed-migration-creator',
+        email: 'timed-migration-creator@example.test',
+        password_hash: 'test-hash',
+        role: 'client',
+        spot: '',
+        phone: '',
+      }));
+      store.saveCreatorProfile({
+        user_id: userId,
+        business_name: 'Timed Migration Studio',
+        business_name_key: 'timed migration studio',
+        profile_photo: 'stored-photo',
+        category: 'Portrait',
+        bio: '',
+        hourly_rate: 10000,
+        accept_bookings: 0,
+      });
+      store.setCreatorAvailability(userId, true, Date.now() + 3600000);
+      store.db.exec(\`
+        DROP TRIGGER creator_availability_expiry_update_guard;
+        UPDATE creator_profiles SET available = 1, available_until = NULL
+          WHERE user_id = \${userId};
+        DELETE FROM schema_migrations WHERE name = 'creator_timed_availability_v1';
+      \`);
+      store.db.close();
+    `,
+  ], {
+    cwd: path.join(__dirname, '..'),
+    encoding: 'utf8',
+    env: { ...process.env, GPC_DB_PATH: databasePath },
+  });
+
+  let backupPath;
+  try {
+    assert.equal(seed.status, 0, `${seed.stdout}\n${seed.stderr}`);
+    const migration = spawnSync(process.execPath, [
+      '-e',
+      `require(${JSON.stringify(dbModulePath)});`,
+    ], {
+      cwd: path.join(__dirname, '..'),
+      encoding: 'utf8',
+      env: { ...process.env, GPC_DB_PATH: databasePath },
+    });
+    backupPath = migration.stdout.match(
+      /\[DB\] Created pre-migration backup: (.+)\r?\n/,
+    )?.[1];
+    assert.equal(migration.status, 0, `${migration.stdout}\n${migration.stderr}`);
+    assert.ok(backupPath, migration.stdout);
+    assert.match(migration.stdout, /Creator timed availability migration hid 1 profile/);
+
+    const migrated = new Database(databasePath);
+    try {
+      assert.deepEqual(migrated.prepare(`
+        SELECT available, available_until FROM creator_profiles
+        WHERE business_name = 'Timed Migration Studio'
+      `).get(), { available: 0, available_until: null });
+      assert.deepEqual(migrated.pragma('foreign_key_check'), []);
+    } finally {
+      migrated.close();
+    }
+
+    const rerun = spawnSync(process.execPath, [
+      '-e',
+      `require(${JSON.stringify(dbModulePath)});`,
+    ], {
+      cwd: path.join(__dirname, '..'),
+      encoding: 'utf8',
+      env: { ...process.env, GPC_DB_PATH: databasePath },
+    });
+    assert.equal(rerun.status, 0, `${rerun.stdout}\n${rerun.stderr}`);
+    assert.doesNotMatch(rerun.stdout, /Creator timed availability migration hid/);
+  } finally {
+    cleanupDatabaseArtifacts(databasePath);
+  }
+});
+
+test('Creator availability expiry hides the profile and returns its account id', () => {
+  const userId = Number(db.insertUser({
+    username: 'expiry-creator',
+    email: 'expiry-creator@example.test',
+    password_hash: 'test-hash',
+    role: 'client',
+    spot: '',
+    phone: '',
+  }));
+  db.saveCreatorProfile({
+    user_id: userId,
+    business_name: 'Expiry Studio',
+    business_name_key: 'expiry studio',
+    profile_photo: 'stored-photo',
+    category: 'Portrait',
+    bio: '',
+    hourly_rate: 10000,
+    accept_bookings: 0,
+  });
+  const expiresAt = Date.now() + 1000;
+  assert.equal(db.setCreatorAvailability(userId, true, expiresAt), 1);
+  assert.deepEqual(db.expireCreatorAvailability(expiresAt - 1), []);
+  assert.deepEqual(db.expireCreatorAvailability(expiresAt), [userId]);
+  const profile = db.findCreatorProfileByUserId(userId);
+  assert.equal(profile.available, 0);
+  assert.equal(profile.available_until, null);
+});

@@ -18,6 +18,7 @@ const { readJson, readText } = require('./helpers/response-body.cjs');
 const root = path.join(__dirname, '..');
 const migrationName = 'personal_account_friendships_v1';
 const radarMigrationName = 'friends_radar_sharing_and_declines_v1';
+const sharingExpiryMigrationName = 'personal_sharing_future_expiry_v2';
 const friendRequestCooldownMs = 7 * 24 * 60 * 60 * 1000;
 const genericRequestMessage = 'If that person can be added, we sent a request.';
 
@@ -184,7 +185,7 @@ test('Friends API enforces personal-only privacy, actions, blocks, limits, and m
       WHERE account_id = ? AND identity_type = 'personal'
     \`).run(legacyUserId);
     store.db.prepare('DELETE FROM schema_migrations WHERE name = ?')
-      .run('personal_sharing_requires_expiry_v1');
+      .run(${JSON.stringify(sharingExpiryMigrationName)});
     store.db.exec('DROP TABLE friendships');
     store.db.prepare('DELETE FROM schema_migrations WHERE name = ?').run(${JSON.stringify(migrationName)});
     store.db.close();
@@ -242,8 +243,8 @@ test('Friends API enforces personal-only privacy, actions, blocks, limits, and m
     ).get(radarMigrationName), 'radar migration records successful completion');
     assert.ok(database.prepare(
       'SELECT 1 FROM schema_migrations WHERE name = ?',
-    ).get('personal_sharing_requires_expiry_v1'),
-    'sharing expiry migration records successful completion');
+    ).get(sharingExpiryMigrationName),
+    'future sharing expiry migration records successful completion');
     const legacySharing = database.prepare(`
       SELECT p.sharing_mode, p.sharing_expires_at
       FROM profile_identities p
@@ -252,6 +253,45 @@ test('Friends API enforces personal-only privacy, actions, blocks, limits, and m
     `).get();
     assert.equal(legacySharing.sharing_mode, 'ghost');
     assert.equal(legacySharing.sharing_expires_at, null);
+    assert.ok(
+      output.includes('[DB] Personal sharing expiry migration hid 1 profile(s).'),
+      'the migration reports the number of no-expiry profiles hidden',
+    );
+    const legacyIdentity = database.prepare(`
+      SELECT p.id
+      FROM profile_identities p
+      JOIN users u ON u.id = p.account_id
+      WHERE u.username = 'friends-legacy-user' AND p.identity_type = 'personal'
+    `).get();
+    assert.throws(() => database.prepare(`
+      UPDATE profile_identities
+      SET sharing_mode = 'friends', sharing_expires_at = NULL
+      WHERE id = ?
+    `).run(legacyIdentity.id), /Friends sharing requires a future expiry/);
+    assert.throws(() => database.prepare(`
+      UPDATE profile_identities
+      SET sharing_mode = 'friends', sharing_expires_at = ?
+      WHERE id = ?
+    `).run(Date.now() - 1000, legacyIdentity.id),
+    /Friends sharing requires a future expiry/);
+    const migrationRerun = spawnSync(process.execPath, ['-e', `
+      const store = require(${JSON.stringify(path.join(root, 'db.js'))});
+      store.db.close();
+    `], {
+      cwd: root,
+      env: { ...process.env, GPC_DB_PATH: databasePath },
+      encoding: 'utf8',
+    });
+    assert.equal(
+      migrationRerun.status,
+      0,
+      migrationRerun.stderr || migrationRerun.stdout,
+    );
+    assert.doesNotMatch(
+      migrationRerun.stdout,
+      /Personal sharing expiry migration hid/,
+      'rerunning the migration does not mutate rows again',
+    );
     assert.ok(database.pragma('table_info(profile_identities)')
       .some((column) => column.name === 'sharing_mode'));
     assert.ok(database.prepare(`
@@ -576,6 +616,75 @@ test('Friends API enforces personal-only privacy, actions, blocks, limits, and m
       Math.min(accounts.alice.userId, accounts.bob.userId),
       Math.max(accounts.alice.userId, accounts.bob.userId),
     ).count, 0, 'unblocking does not restore a friendship');
+
+    // Blocking by personal identity id (the Map friend peek flow) ends the
+    // friendship and removes the pair from each other's chat immediately.
+    const blockChatAlice = insertAccount(database, { username: 'block-chat-alice' });
+    const blockChatBob = insertAccount(database, { username: 'block-chat-bob' });
+    const blockChatNow = Date.now();
+    const [blockChatLow, blockChatHigh] = [
+      blockChatAlice.userId,
+      blockChatBob.userId,
+    ].sort((first, second) => first - second);
+    database.prepare(`
+      INSERT INTO friendships (
+        user_low_id, user_high_id, requester_id, status, created_at, updated_at
+      ) VALUES (?, ?, ?, 'accepted', ?, ?)
+    `).run(blockChatLow, blockChatHigh, blockChatAlice.userId, blockChatNow, blockChatNow);
+    const preBlockMessage = await request(url, '/send-message', {
+      method: 'POST',
+      cookie: blockChatAlice.cookie,
+      body: { toIdentityId: blockChatBob.personalIdentityId, text: 'Before the block' },
+    });
+    assert.equal(preBlockMessage.status, 201, await readText(preBlockMessage));
+    const threadBeforeBlock = await request(
+      url,
+      `/messages?identityId=${blockChatAlice.personalIdentityId}`,
+      { cookie: blockChatBob.cookie },
+    );
+    assert.equal(threadBeforeBlock.status, 200);
+
+    const blockByIdentity = await request(url, '/api/settings/blocks', {
+      method: 'POST',
+      body: { identityId: blockChatBob.personalIdentityId },
+      cookie: blockChatAlice.cookie,
+    });
+    assert.equal(blockByIdentity.status, 200, await readText(blockByIdentity));
+    assert.equal(database.prepare(`
+      SELECT COUNT(*) AS count FROM user_blocks
+      WHERE blocker_id = ? AND blocked_id = ?
+    `).get(blockChatAlice.userId, blockChatBob.userId).count, 1);
+    assert.equal(database.prepare(`
+      SELECT COUNT(*) AS count FROM friendships
+      WHERE user_low_id = ? AND user_high_id = ?
+    `).get(blockChatLow, blockChatHigh).count, 0,
+    'blocking by identity ends location sharing between the pair');
+
+    const threadAfterBlock = await request(
+      url,
+      `/messages?identityId=${blockChatAlice.personalIdentityId}`,
+      { cookie: blockChatBob.cookie },
+    );
+    assert.equal(threadAfterBlock.status, 404);
+    const inboxAfterBlock = await request(url, '/messages', {
+      cookie: blockChatBob.cookie,
+    });
+    assert.equal(inboxAfterBlock.status, 200);
+    assert.equal((await readJson(inboxAfterBlock)).conversations.some(
+      (conversation) => conversation.identityId === blockChatAlice.personalIdentityId,
+    ), false);
+    const blockedSendFromBob = await request(url, '/send-message', {
+      method: 'POST',
+      cookie: blockChatBob.cookie,
+      body: { toIdentityId: blockChatAlice.personalIdentityId, text: 'After the block' },
+    });
+    assert.equal(blockedSendFromBob.status, 409);
+    const blockedSendFromAlice = await request(url, '/send-message', {
+      method: 'POST',
+      cookie: blockChatAlice.cookie,
+      body: { toIdentityId: blockChatBob.personalIdentityId, text: 'After the block' },
+    });
+    assert.equal(blockedSendFromAlice.status, 409);
 
     await sendAccountRequest(url, accounts.erin.cookie, 'friends-finn');
     await sendAccountRequest(url, accounts.finn.cookie, 'friends-erin');

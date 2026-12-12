@@ -7,17 +7,17 @@ import BottomSheet from './BottomSheet.jsx'
 import ReportDialog from './ReportDialog.jsx'
 import './PostFeedPanel.css'
 
-const feedTabs = [
-  { id: 'for-you', label: 'For you' },
-  { id: 'nearby', label: 'Nearby' },
-  { id: 'events', label: 'Events' },
-  { id: 'polls', label: 'Polls' },
-]
-
-const feedRoleFilters = [
-  { id: 'all', label: 'All' },
-  { id: 'creator', label: 'Creators' },
-  { id: 'student', label: 'Students' },
+// One filter strip for Discover. Content tabs (For you, Nearby, Events,
+// Polls) and profile-role filters (Creators, Students) share the strip:
+// Creators/Students show photo posts from that role, the rest show their
+// content type across all roles.
+const discoverFilters = [
+  { id: 'for-you', label: 'For you', tab: 'for-you', role: 'all' },
+  { id: 'nearby', label: 'Nearby', tab: 'nearby', role: 'all' },
+  { id: 'creators', label: 'Creators', tab: 'for-you', role: 'creator' },
+  { id: 'students', label: 'Students', tab: 'for-you', role: 'student' },
+  { id: 'events', label: 'Events', tab: 'events', role: 'all' },
+  { id: 'polls', label: 'Polls', tab: 'polls', role: 'all' },
 ]
 
 function displayName(identity) {
@@ -73,7 +73,7 @@ export default function PostFeedPanel({
   const [matchError, setMatchError] = useState('')
   const [matchResults, setMatchResults] = useState(null)
   const [matchScannedCount, setMatchScannedCount] = useState(0)
-  const tabRefs = useRef([])
+  const discoverFilterRefs = useRef([])
   const feedListRef = useRef(null)
   const touchStartYRef = useRef(null)
 
@@ -121,19 +121,14 @@ export default function PostFeedPanel({
     setRefreshKey((key) => key + 1)
   }
 
-  function handleTabKeyDown(event, currentIndex) {
-    let nextIndex = currentIndex
-    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % feedTabs.length
-    else if (event.key === 'ArrowLeft') {
-      nextIndex = (currentIndex - 1 + feedTabs.length) % feedTabs.length
-    } else if (event.key === 'Home') nextIndex = 0
-    else if (event.key === 'End') nextIndex = feedTabs.length - 1
-    else return
-
-    event.preventDefault()
-    const nextTab = feedTabs[nextIndex]
-    setActiveTab(nextTab.id)
-    tabRefs.current[nextIndex]?.focus()
+  function selectDiscoverFilter(filter, index) {
+    setError('')
+    setRoleFilter(filter.role)
+    setActiveTab(filter.tab)
+    discoverFilterRefs.current[index]?.scrollIntoView({
+      block: 'nearest',
+      inline: 'nearest',
+    })
   }
 
   function handleFeedTouchStart(event) {
@@ -451,66 +446,49 @@ export default function PostFeedPanel({
           <h2>Discover</h2>
         </div>
       </header>
-      <button
-        className="post-feed__find-photos"
-        onClick={openFindPhotos}
-        type="button"
-      >
-        Find My Photos
-      </button>
-      <label className="post-feed__search">
-        <span aria-hidden="true">⌕</span>
-        <span className="sr-only">Search posts or an exact username</span>
-        <input
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Search posts or exact username…"
-          type="search"
-          value={query}
-        />
-      </label>
-      <div className="post-feed__role-filter" role="group" aria-label="Filter posts by profile type">
-        {feedRoleFilters.map((filter) => (
-          <button
-            aria-pressed={roleFilter === filter.id}
-            className={roleFilter === filter.id ? 'is-active' : ''}
-            key={filter.id}
-            onClick={() => {
-              setError('')
-              setRoleFilter(filter.id)
-            }}
-            type="button"
-          >
-            {filter.label}
-          </button>
-        ))}
+      <div className="post-feed__search-row">
+        <label className="post-feed__search">
+          <span aria-hidden="true">⌕</span>
+          <span className="sr-only">Search posts or an exact username</span>
+          <input
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search posts or exact username…"
+            type="search"
+            value={query}
+          />
+        </label>
+        <button
+          className="post-feed__find-photos"
+          onClick={openFindPhotos}
+          type="button"
+        >
+          Find My Photos
+        </button>
       </div>
-      <div className="post-feed__tabs" role="tablist" aria-label="Discover feed">
-        {feedTabs.map((tab, index) => (
-          <button
-            aria-controls="post-feed__panel"
-            aria-selected={activeTab === tab.id}
-            className={activeTab === tab.id ? 'is-active' : ''}
-            id={`post-feed__tab-${tab.id}`}
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            onKeyDown={(event) => handleTabKeyDown(event, index)}
-            ref={(element) => { tabRefs.current[index] = element }}
-            role="tab"
-            tabIndex={activeTab === tab.id ? 0 : -1}
-            type="button"
-          >
-            {tab.label}
-          </button>
-        ))}
+      <div className="post-feed__filter-strip" role="group" aria-label="Discover filters">
+        {discoverFilters.map((filter, index) => {
+          const isActive = activeTab === filter.tab && roleFilter === filter.role
+          return (
+            <button
+              aria-pressed={isActive}
+              className={isActive ? 'is-active' : ''}
+              key={filter.id}
+              onClick={() => selectDiscoverFilter(filter, index)}
+              ref={(element) => { discoverFilterRefs.current[index] = element }}
+              type="button"
+            >
+              {filter.label}
+            </button>
+          )
+        })}
       </div>
       <div
-        aria-labelledby={`post-feed__tab-${activeTab}`}
+        aria-label="Discover results"
         className="post-feed__list"
         id="post-feed__panel"
         onTouchEnd={handleFeedTouchEnd}
         onTouchStart={handleFeedTouchStart}
         ref={feedListRef}
-        role="tabpanel"
         tabIndex={0}
       >
         {isRefreshing && !isFeedLoading && (

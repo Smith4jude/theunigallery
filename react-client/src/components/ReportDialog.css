@@ -53,19 +53,19 @@
   cursor: pointer;
 }
 
-.report-dialog form {
+.report-form {
   display: grid;
   gap: 9px;
 }
 
-.report-dialog label {
+.report-form label {
   margin-top: 5px;
   font-size: 12px;
   font-weight: 700;
 }
 
-.report-dialog select,
-.report-dialog textarea {
+.report-form select,
+.report-form textarea {
   width: 100%;
   min-height: 46px;
   padding: 11px 12px;
@@ -76,7 +76,7 @@
   font: inherit;
 }
 
-.report-dialog textarea {
+.report-form textarea {
   min-height: 100px;
   resize: vertical;
 }
@@ -129,7 +129,8 @@
   color: #17120f;
 }
 
-.report-dialog button:disabled {
+.report-dialog button:disabled,
+.report-form button:disabled {
   cursor: not-allowed;
   opacity: 0.58;
 }
@@ -147,17 +148,65 @@
 
 .report-dialog button:focus-visible,
 .report-dialog select:focus-visible,
-.report-dialog textarea:focus-visible {
+.report-dialog textarea:focus-visible,
+.report-sheet button:focus-visible,
+.report-sheet select:focus-visible,
+.report-sheet textarea:focus-visible {
   outline: 3px solid #ffb36b;
   outline-offset: 3px;
 }
 
-.report-dialog button:active:not(:disabled) {
+.report-dialog button:active:not(:disabled),
+.report-sheet button:active:not(:disabled) {
   transform: scale(0.95);
+}
+
+.bottom-sheet.report-sheet {
+  background: var(--uni-surface);
+  color: var(--uni-text);
+}
+
+.report-sheet .bottom-sheet__close {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.report-sheet .bottom-sheet__eyebrow {
+  color: #ffc294;
+}
+
+.report-sheet .report-form label {
+  color: #e4e4e7;
+}
+
+.report-sheet .report-dialog__safety {
+  color: #ffd2ad;
+}
+
+.report-sheet .report-dialog__count {
+  color: #a1a1aa;
+}
+
+.report-sheet .report-dialog__error {
+  color: #ffb6a2;
+}
+
+.report-sheet .report-dialog__cancel {
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+}
+
+.report-sheet .report-dialog__success {
+  color: #fff;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .report-dialog button {
     transition: none;
+  }
+
+  .report-dialog button:active:not(:disabled),
+  .report-sheet button:active:not(:disabled) {
+    transform: none;
   }
 }

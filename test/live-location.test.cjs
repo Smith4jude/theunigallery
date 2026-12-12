@@ -15,6 +15,7 @@ const {
   allowRadarSearch,
   allowPositionUpdate,
   canSetAvailability,
+  clearCreatorAvailability,
   createSocketAuthMiddleware,
   getNearbyCreators,
   getNearbyStudents,
@@ -63,6 +64,7 @@ function makeDevice(userId, role, available) {
     businessName: role === 'photographer' ? `Studio ${userId}` : '',
     category: role === 'photographer' ? 'Portrait' : '',
     available,
+    availableUntil: available ? now + 60 * 60 * 1000 : null,
     online: available,
   };
 }
@@ -99,7 +101,7 @@ test('nearby results include only available creators and omit exact coordinates'
     Object.keys(creators[0]).sort(),
     [
       'acceptBookings', 'angle', 'businessName', 'category', 'distance',
-      'hourlyRate', 'id', 'photoUrl', 'username',
+      'availableUntil', 'hourlyRate', 'id', 'photoUrl', 'username',
     ].sort(),
   );
   const closest = creators.find((creator) => creator.id === 1002);
@@ -112,6 +114,7 @@ test('nearby results include only available creators and omit exact coordinates'
   assert.equal(closest.businessName, 'Studio 2');
   assert.equal(closest.category, 'Portrait');
   assert.equal(closest.photoUrl, '/photographer/1002/photo');
+  assert.equal(closest.availableUntil, now + 60 * 60 * 1000);
   assert.equal(closest.username, 'user2');
   assert.deepEqual(
     creators.map((creator) => creator.distance).sort((a, b) => a - b),
@@ -149,6 +152,7 @@ test('only accepted friends see verified Students sharing in Friends mode', () =
     [3, { lat: 0, lng: 0.0002, updatedAt: now }],
     [4, { lat: 0, lng: 0.0003, updatedAt: now }],
     [5, { lat: 0, lng: 0.0004, updatedAt: now }],
+    [7, { lat: 0, lng: 0.0005, updatedAt: now }],
   ]);
   const students = getNearbyStudents({
     requesterId: 1,
@@ -197,19 +201,28 @@ test('only accepted friends see verified Students sharing in Friends mode', () =
         emailVerified: true,
         username: 'student6',
       },
+      {
+        userId: 7,
+        personalProfileId: 2007,
+        personalSharingMode: 'friends',
+        personalSharingExpiresAt: null,
+        emailVerified: true,
+        username: 'student7',
+      },
     ],
     sessionId: 'session-one',
     isBlockedBetween: (requesterId, studentId) =>
       (requesterId === 1 && studentId === 5) ||
       (requesterId === 5 && studentId === 1),
     hasAcceptedFriendship: (requesterId, studentId) =>
-      requesterId === 1 && studentId === 2,
+      requesterId === 1 && [2, 7].includes(studentId),
     requesterIdentityType: 'personal',
     requesterIsSharing: true,
     now,
   });
 
   assert.deepEqual(students.map((student) => student.id), [2002]);
+  assert.equal(Object.hasOwn(students[0], 'uid'), false);
   assert.equal(students[0].roleBadge, 'Student');
   assert.equal(students[0].displayName, 'student2');
   assert.equal(students[0].username, 'student2');
@@ -300,6 +313,8 @@ test('a hidden Student receives no friends; a sharing pair see each other', () =
   // Friend whose sharing has expired is not shown.
   const friendExpired = [makeDevice(2, now + 60_000), makeDevice(3, now - 1)];
   assert.deepEqual(query(2, true, friendExpired), []);
+  // An expired requester also cannot see a still-sharing friend.
+  assert.deepEqual(query(3, false, friendExpired), []);
 });
 
 test('friend radar payloads expose only ring bands and no precise location fields', () => {
@@ -348,8 +363,35 @@ test('friend radar payloads expose only ring bands and no precise location field
   }
   assert.doesNotMatch(
     JSON.stringify(students),
-    /latitude|longitude|"lat"|"lng"|exactDistance|updatedAt|"uid"|angle/i,
+    /latitude|longitude|"lat"|"lng"|exactDistance|updatedAt|angle/i,
   );
+});
+
+test('expiring Creator availability removes its stored position and device coordinates', () => {
+  const devices = [{
+    userId: 7,
+    available: true,
+    availableUntil: now + 60 * 60 * 1000,
+    online: true,
+    lat: 1,
+    lng: 2,
+    accuracy: 5,
+  }];
+  const positions = new Map([
+    [7, { lat: 1, lng: 2, updatedAt: now }],
+  ]);
+
+  assert.equal(clearCreatorAvailability(7, devices, positions), true);
+  assert.equal(positions.has(7), false);
+  assert.deepEqual(devices[0], {
+    userId: 7,
+    available: false,
+    availableUntil: null,
+    online: false,
+    lat: null,
+    lng: null,
+    accuracy: null,
+  });
 });
 
 test('radar omits accounts blocked in either direction', () => {

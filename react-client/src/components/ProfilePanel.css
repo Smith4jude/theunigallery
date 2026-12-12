@@ -187,7 +187,7 @@
   width: 100%;
   min-height: 48px;
   align-items: center;
-  justify-content: space-between;
+  gap: 8px;
   padding: 0 14px;
   border: 1px solid #2a2a2a;
   border-radius: 14px;
@@ -200,8 +200,23 @@
 }
 
 .account-panel__friends-row > span:last-child {
+  margin-left: auto;
   color: #ffb36b;
   font-size: 20px;
+}
+
+.account-panel__friends-badge {
+  display: grid;
+  min-width: 22px;
+  height: 22px;
+  place-items: center;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1;
 }
 
 .account-panel__friends-hint {
@@ -660,6 +675,12 @@
   border-radius: 17px;
   background: var(--uni-surface);
   color: var(--uni-text);
+}
+
+.creator-availability > h3 {
+  margin: 0;
+  color: var(--uni-text);
+  font-size: 14px;
 }
 
 .creator-tools__heading {

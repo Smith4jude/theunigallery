@@ -70,6 +70,7 @@ const {
   allowRadarSearch,
   allowPositionUpdate,
   canSetAvailability,
+  clearCreatorAvailability: clearCreatorAvailabilityState,
   createSocketAuthMiddleware,
   getNearbyCreators,
   getNearbyStudents,
@@ -561,12 +562,15 @@ function toPublicUser(user) {
 
 function toAccountUser(user) {
   const emailVerified = user.email_verified === 1 || user.emailVerified === true;
-  const creatorProfile = user.creatorProfile || db.findCreatorProfileByUserId(user.id);
+  const creatorProfile = db.findCreatorProfileByUserId(user.id) || user.creatorProfile;
   const personalIdentity = db.findPersonalIdentityByAccountId(user.id);
-  const personalSharingIsActive = user.active_identity_type === 'personal' &&
-    user.personal_sharing_mode === 'friends' &&
-    Number.isFinite(user.personal_sharing_expires_at) &&
-    user.personal_sharing_expires_at > Date.now();
+  const activeIdentityType = user.activeIdentityType || user.active_identity_type;
+  const now = Date.now();
+  const creatorAvailabilityIsActive = isCreatorAvailabilityActive(creatorProfile, now);
+  const personalSharingIsActive = activeIdentityType === 'personal' &&
+    personalIdentity?.sharing_mode === 'friends' &&
+    Number.isSafeInteger(personalIdentity.sharing_expires_at) &&
+    personalIdentity.sharing_expires_at > now;
   const creatorHourlyRateMinor = creatorProfile?.hourly_rate ??
     creatorProfile?.hourlyRateMinor ?? null;
   let creatorGear = [];
@@ -594,11 +598,11 @@ function toAccountUser(user) {
     faceMatchOptIn: hasCurrentFaceMatchConsent(user.id),
     faceMatchConsentStale: faceMatchConsentState(user.id).stale,
     personalMapVisible: user.personal_map_visible === 1,
-    personalSharingMode: user.active_identity_type === 'personal'
+    personalSharingMode: activeIdentityType === 'personal'
       ? personalSharingIsActive ? 'friends' : 'ghost'
       : null,
     personalSharingExpiresAt: personalSharingIsActive
-      ? user.personal_sharing_expires_at
+      ? personalIdentity.sharing_expires_at
       : null,
     phone: user.phone || '',
     creatorProfileExists: Boolean(creatorProfile),
@@ -619,7 +623,10 @@ function toAccountUser(user) {
           acceptBookings: creatorProfile.acceptBookings === true ||
             creatorProfile.acceptBookings === 1 ||
             creatorProfile.accept_bookings === 1,
-          available: getDevice(user.id)?.available === true,
+          available: creatorAvailabilityIsActive,
+          availableUntil: creatorAvailabilityIsActive
+            ? creatorProfile.available_until
+            : null,
         }
       : null,
     personalPostCount: postCounts.personal || 0,
@@ -778,6 +785,19 @@ function personalSharingExpiry(duration, now = Date.now()) {
   throw new HttpError(400, 'Choose a sharing duration of 1, 3, or 8 hours.');
 }
 
+function creatorAvailabilityExpiry(duration, now = Date.now()) {
+  if (duration === '1_hour') return now + 60 * 60 * 1000;
+  if (duration === '3_hours') return now + 3 * 60 * 60 * 1000;
+  if (duration === '8_hours') return now + 8 * 60 * 60 * 1000;
+  throw new HttpError(400, 'Choose a Creator availability duration of 1, 3, or 8 hours.');
+}
+
+function isCreatorAvailabilityActive(profile, now = Date.now()) {
+  return profile?.available === 1 &&
+    Number.isSafeInteger(profile.available_until) &&
+    profile.available_until > now;
+}
+
 function verifiedRadarDevices() {
   const verifiedDevices = [];
   const now = Date.now();
@@ -786,7 +806,9 @@ function verifiedRadarDevices() {
     const profile = db.findCreatorProfileByUserId(device.userId);
     const personalIdentity = db.findPersonalIdentityByAccountId(device.userId);
     if (db.isAccountSuspended(device.userId)) {
+      if (profile) db.setCreatorAvailability(device.userId, false);
       device.available = false;
+      device.availableUntil = null;
       device.online = false;
       removeAvailablePosition(device.userId);
       removeStudentPosition(device.userId);
@@ -799,6 +821,12 @@ function verifiedRadarDevices() {
     device.businessName = profile?.business_name || '';
     device.category = profile?.category || '';
     device.hasProfilePhoto = Boolean(profile?.profile_photo);
+    device.available = isCreatorAvailabilityActive(profile, now);
+    device.availableUntil = device.available ? profile.available_until : null;
+    if (!device.available) {
+      device.online = false;
+      removeAvailablePosition(device.userId);
+    }
     device.hourlyRate = profile?.hourly_rate
       ? profile.hourly_rate / 100
       : 0;
@@ -814,7 +842,9 @@ function verifiedRadarDevices() {
     device.hasPersonalPhoto = Boolean(user?.profile_photo);
     device.acceptBookings = profile?.accept_bookings === 1;
     if (!device.emailVerified) {
+      if (profile) db.setCreatorAvailability(device.userId, false);
       device.available = false;
+      device.availableUntil = null;
       device.online = false;
       removeAvailablePosition(device.userId);
       removeStudentPosition(device.userId);
@@ -823,6 +853,7 @@ function verifiedRadarDevices() {
     if (!sharingActive) removeStudentPosition(device.userId);
     if (!profile) {
       device.available = false;
+      device.availableUntil = null;
       device.online = false;
       removeAvailablePosition(device.userId);
     }
@@ -875,6 +906,10 @@ function createDevice(user) {
       ? creatorProfile.hourly_rate / 100
       : 0,
     acceptBookings: creatorProfile?.accept_bookings === 1,
+    available: isCreatorAvailabilityActive(creatorProfile),
+    availableUntil: isCreatorAvailabilityActive(creatorProfile)
+      ? creatorProfile.available_until
+      : null,
     hasProfilePhoto: Boolean(creatorProfile?.profile_photo),
     personalProfileId: personalIdentity?.id || null,
     personalMapVisible: Boolean(personalIdentity?.show_on_map),
@@ -930,6 +965,14 @@ function ensureDevice(userId) {
     existing.hasPersonalPhoto = Boolean(user.profile_photo);
     existing.allowGeminiPhotoMatching = user.allow_gemini === 1;
     existing.acceptBookings = creatorProfile?.accept_bookings === 1;
+    existing.available = isCreatorAvailabilityActive(creatorProfile);
+    existing.availableUntil = existing.available
+      ? creatorProfile.available_until
+      : null;
+    if (!existing.available) {
+      existing.online = false;
+      removeAvailablePosition(userId);
+    }
     return existing;
   }
   return createDevice(user);
@@ -944,6 +987,10 @@ function removeAvailablePosition(userId) {
     device.accuracy = null;
   }
   return removed;
+}
+
+function clearCreatorAvailability(userId) {
+  return clearCreatorAvailabilityState(userId, devices, availablePositions);
 }
 
 function removeStudentPosition(userId) {
@@ -997,7 +1044,9 @@ function updateAvailablePosition(userId, position, socketId = null) {
   const device = getDevice(userId);
   if (!device || !Number.isSafeInteger(device.creatorProfileId) ||
       device.emailVerified !== true ||
-      device.available !== true || device.online !== true) {
+      device.available !== true || device.online !== true ||
+      !Number.isSafeInteger(device.availableUntil) ||
+      device.availableUntil <= Date.now()) {
     removeAvailablePosition(userId);
     return false;
   }
@@ -1104,7 +1153,7 @@ function nearbyRadarResults({
   const requesterIsSharing = canUseFriends &&
     isEmailVerified(user) &&
     requesterIdentity?.sharing_mode === 'friends' &&
-    Number.isFinite(requesterIdentity?.sharing_expires_at) &&
+    Number.isFinite(requesterIdentity.sharing_expires_at) &&
     requesterIdentity.sharing_expires_at > now;
   const includeCreator = filter === 'friends'
     ? (creatorUserId) => canUseFriends && requesterIsSharing &&
@@ -2168,12 +2217,29 @@ function reportedTarget(user, targetType, targetIdValue) {
     const identity = Number.isSafeInteger(identityId) && identityId > 0
       ? db.findIdentityById(identityId)
       : null;
-    const profile = identity?.identity_type === 'creator'
-      ? db.findCreatorProfileByIdentityId(identityId)
-      : null;
-    if (!identity || !profile) throw new HttpError(404, 'Report target not found.');
+    if (!identity) throw new HttpError(404, 'Report target not found.');
     const targetUser = db.findById(identity.account_id);
     if (!targetUser) throw new HttpError(404, 'Report target not found.');
+    if (identity.identity_type === 'personal') {
+      // Personal profile reports carry the display name only. The snapshot
+      // must never include location, distance band, email, or phone.
+      const displayName = stripCoordinatePairs(
+        identity.spot || identity.username || '',
+      );
+      return {
+        id: targetId,
+        targetUserId: targetUser.id,
+        displayName: moderationDisplayName(targetUser.id, identityId),
+        snapshot: {
+          type: 'personal profile',
+          displayName,
+        },
+      };
+    }
+    const profile = identity.identity_type === 'creator'
+      ? db.findCreatorProfileByIdentityId(identityId)
+      : null;
+    if (!profile) throw new HttpError(404, 'Report target not found.');
     return {
       id: targetId,
       targetUserId: targetUser.id,
@@ -3346,12 +3412,15 @@ async function handleRequest(req, res) {
           device.emailVerified === true &&
           device.online === true &&
           device.available === true &&
+          Number.isSafeInteger(device.availableUntil) &&
+          device.availableUntil > now &&
           availablePositions.has(device.userId) &&
           canViewProfile(requester.id, device.creatorProfileId))
-        .map(({ creatorProfileId, businessName, category }) => ({
+        .map(({ creatorProfileId, businessName, category, availableUntil }) => ({
           id: creatorProfileId,
           businessName,
           category,
+          availableUntil,
           photoUrl: `/photographer/${creatorProfileId}/photo`,
         }));
       sendJSON(res, 200, activePhotographers);
@@ -3385,7 +3454,11 @@ async function handleRequest(req, res) {
       const user = requireMemberIdentity(req);
       if (user.activeIdentityType === 'creator') {
         const photographerId = user.id;
-        const messages = db.listMessagesForUser(photographerId, 5000);
+        const messages = db.listMessagesForUser(photographerId, 5000)
+          .filter((message) => !db.areUsersBlocked(
+            photographerId,
+            message.fromId === photographerId ? message.toId : message.fromId,
+          ));
         const clientIds = new Set(messages
           .filter((message) =>
             message.toId === photographerId &&
@@ -3471,6 +3544,10 @@ async function handleRequest(req, res) {
       if (!recipient ||
           !isEmailVerified(recipient)) {
         throw new HttpError(404, 'Creator not found');
+      }
+      if (db.areUsersBlocked(user.id, theirId)) {
+        sendJSON(res, 200, { messages: [] });
+        return;
       }
       const conversation = db.listMessagesBetween(user.id, theirId, 200)
         .map((message) => publicMessage(message));
@@ -4237,8 +4314,11 @@ async function handleRequest(req, res) {
         ? creatorProfile.hourly_rate / 100
         : 0;
       device.acceptBookings = creatorProfile.accept_bookings === 1;
-      if (!existing) {
-        device.available = false;
+      device.available = isCreatorAvailabilityActive(creatorProfile);
+      device.availableUntil = device.available
+        ? creatorProfile.available_until
+        : null;
+      if (!device.available) {
         device.online = false;
         removeAvailablePosition(user.id);
       }
@@ -4251,7 +4331,10 @@ async function handleRequest(req, res) {
         id: creatorProfile.identity_id,
         type: 'creator',
       },
-      available: device?.available === true,
+      available: isCreatorAvailabilityActive(creatorProfile),
+      availableUntil: isCreatorAvailabilityActive(creatorProfile)
+        ? creatorProfile.available_until
+        : null,
     });
     return;
   }
@@ -4357,10 +4440,16 @@ async function handleRequest(req, res) {
     }
     if (identityChanged) broadcastRadarUpdates();
     const activeIdentity = publicIdentity(identityId);
+    const creatorProfile = db.findCreatorProfileByUserId(user.id);
     sendJSON(res, 200, {
       ok: true,
       activeIdentity,
-      available: getDevice(user.id)?.available === true,
+      available: body.identityType === 'creator' &&
+        isCreatorAvailabilityActive(creatorProfile),
+      availableUntil: body.identityType === 'creator' &&
+        isCreatorAvailabilityActive(creatorProfile)
+        ? creatorProfile.available_until
+        : null,
     });
     return;
   }
@@ -5248,8 +5337,21 @@ async function handleRequest(req, res) {
     if (pathname === '/api/settings/blocks') {
       requireSameOriginMutation(req);
       const body = await readJSON(req);
-      const targetId = Number(body.userId);
-      const target = isValidId(targetId) ? db.findById(targetId) : null;
+      let targetId = Number(body.userId);
+      let target = isValidId(targetId) ? db.findById(targetId) : null;
+      if (!target && body.identityId !== undefined) {
+        // The Map friend peek knows the personal identity id, not the
+        // account id. Resolve it server-side and block at account level
+        // through the same blocks system.
+        const identityId = Number(body.identityId);
+        const identity = isValidId(identityId)
+          ? db.findIdentityById(identityId)
+          : null;
+        if (identity) {
+          targetId = identity.account_id;
+          target = db.findById(targetId);
+        }
+      }
       if (!target || targetId === user.id || target.role === 'admin') {
         throw new HttpError(400, 'Choose a valid user to block.');
       }
@@ -5567,18 +5669,49 @@ async function handleRequest(req, res) {
       if (typeof body.available !== 'boolean') {
         throw new HttpError(400, 'available must be a boolean');
       }
+      if (body.extend !== undefined && typeof body.extend !== 'boolean') {
+        throw new HttpError(400, 'extend must be a boolean');
+      }
+      if (body.duration !== undefined &&
+          !['1_hour', '3_hours', '8_hours'].includes(body.duration)) {
+        throw new HttpError(400, 'Choose a Creator availability duration of 1, 3, or 8 hours.');
+      }
+      if (body.extend === true && body.available !== true) {
+        throw new HttpError(400, 'Availability can only be extended while Available.');
+      }
       const device = ensureDevice(creator.id);
-      device.available = body.available;
-      device.online = body.available;
-      device.lastSeen = Date.now();
       if (body.available) {
-        db.setCreatorAvailabilityToggleRequired(user.id, false);
-        syncAvailablePositionFromSockets(user.id);
+        const creatorProfile = db.findCreatorProfileByUserId(creator.id);
+        const now = Date.now();
+        if (body.extend === true && !isCreatorAvailabilityActive(creatorProfile, now)) {
+          throw new HttpError(409, 'Creator availability is no longer active. Start a new timed session.');
+        }
+        const availableUntil = creatorAvailabilityExpiry(body.duration, now);
+        if (db.setCreatorAvailability(creator.id, true, availableUntil) !== 1) {
+          throw new HttpError(409, 'Complete Creator setup before changing availability.');
+        }
+        db.setCreatorAvailabilityToggleRequired(creator.id, false);
+        device.available = true;
+        device.availableUntil = availableUntil;
+        device.online = true;
+        device.lastSeen = now;
+        syncAvailablePositionFromSockets(creator.id);
       } else {
-        removeAvailablePosition(user.id);
+        if (body.extend === true) {
+          throw new HttpError(400, 'Availability can only be extended while Available.');
+        }
+        if (db.setCreatorAvailability(creator.id, false) !== 1) {
+          throw new HttpError(409, 'Complete Creator setup before changing availability.');
+        }
+        db.setCreatorAvailabilityToggleRequired(creator.id, true);
+        clearCreatorAvailability(creator.id);
       }
       broadcastRadarUpdates();
-      sendJSON(res, 200, { ok: true, available: device.available });
+      sendJSON(res, 200, {
+        ok: true,
+        available: device.available,
+        availableUntil: device.availableUntil,
+      });
       return;
     }
 
@@ -5788,6 +5921,9 @@ async function handleRequest(req, res) {
       if (!currentCreator) {
         throw new HttpError(409, 'Complete Creator setup before changing availability.');
       }
+      if (body.online && !isCreatorAvailabilityActive(currentCreator)) {
+        throw new HttpError(409, 'Choose a timed availability before sharing your location.');
+      }
       const { businessName, key: businessNameKey } = body.spot === undefined
         ? normalizeCreatorBusinessName(currentCreator.business_name)
         : normalizeCreatorBusinessName(normalizeProfileDisplayName(body.spot));
@@ -5889,6 +6025,10 @@ async function handleRequest(req, res) {
           body.allowGeminiPhotoMatching,
         );
       }
+      if (!body.online) {
+        db.setCreatorAvailability(creatorUser.id, false);
+        db.setCreatorAvailabilityToggleRequired(creatorUser.id, true);
+      }
       const updatedUser = db.findById(creatorUser.id);
       const updatedCreator = db.findCreatorProfileByUserId(creatorUser.id);
       const device = ensureDevice(creatorUser.id);
@@ -5909,20 +6049,21 @@ async function handleRequest(req, res) {
       device.category = updatedCreator.category;
       device.hasProfilePhoto = Boolean(updatedCreator.profile_photo);
       device.available = body.online;
+      device.availableUntil = body.online ? updatedCreator.available_until : null;
       device.online = device.available;
       device.lastSeen = Date.now();
       if (device.available && coordinates) {
         db.setCreatorAvailabilityToggleRequired(creatorUser.id, false);
         updateAvailablePosition(creatorUser.id, nextPosition);
       } else {
-        device.accuracy = null;
-        removeAvailablePosition(creatorUser.id);
+        clearCreatorAvailability(creatorUser.id);
       }
       broadcastRadarUpdates();
       sendJSON(res, 200, {
         ok: true,
         creator: publicIdentity(updatedCreator.identity_id),
         available: device.available,
+        availableUntil: device.availableUntil,
       });
       return;
     }
@@ -6649,7 +6790,10 @@ io.on('connection', (socket) => {
     socket.data.location = nextPosition;
     const device = ensureDevice(user.id);
     if (isEmailVerified(user) && canSetAvailability(user) &&
-        device?.available === true) {
+        device?.available === true &&
+        Number.isSafeInteger(device.availableUntil) &&
+        device.availableUntil > now) {
+      device.online = true;
       updateAvailablePosition(user.id, socket.data.location, socket.id);
     } else if (user.activeIdentityType === 'creator') {
       removeAvailablePosition(user.id);
@@ -6762,9 +6906,20 @@ const liveLocationCleanupTimer = setInterval(() => {
   const expiredUserIds = pruneStalePositions(availablePositions, now);
   const expiredStudentIds = pruneStalePositions(studentPositions, now);
   const expiredSharingUserIds = db.expirePersonalSharingModes(now);
+  const expiredCreatorIds = db.expireCreatorAvailability(now);
   let expiredSocketLocation = false;
   for (const userId of expiredUserIds) removeAvailablePosition(userId);
   for (const userId of expiredSharingUserIds) removeStudentPosition(userId);
+  for (const userId of expiredCreatorIds) {
+    clearCreatorAvailability(userId);
+    for (const socketId of socketsByUserId.get(userId) || []) {
+      const socket = io.sockets.sockets.get(socketId);
+      if (socket &&
+          getCurrentSocketUser(socket)?.activeIdentityType === 'creator') {
+        socket.emit('availability:expired');
+      }
+    }
+  }
 
   for (const socket of io.sockets.sockets.values()) {
     if (socket.data.location &&
@@ -6785,7 +6940,8 @@ const liveLocationCleanupTimer = setInterval(() => {
     if (Date.now() - updatedAt > LOCATION_TTL_MS) positionUpdateTimes.delete(userId);
   }
   if (expiredUserIds.length || expiredStudentIds.length ||
-      expiredSharingUserIds.length || expiredSocketLocation) broadcastRadarUpdates();
+      expiredSharingUserIds.length || expiredCreatorIds.length ||
+      expiredSocketLocation) broadcastRadarUpdates();
 }, 15 * 1000);
 liveLocationCleanupTimer.unref();
 

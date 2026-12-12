@@ -1,0 +1,92 @@
+.creator-availability-control {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  color: inherit;
+  font-size: 12px;
+}
+
+.creator-availability-control__status {
+  display: grid;
+  gap: 4px;
+  line-height: 1.4;
+}
+
+.creator-availability-control__status strong {
+  font-size: 13px;
+}
+
+.creator-availability-control__status span,
+.creator-availability-control__muted {
+  color: var(--uni-muted, #c4c4c7);
+}
+
+.creator-availability-control__duration {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(112px, 42%);
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+}
+
+.creator-availability-control__duration select {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 10px;
+  background: #171719;
+  color: inherit;
+  font: inherit;
+}
+
+.creator-availability-control__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.creator-availability-control__actions button {
+  min-width: 88px;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+
+.creator-availability-control__primary {
+  background: #ff6a00;
+  color: #111;
+}
+
+.creator-availability-control__secondary {
+  border-color: rgba(255, 255, 255, 0.35) !important;
+  background: transparent;
+  color: inherit;
+}
+
+.creator-availability-control__actions button:active {
+  transform: scale(0.96);
+}
+
+.creator-availability-control__actions button:focus-visible,
+.creator-availability-control__duration select:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 3px;
+}
+
+.creator-availability-control__actions button:disabled,
+.creator-availability-control__duration select:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.creator-availability-control__muted {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}

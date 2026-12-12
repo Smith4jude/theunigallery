@@ -274,6 +274,17 @@ test('messages, chat uploads, and creator gallery metadata survive server restar
       jpeg.toString('base64'),
     );
 
+    const timedAvailabilityResponse = await fetch(`${url}/api/availability`, {
+      method: 'POST',
+      headers: {
+        Cookie: `gpc_sid=${creatorSessionId}`,
+        Origin: url,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ available: true, duration: '1_hour' }),
+    });
+    assert.equal(timedAvailabilityResponse.status, 200, await readText(timedAvailabilityResponse));
+
     const availabilityResponse = await fetch(`${url}/device`, {
       method: 'POST',
       headers: {

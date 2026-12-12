@@ -35,25 +35,28 @@
   font-size: 20px;
 }
 
+.post-feed__search-row {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: stretch;
+  gap: 8px;
+}
+
 .post-feed__find-photos {
   display: flex;
   min-height: 44px;
+  flex: 0 0 auto;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 12px;
-  padding: 0 14px;
+  padding: 0 12px;
   border: 1px solid rgba(255, 194, 148, 0.68);
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.06);
   color: #fff;
   font-size: 12px;
   font-weight: 800;
-}
-
-.post-feed__find-photos span {
-  color: #ffc294;
-  font-size: 12px;
-  font-weight: 700;
+  white-space: nowrap;
 }
 
 .post-feed__find-photos:disabled {
@@ -64,12 +67,10 @@
   opacity: 1;
 }
 
-.post-feed__find-photos:disabled span {
-  color: var(--uni-muted);
-}
-
 .post-feed__search {
   display: flex;
+  min-width: 0;
+  flex: 1;
   min-height: 44px;
   align-items: center;
   gap: 8px;
@@ -105,60 +106,39 @@
   opacity: 1;
 }
 
-.post-feed__tabs {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 5px;
+.post-feed__filter-strip {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  overflow-x: auto;
   padding: 4px;
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
+  scrollbar-width: none;
 }
 
-.post-feed__role-filter {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 4px;
-  padding: 3px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+.post-feed__filter-strip::-webkit-scrollbar {
+  display: none;
 }
 
-.post-feed__role-filter button {
+.post-feed__filter-strip button {
   min-width: 44px;
   min-height: 44px;
-  padding: 0 8px;
+  flex: 0 0 auto;
+  padding: 0 12px;
   border: 0;
   border-radius: 999px;
   background: transparent;
   color: #eee2d8;
   font-size: 12px;
   font-weight: 800;
+  white-space: nowrap;
   cursor: pointer;
   touch-action: manipulation;
 }
 
-.post-feed__role-filter button.is-active {
-  background: #ff6b00;
-  color: #111;
-}
-
-.post-feed__tabs button {
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0 5px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: #eee2d8;
-  font-size: 12px;
-  font-weight: 800;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-
-.post-feed__tabs button.is-active {
+.post-feed__filter-strip button.is-active {
   background: #ff6b00;
   color: #111;
 }
@@ -293,11 +273,11 @@
   outline: 0;
 }
 
-.post-feed__tabs button:active:not(:disabled) {
+.post-feed__filter-strip button:active:not(:disabled) {
   transform: scale(0.95);
 }
 
-.post-feed__tabs button.is-active:active {
+.post-feed__filter-strip button.is-active:active {
   filter: brightness(0.92);
 }
 
@@ -305,14 +285,12 @@
   transform: none;
 }
 
-.post-feed__tabs [aria-selected="true"] {
+.post-feed__filter-strip [aria-pressed="true"] {
   color: #111;
 }
 
 .post-feed__find-photos,
-.post-feed__search,
-.post-feed__role-filter,
-.post-feed__tabs {
+.post-feed__filter-strip {
   flex: 0 0 auto;
 }
 

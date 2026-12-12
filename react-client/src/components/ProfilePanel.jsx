@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import EmailVerificationNotice from './EmailVerificationNotice.jsx'
 import Avatar from './Avatar.jsx'
+import CreatorAvailabilityControls from './CreatorAvailabilityControls.jsx'
 import SharingControl from './SharingControl.jsx'
 import SwitchProfileSheet from './SwitchProfileSheet.jsx'
 import { compressPostPhoto } from '../photographerImageCompression.js'
@@ -36,6 +37,7 @@ async function fetchCreatorData() {
 
 export default function ProfilePanel({
   user,
+  pendingFriendRequests = 0,
   onCreatePost,
   onIdentityChanged,
   onLogout,
@@ -203,19 +205,21 @@ export default function ProfilePanel({
     }
   }
 
-  async function toggleAvailability() {
+  async function updateCreatorAvailability(available, duration, extend = false) {
     if (!user?.emailVerified) return
-    const nextAvailable = user.creatorProfile?.available !== true
     setActionError('')
     setActionNotice('')
     setBusyAction('availability')
     try {
       await requestJson('/api/availability', {
         method: 'POST',
-        body: JSON.stringify({ available: nextAvailable }),
+        body: JSON.stringify({
+          available,
+          ...(available ? { duration, ...(extend ? { extend: true } : {}) } : {}),
+        }),
       })
       await onIdentityChanged?.()
-      setActionNotice('Availability updated.')
+      setActionNotice(available ? 'Your Creator availability was updated.' : 'You are hidden from the Map.')
     } catch (error) {
       setActionError(getErrorMessage(error, 'Could not update availability.'))
     } finally {
@@ -430,12 +434,22 @@ export default function ProfilePanel({
 
       <button
         aria-describedby={!isCreator ? undefined : 'friends-personal-hint'}
+        aria-label={!isCreator && pendingFriendRequests > 0
+          ? `Friends, ${pendingFriendRequests} pending friend request${pendingFriendRequests === 1 ? '' : 's'}`
+          : 'Friends'}
         className="account-panel__friends-row"
         disabled={isCreator}
         onClick={() => navigate('/friends')}
         type="button"
       >
         <span>Friends</span>
+        {!isCreator && pendingFriendRequests > 0 && (
+          <span className="account-panel__friends-badge">
+            <span aria-hidden="true">
+              {pendingFriendRequests > 99 ? '99+' : pendingFriendRequests}
+            </span>
+          </span>
+        )}
         <span aria-hidden="true">›</span>
       </button>
       {isCreator && (
@@ -563,23 +577,17 @@ export default function ProfilePanel({
       {isCreator ? (
         <div className="creator-tools">
           <section className="creator-tools__section creator-availability">
-            <div className="creator-tools__heading">
-              <div>
-                <h3>Available</h3>
-                <p>People nearby can find you while this is on.</p>
-              </div>
-              <button
-                aria-checked={user?.creatorProfile?.available === true}
-                aria-label="Available"
-                className={`profile-switch${user?.creatorProfile?.available ? ' is-on' : ''}`}
-                disabled={!user?.emailVerified || busyAction === 'availability'}
-                onClick={() => void toggleAvailability()}
-                role="switch"
-                type="button"
-              >
-                <span aria-hidden="true" />
-              </button>
-            </div>
+            <h3>Creator availability</h3>
+            <CreatorAvailabilityControls
+              available={user?.creatorProfile?.available === true}
+              availableUntil={user?.creatorProfile?.availableUntil}
+              busy={busyAction === 'availability'}
+              emailVerified={user?.emailVerified === true}
+              onExtend={(duration) => updateCreatorAvailability(true, duration, true)}
+              onHide={() => updateCreatorAvailability(false)}
+              onStart={(duration) => updateCreatorAvailability(true, duration)}
+            />
+            {actionError && <p className="creator-tools__error" role="alert">{actionError}</p>}
           </section>
 
           <section className="profile-content-card" aria-label="Portfolio Highlights">

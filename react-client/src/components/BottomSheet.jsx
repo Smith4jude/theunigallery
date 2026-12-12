@@ -13,6 +13,7 @@ export default function BottomSheet({
   const sheetRef = useRef(null)
   const closeRef = useRef(null)
   const onCloseRef = useRef(onClose)
+  const dragRef = useRef(null)
 
   useEffect(() => {
     onCloseRef.current = onClose
@@ -60,6 +61,33 @@ export default function BottomSheet({
 
   const root = document.querySelector('.map-screen') || document.body
 
+  function handleDragStart(event) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    dragRef.current = { startY: event.clientY, dy: 0, pointerId: event.pointerId }
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    if (sheetRef.current) sheetRef.current.style.transition = 'none'
+  }
+
+  function handleDragMove(event) {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    drag.dy = Math.max(0, event.clientY - drag.startY)
+    if (sheetRef.current) {
+      sheetRef.current.style.transform = `translateY(${drag.dy}px)`
+    }
+  }
+
+  function finishDrag(event) {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    dragRef.current = null
+    if (sheetRef.current) {
+      sheetRef.current.style.transition = ''
+      sheetRef.current.style.transform = ''
+    }
+    if (drag.dy > 72) onCloseRef.current()
+  }
+
   return createPortal((
     <div
       className="bottom-sheet-backdrop"
@@ -74,7 +102,14 @@ export default function BottomSheet({
         ref={sheetRef}
         role="dialog"
       >
-        <div className="bottom-sheet__handle" aria-hidden="true" />
+        <div
+          className="bottom-sheet__handle"
+          aria-hidden="true"
+          onPointerCancel={finishDrag}
+          onPointerDown={handleDragStart}
+          onPointerMove={handleDragMove}
+          onPointerUp={finishDrag}
+        />
         <header className="bottom-sheet__header">
           <div>
             {eyebrow && <p className="bottom-sheet__eyebrow">{eyebrow}</p>}

@@ -695,6 +695,92 @@ function ensurePersonalSharingExpiryMigration() {
 
 ensurePersonalSharingExpiryMigration();
 
+function ensurePersonalSharingOptionalExpiryMigration() {
+  const migrationName = 'personal_sharing_optional_expiry_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  if (applied) return;
+
+  createDatabaseBackup('Personal sharing optional expiry migration');
+  db.transaction(() => {
+    db.exec(`
+      DROP TRIGGER IF EXISTS personal_sharing_expiry_insert_guard;
+      DROP TRIGGER IF EXISTS personal_sharing_expiry_update_guard;
+
+      CREATE TRIGGER personal_sharing_expiry_insert_guard
+      BEFORE INSERT ON profile_identities
+      WHEN NEW.sharing_expires_at IS NOT NULL AND NEW.sharing_expires_at <= 0
+      BEGIN
+        SELECT RAISE(ABORT, 'Friends sharing expiry must be in the future');
+      END;
+
+      CREATE TRIGGER personal_sharing_expiry_update_guard
+      BEFORE UPDATE OF sharing_mode, sharing_expires_at ON profile_identities
+      WHEN NEW.sharing_expires_at IS NOT NULL AND NEW.sharing_expires_at <= 0
+      BEGIN
+        SELECT RAISE(ABORT, 'Friends sharing expiry must be in the future');
+      END;
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+}
+
+ensurePersonalSharingOptionalExpiryMigration();
+
+function ensurePersonalSharingFutureExpiryMigration() {
+  const migrationName = 'personal_sharing_future_expiry_v2';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  if (applied) return;
+
+  createDatabaseBackup('Personal sharing future expiry migration');
+  const hiddenRows = db.transaction(() => {
+    const changed = db.prepare(`
+      UPDATE profile_identities
+      SET sharing_mode = 'ghost', sharing_expires_at = NULL
+      WHERE sharing_mode = 'friends'
+        AND (sharing_expires_at IS NULL OR sharing_expires_at <= ?)
+    `).run(Date.now()).changes;
+
+    db.exec(`
+      DROP TRIGGER IF EXISTS personal_sharing_expiry_insert_guard;
+      DROP TRIGGER IF EXISTS personal_sharing_expiry_update_guard;
+
+      CREATE TRIGGER personal_sharing_expiry_insert_guard
+      BEFORE INSERT ON profile_identities
+      WHEN NEW.sharing_mode = 'friends' AND
+        (NEW.sharing_expires_at IS NULL OR
+          NEW.sharing_expires_at <= CAST(
+            (julianday('now') - 2440587.5) * 86400000 AS INTEGER
+          ))
+      BEGIN
+        SELECT RAISE(ABORT, 'Friends sharing requires a future expiry');
+      END;
+
+      CREATE TRIGGER personal_sharing_expiry_update_guard
+      BEFORE UPDATE OF sharing_mode, sharing_expires_at ON profile_identities
+      WHEN NEW.sharing_mode = 'friends' AND
+        (NEW.sharing_expires_at IS NULL OR
+          NEW.sharing_expires_at <= CAST(
+            (julianday('now') - 2440587.5) * 86400000 AS INTEGER
+          ))
+      BEGIN
+        SELECT RAISE(ABORT, 'Friends sharing requires a future expiry');
+      END;
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+    return changed;
+  })();
+
+  console.info(`[DB] Personal sharing expiry migration hid ${hiddenRows} profile(s).`);
+}
+
+ensurePersonalSharingFutureExpiryMigration();
+
 function ensureFaceMatchConsentSchema() {
   const migrationName = 'face_match_consent_v1';
   const applied = db.prepare(`
@@ -1627,6 +1713,80 @@ function ensureGoogleAuthStateSchema() {
 
 ensureGoogleAuthStateSchema();
 
+function ensureCreatorTimedAvailabilitySchema() {
+  const migrationName = 'creator_timed_availability_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const creatorColumns = new Set(
+    db.pragma('table_info(creator_profiles)').map((column) => column.name),
+  );
+  const creatorTriggers = new Set(db.prepare(`
+    SELECT name FROM sqlite_master
+    WHERE type = 'trigger'
+      AND name IN (
+        'creator_availability_expiry_insert_guard',
+        'creator_availability_expiry_update_guard'
+      )
+  `).all().map((row) => row.name));
+  if (applied &&
+      creatorColumns.has('available') &&
+      creatorColumns.has('available_until') &&
+      creatorTriggers.has('creator_availability_expiry_insert_guard') &&
+      creatorTriggers.has('creator_availability_expiry_update_guard')) {
+    return;
+  }
+
+  createDatabaseBackup('Creator timed availability migration');
+  const hiddenRows = db.transaction(() => {
+    if (!creatorColumns.has('available')) {
+      db.exec(`ALTER TABLE creator_profiles ADD COLUMN available INTEGER NOT NULL
+        DEFAULT 0 CHECK (available IN (0, 1))`);
+    }
+    if (!creatorColumns.has('available_until')) {
+      db.exec('ALTER TABLE creator_profiles ADD COLUMN available_until INTEGER');
+    }
+    const changed = db.prepare(`
+      UPDATE creator_profiles
+      SET available = 0, available_until = NULL
+      WHERE available = 1
+        AND (available_until IS NULL OR available_until <= ?)
+    `).run(Date.now()).changes;
+
+    db.exec(`
+      DROP TRIGGER IF EXISTS creator_availability_expiry_insert_guard;
+      DROP TRIGGER IF EXISTS creator_availability_expiry_update_guard;
+
+      CREATE TRIGGER creator_availability_expiry_insert_guard
+      BEFORE INSERT ON creator_profiles
+      WHEN NEW.available = 1 AND
+        (NEW.available_until IS NULL OR NEW.available_until <= CAST(
+          (julianday('now') - 2440587.5) * 86400000 AS INTEGER
+        ))
+      BEGIN
+        SELECT RAISE(ABORT, 'Creator availability requires a future expiry');
+      END;
+
+      CREATE TRIGGER creator_availability_expiry_update_guard
+      BEFORE UPDATE OF available, available_until ON creator_profiles
+      WHEN NEW.available = 1 AND
+        (NEW.available_until IS NULL OR NEW.available_until <= CAST(
+          (julianday('now') - 2440587.5) * 86400000 AS INTEGER
+        ))
+      BEGIN
+        SELECT RAISE(ABORT, 'Creator availability requires a future expiry');
+      END;
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+    return changed;
+  })();
+
+  console.info(`[DB] Creator timed availability migration hid ${hiddenRows} profile(s).`);
+}
+
+ensureCreatorTimedAvailabilitySchema();
+
 const statements = {
   insertUser: db.prepare(`
     INSERT INTO users (username, email, password_hash, role, spot, phone)
@@ -1650,7 +1810,7 @@ const statements = {
     UPDATE profile_identities
     SET sharing_mode = 'ghost', sharing_expires_at = NULL
     WHERE identity_type = 'personal' AND sharing_mode = 'friends'
-      AND sharing_expires_at IS NOT NULL AND sharing_expires_at <= ?
+      AND (sharing_expires_at IS NULL OR sharing_expires_at <= ?)
   `),
   hidePersonalSharingForAccount: db.prepare(`
     UPDATE profile_identities
@@ -1661,7 +1821,7 @@ const statements = {
     SELECT account_id
     FROM profile_identities
     WHERE identity_type = 'personal' AND sharing_mode = 'friends'
-      AND sharing_expires_at IS NOT NULL AND sharing_expires_at <= ?
+      AND (sharing_expires_at IS NULL OR sharing_expires_at <= ?)
   `),
   updatePersonalProfile: db.prepare(`
     UPDATE users
@@ -2281,13 +2441,30 @@ const statements = {
   `),
   findCreatorProfileByUserId: db.prepare(`
     SELECT identity_id, user_id, business_name, category, profile_photo,
-           bio, hourly_rate, accept_bookings, gear, message_policy, created_at
+           bio, hourly_rate, accept_bookings, gear, message_policy, created_at,
+           available, available_until
     FROM creator_profiles WHERE user_id = ?
   `),
   findCreatorProfileByIdentityId: db.prepare(`
     SELECT identity_id, user_id, business_name, category, profile_photo,
-           bio, hourly_rate, accept_bookings, gear, message_policy, created_at
+           bio, hourly_rate, accept_bookings, gear, message_policy, created_at,
+           available, available_until
     FROM creator_profiles WHERE identity_id = ?
+  `),
+  setCreatorAvailability: db.prepare(`
+    UPDATE creator_profiles
+    SET available = ?, available_until = ?
+    WHERE user_id = ?
+  `),
+  findExpiredCreatorAvailability: db.prepare(`
+    SELECT user_id
+    FROM creator_profiles
+    WHERE available = 1 AND (available_until IS NULL OR available_until <= ?)
+  `),
+  expireCreatorAvailability: db.prepare(`
+    UPDATE creator_profiles
+    SET available = 0, available_until = NULL
+    WHERE available = 1 AND (available_until IS NULL OR available_until <= ?)
   `),
   isCreatorBusinessNameAvailable: db.prepare(`
     SELECT 1 FROM creator_profiles
@@ -3332,8 +3509,36 @@ function setSessionIdentity(sessionId, userId, identityId) {
         identity.identity_type === 'personal' &&
         currentIdentity.identity_id !== identityId) {
       statements.requireCreatorAvailabilityToggle.run(userId);
+      statements.setCreatorAvailability.run(0, null, userId);
     }
     return changes;
+  })();
+}
+
+function setCreatorAvailability(userId, available, availableUntil = null) {
+  if (!Number.isSafeInteger(userId) || typeof available !== 'boolean') {
+    throw new TypeError('Creator availability requires a user id and boolean state.');
+  }
+  if (available &&
+      (!Number.isSafeInteger(availableUntil) || availableUntil <= Date.now())) {
+    throw new RangeError('Creator availability requires a future expiry.');
+  }
+  if (!available && availableUntil !== null) {
+    throw new TypeError('Unavailable Creators cannot have an expiry.');
+  }
+  return statements.setCreatorAvailability.run(
+    available ? 1 : 0,
+    availableUntil,
+    userId,
+  ).changes;
+}
+
+function expireCreatorAvailability(now = Date.now()) {
+  return db.transaction(() => {
+    const expiredUserIds = statements.findExpiredCreatorAvailability.all(now)
+      .map((row) => row.user_id);
+    if (expiredUserIds.length) statements.expireCreatorAvailability.run(now);
+    return expiredUserIds;
   })();
 }
 
@@ -3655,10 +3860,6 @@ function setPersonalSharing(identityId, userId, mode, expiresAt = null) {
   if (mode === 'friends' &&
       (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())) {
     throw new TypeError('Friends sharing requires an expiry in the future.');
-  }
-  if (expiresAt !== null &&
-      (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())) {
-    throw new TypeError('Personal map sharing expiry must be in the future.');
   }
   return statements.setPersonalSharing.run(
     mode,
@@ -4643,6 +4844,8 @@ module.exports = {
   isCreatorBusinessNameAvailable,
   saveCreatorProfile,
   updateCreatorBookingAcceptance,
+  setCreatorAvailability,
+  expireCreatorAvailability,
   setSessionIdentity,
   setCreatorAvailabilityToggleRequired,
   creatorAvailabilityToggleRequired,

@@ -509,6 +509,56 @@ test('moderation reports, evidence, and suspension are enforced end to end', asy
       reporters[0].id,
     );
 
+    // Personal (student) profile reports carry the display name and reason
+    // only: the snapshot must never contain location, a distance band,
+    // email, or phone.
+    const personalTarget = createAccount(database, {
+      username: 'personal-target',
+      passwordHash,
+    });
+    const personalReporter = createAccount(database, {
+      username: 'personal-reporter',
+      passwordHash,
+    });
+    database.prepare(`
+      UPDATE users SET spot = '5.5906, -0.1821 Ada Lovelace', phone = '+2335550100'
+      WHERE id = ?
+    `).run(personalTarget.id);
+    const personalReport = await report(
+      url,
+      personalReporter,
+      'profile',
+      personalTarget.personalIdentityId,
+      'harassment',
+    );
+    assert.equal(personalReport.status, 200, await readText(personalReport));
+    const personalReportRow = database.prepare(`
+      SELECT target_display_name, reason, snapshot_json FROM user_reports
+      WHERE reporter_id = ? AND target_type = 'profile' AND target_id = ?
+    `).get(personalReporter.id, String(personalTarget.personalIdentityId));
+    const personalSnapshot = JSON.parse(personalReportRow.snapshot_json);
+    assert.deepEqual(Object.keys(personalSnapshot).sort(), ['displayName', 'type']);
+    assert.equal(personalSnapshot.type, 'personal profile');
+    assert.match(personalSnapshot.displayName, /\[location removed\] Ada Lovelace/);
+    assert.equal(personalReportRow.reason, 'harassment');
+    assert.equal(personalReportRow.target_display_name, personalSnapshot.displayName);
+    assert.doesNotMatch(personalReportRow.snapshot_json, /5\.5906|-0\.1821/);
+    assert.doesNotMatch(personalReportRow.snapshot_json, /example\.test|\+2335550100/);
+    assert.doesNotMatch(personalReportRow.snapshot_json, /ringBand|within \d+ m/i);
+
+    assert.equal((await report(
+      url,
+      personalTarget,
+      'profile',
+      personalTarget.personalIdentityId,
+    )).status, 400);
+    assert.equal((await report(
+      url,
+      personalReporter,
+      'profile',
+      999999,
+    )).status, 404);
+
     const messageResponse = await request(url, '/send-message', {
       method: 'POST',
       cookie: victim.cookie,
@@ -758,7 +808,7 @@ test('moderation reports, evidence, and suspension are enforced end to end', asy
     const availabilityResponse = await request(url, '/api/availability', {
       method: 'POST',
       cookie: victim.cookie,
-      body: { available: true },
+      body: { available: true, duration: '1_hour' },
     });
     assert.equal(availabilityResponse.status, 200, await readText(availabilityResponse));
 

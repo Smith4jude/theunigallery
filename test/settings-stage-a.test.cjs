@@ -265,6 +265,7 @@ test('Settings persistence, blocking, password sessions, and deletion respect ac
       const { db, insertUser, saveCreatorProfile, insertSession, updatePasswordAndDeleteOtherSessions,
         getNotificationPreferences, saveNotificationPreferences, setFaceMatchOptIn,
         isFaceMatchOptedIn, setReferenceImage, getReferenceImage, setCreatorMessagePolicy,
+        getFaceMatchState, listClientsWithReferenceImage, cleanupStaleFaceMatchConsent,
         addUserBlock, removeUserBlock, listBlockedUsers, areUsersBlocked,
         hasAcceptedBookingBetween, hasFutureAcceptedBooking, listOwnedFilesForAccount,
         deleteAccount, insertChatUpload, insertCreatorPhoto, insertMessage,
@@ -288,6 +289,32 @@ test('Settings persistence, blocking, password sessions, and deletion respect ac
       setFaceMatchOptIn(studentId, true);
       assert.equal(isFaceMatchOptedIn(studentId), true);
       assert.equal(getReferenceImage(studentId), 'stored-face-data');
+      setFaceMatchOptIn(studentId, true, Date.now(), 'current-v1');
+      assert.equal(getFaceMatchState(studentId).consentVersion, 'current-v1');
+      db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(studentId);
+      assert.ok(listClientsWithReferenceImage(10, 'current-v1')
+        .some((client) => client.id === studentId));
+      assert.equal(listClientsWithReferenceImage(10, 'other-v1')
+        .some((client) => client.id === studentId), false);
+      // Stale consent (>90 days on an old version): reference and AI-match
+      // results are removed, the consent record is kept.
+      db.prepare(
+        'INSERT INTO messages (from_user_id, from_identity_id, sender_name, to_user_id, to_identity_id, recipient_name, text, image_url, ai_match, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 1, ?)',
+      ).run(creatorId, creator?.identity_id || null, 'Creator One Studio',
+        studentId, 'Student One', 'AI found a match!', '/uploads/photo_1.jpg', Date.now());
+      assert.equal(cleanupStaleFaceMatchConsent(Date.now(), 'current-v1'), 0);
+      assert.equal(getReferenceImage(studentId), 'stored-face-data');
+      const staleConsentAt = Date.now() - 91 * 24 * 60 * 60 * 1000;
+      db.prepare(
+        "UPDATE users SET face_match_consent_at = ?, face_match_consent_version = 'old-v0' WHERE id = ?",
+      ).run(staleConsentAt, studentId);
+      assert.equal(cleanupStaleFaceMatchConsent(Date.now(), 'current-v1'), 1);
+      assert.equal(getReferenceImage(studentId), '');
+      assert.equal(getFaceMatchState(studentId).consentVersion, 'old-v0');
+      assert.equal(getFaceMatchState(studentId).consentAt, staleConsentAt);
+      assert.equal(db.prepare(
+        'SELECT COUNT(*) AS c FROM messages WHERE ai_match = 1 AND to_user_id = ?',
+      ).get(studentId).c, 0);
       setFaceMatchOptIn(studentId, false);
       assert.equal(getReferenceImage(studentId), '');
       saveNotificationPreferences(studentId, {

@@ -1,0 +1,37 @@
+{
+  "status": "ACTIVE",
+  "note": "Approved hourly price limits per category, in minor currency units (pesewas). The server refuses prices outside the category range; an empty price is always allowed.",
+  "currencySymbol": "GH₵",
+  "default": {
+    "minMinor": 5000,
+    "maxMinor": 200000,
+    "placeholder": false
+  },
+  "categories": {
+    "Photographer": {
+      "minMinor": 5000,
+      "maxMinor": 200000,
+      "placeholder": false
+    },
+    "Videographer": {
+      "minMinor": 10000,
+      "maxMinor": 300000,
+      "placeholder": false
+    },
+    "Event": {
+      "minMinor": 15000,
+      "maxMinor": 500000,
+      "placeholder": false
+    },
+    "Portrait": {
+      "minMinor": 5000,
+      "maxMinor": 150000,
+      "placeholder": false
+    },
+    "Landscape": {
+      "minMinor": 7500,
+      "maxMinor": 250000,
+      "placeholder": false
+    }
+  }
+}

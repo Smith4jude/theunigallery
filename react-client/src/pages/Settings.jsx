@@ -5,6 +5,8 @@ import SocialIcon from '../components/SocialIcon.jsx'
 import { getErrorMessage, requestJson } from '../lib/api.js'
 import { useAuth } from '../context/useAuth.js'
 import Avatar from '../components/Avatar.jsx'
+import FaceMatchConsentDialog from '../components/FaceMatchConsentDialog.jsx'
+import ModalDialog from '../components/ModalDialog.jsx'
 import {
   completeGoogleAuthorization,
   requestGoogleAuthorizationCode,
@@ -67,6 +69,8 @@ export default function Settings() {
   const [confirmNewPassword, setConfirmNewPassword] = useState('')
   const [deletePassword, setDeletePassword] = useState('')
   const [deleteConfirmation, setDeleteConfirmation] = useState('')
+  const [isFaceConsentOpen, setIsFaceConsentOpen] = useState(false)
+  const [faceConfirmAction, setFaceConfirmAction] = useState(null)
 
   useEffect(() => {
     let active = true
@@ -166,12 +170,33 @@ export default function Settings() {
       setSettings((current) => ({ ...current, faceMatchOptIn: data.faceMatchOptIn }))
       setActionNotice(faceMatchOptIn
         ? 'Face matching is on.'
-        : 'Face matching is off.')
+        : 'Find my photos is off. Your saved reference photo and AI-match results were deleted.')
+      return true
     } catch (error) {
       setActionError(getErrorMessage(error, 'Could not update face matching.'))
+      return false
     } finally {
       setPendingAction('')
     }
+  }
+
+  async function agreeToFaceMatch() {
+    if (await updateFaceMatch(true)) setIsFaceConsentOpen(false)
+  }
+
+  function handleFaceMatchToggle() {
+    if (settings?.faceMatchOptIn === true) {
+      setFaceConfirmAction('off')
+    } else {
+      setIsFaceConsentOpen(true)
+    }
+  }
+
+  async function confirmFaceAction() {
+    const action = faceConfirmAction
+    setFaceConfirmAction(null)
+    if (action === 'off') await updateFaceMatch(false)
+    if (action === 'delete') await deleteFaceData()
   }
 
   async function deleteFaceData() {
@@ -182,7 +207,7 @@ export default function Settings() {
       await requestJson('/api/settings/face-data/delete', { method: 'POST' })
       setSettings((current) => ({ ...current, faceMatchOptIn: false }))
       await refreshSession()
-      setActionNotice('Saved face data was deleted.')
+      setActionNotice('Your saved reference photo and AI-match results were deleted.')
     } catch (error) {
       setActionError(getErrorMessage(error, 'Could not delete saved face data.'))
     } finally {
@@ -743,16 +768,14 @@ export default function Settings() {
                 <section className="settings-card" aria-labelledby="settings-face-match">
                   <p className="settings-card__eyebrow" id="settings-face-match">FACE MATCH</p>
                   <SettingsRow
-                    detail={settings.faceMatchOptIn
-                      ? 'On. Your saved reference photo may be sent to Google Gemini alongside eligible Creator uploads for automatic matching.'
-                      : 'Off by default. Turning this on enables automatic matching; turning it off deletes your saved reference photo.'}
+                    detail="Find My Photos compares your saved reference photo with photos Digital Creators uploaded, using Google Gemini. Matching can be wrong. Turn it off or delete your face data any time to delete the reference photo and results."
                     action={(
                       <button
                         aria-label={`Find my photos ${settings.faceMatchOptIn ? 'on' : 'off'}`}
                         aria-pressed={settings.faceMatchOptIn === true}
                         className={`settings-switch${settings.faceMatchOptIn ? ' is-on' : ''}`}
                         disabled={pendingAction === 'face-match'}
-                        onClick={() => void updateFaceMatch(!settings.faceMatchOptIn)}
+                        onClick={handleFaceMatchToggle}
                         type="button"
                       >
                         <span />
@@ -761,13 +784,17 @@ export default function Settings() {
                   >
                     Find my photos
                   </SettingsRow>
-                  <p className="settings-help">
-                    Turning this on allows face matching to use a saved reference photo.
-                  </p>
+                  {settings.faceMatchConsentStale && (
+                    <p className="settings-help" role="status">
+                      Your saved consent is for an older version, so Find My
+                      Photos is off. Your reference photo is kept but is not
+                      used until you agree again.
+                    </p>
+                  )}
                   <button
                     className="settings-outline-button settings-outline-button--danger"
                     disabled={pendingAction === 'face-data'}
-                    onClick={() => void deleteFaceData()}
+                    onClick={() => setFaceConfirmAction('delete')}
                     type="button"
                   >
                     {pendingAction === 'face-data' ? 'DELETING…' : 'DELETE MY FACE DATA'}
@@ -995,6 +1022,58 @@ export default function Settings() {
           <Brand compact />
         </footer>
       </div>
+      {isFaceConsentOpen && (
+        <FaceMatchConsentDialog
+          busy={pendingAction === 'face-match'}
+          onAgree={() => void agreeToFaceMatch()}
+          onClose={() => setIsFaceConsentOpen(false)}
+        />
+      )}
+      {faceConfirmAction && (
+        <ModalDialog
+          busy={pendingAction === 'face-match' || pendingAction === 'face-data'}
+          describedBy="face-confirm-body"
+          labelledBy="face-confirm-title"
+          onClose={() => setFaceConfirmAction(null)}
+        >
+          <h2 className="modal-dialog__title" id="face-confirm-title">
+            {faceConfirmAction === 'off'
+              ? 'Turn off Find my photos?'
+              : 'Delete my face data?'}
+          </h2>
+          <div className="modal-dialog__body" id="face-confirm-body">
+            {faceConfirmAction === 'off' ? (
+              <p>
+                This turns face matching off and deletes your saved reference
+                photo and any AI-match results. Your consent record is kept.
+              </p>
+            ) : (
+              <p>
+                This deletes your saved reference photo and any AI-match
+                results, and turns Find my photos off.
+              </p>
+            )}
+          </div>
+          <div className="modal-dialog__actions">
+            <button
+              className="modal-dialog__button"
+              disabled={pendingAction === 'face-match' || pendingAction === 'face-data'}
+              onClick={() => setFaceConfirmAction(null)}
+              type="button"
+            >
+              Cancel
+            </button>
+            <button
+              className="modal-dialog__button modal-dialog__button--primary"
+              disabled={pendingAction === 'face-match' || pendingAction === 'face-data'}
+              onClick={() => void confirmFaceAction()}
+              type="button"
+            >
+              {faceConfirmAction === 'off' ? 'Turn off' : 'Delete face data'}
+            </button>
+          </div>
+        </ModalDialog>
+      )}
     </main>
   )
 }

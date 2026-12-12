@@ -181,7 +181,11 @@ each other's posts, events, or polls.
 
 ## Visual Search (Gemini)
 
-A client can open a photographer's gallery and search it using a photo of a person, pet, clothing item, vehicle, building, or other object. Gemini checks for the exact reference rather than general visual similarity. It requires `GEMINI_API_KEY` on the server and a photographer who enabled **Gemini photo matching** in their profile. In production, face matching refuses to run until `GEMINI_BILLING_CONFIRMED=true` is set; set it only after billing is enabled on the Google Cloud project that owns the API key (the refusal message never includes the key).
+A signed-in, email-verified personal-profile user who is 18+ and has turned on **Find my photos** in Settings > Privacy can open a photographer's gallery and search it with a selfie that shows exactly one face. The `/match-photo` route stays off unless the server flag `FACE_MATCH_ENABLED=true` is set; when it is off the route returns "not available" and sends no image anywhere. Matching requires `GEMINI_API_KEY`, a photographer who enabled **Gemini photo matching**, and — in production — `GEMINI_BILLING_CONFIRMED=true`. Before anything is sent to Gemini, images are re-encoded and downscaled (EXIF/GPS metadata is stripped) and image data is never logged. Limits: 5 scans per account per rolling 24 hours, and at most 40 gallery photos scanned per search. A newly supplied selfie is stored as the user's reference photo (in `users.face_id`, with `face_reference_updated_at`); it can change at most once every 30 days unless the user deletes their face data. Consent is recorded in `face_match_consent_at` when the switch is turned on. Turning the switch off or using **Delete my face data** deletes the stored reference photo and any AI-match results. One-time scan results are returned to the requester only and are not stored server-side.
+
+### Launch checklist
+
+- [ ] Before launch, confirm the Gemini API key belongs to a Google Cloud project with Cloud Billing enabled (paid tier), then set `GEMINI_BILLING_CONFIRMED=true`; keep `FACE_MATCH_ENABLED` unset/false until this is verified. In production the server warns at startup when face matching is enabled without billing confirmation.
 
 ## Saved reference image auto-matching
 
@@ -190,6 +194,6 @@ A client can open a photographer's gallery and search it using a photo of a pers
 - **Limits:** one Gemini call per saved reference per upload, capped at 25 clients. The scan starts after the upload response so the photographer is not blocked.
 - **Requirements:** auto-matching runs only when the uploading photographer has enabled **Gemini photo matching** and `GEMINI_API_KEY` is configured. Otherwise the `/upload` response reports the reason in `autoMatch.skipped`.
 - **Photo access:** original portfolio images are available without preview overlays. Personal identities can browse Creator portfolios; an active Creator identity can view its own portfolio. Chat attachments remain limited to conversation participants.
-- **Privacy:** a saved reference image may be sent to Google Gemini with eligible Creator uploads while matching is enabled. Turning matching off or using **Remove saved image** (`POST /remove-face`) deletes the saved reference. One-time searches require separate per-search consent and do not save a newly selected image.
+- **Privacy:** a saved reference image may be sent to Google Gemini with eligible Creator uploads while matching is enabled. Turning matching off or using **Remove saved image** (`POST /remove-face`) deletes the saved reference and AI-match results. Find My Photos one-time searches also require per-search consent; a newly supplied selfie becomes the stored reference photo and can change at most once every 30 days.
 
 Set the optional `GEMINI_API_BASE_URL` environment variable to route Gemini calls through a proxy or a regional endpoint.

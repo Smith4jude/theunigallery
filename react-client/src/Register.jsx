@@ -182,6 +182,7 @@ function Register() {
               maxLength="40"
               required
             />
+            <span className="uni-register__help">Don't put your address or location here.</span>
           </label>
 
           <label>

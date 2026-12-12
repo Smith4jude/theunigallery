@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { requestJson } from '../lib/api.js'
+import { CURRENCY_SYMBOL } from '../config.js'
 import BottomSheet from './BottomSheet.jsx'
 import './BookingRequestSheet.css'
 
@@ -47,7 +48,7 @@ export default function BookingRequestSheet({ creator, onClose, onCreated }) {
       <form className="booking-request-form" onSubmit={(event) => void submit(event)}>
         {creator.hourlyRate && (
           <p className="booking-request-form__rate">
-            GHC {creator.hourlyRate}/hr
+            {CURRENCY_SYMBOL} {creator.hourlyRate}/hr
           </p>
         )}
         {!creator.acceptBookings && (

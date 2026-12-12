@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { compressPhotographerPhoto } from '../photographerImageCompression.js'
 import { getErrorMessage, requestJson } from '../lib/api.js'
 import {
+  creatorPriceRange,
+  formatCreatorPriceMinor,
   validateCreatorBasics,
   validateCreatorPricing,
 } from '../lib/creatorWizardValidation.js'
@@ -33,7 +35,7 @@ export default function CreatorProfileForm({
     Array.isArray(profile?.gear) ? profile.gear : [],
   )
   const [acceptBookings, setAcceptBookings] = useState(
-    profile?.acceptBookings === true && profile?.hourlyRateMinor != null,
+    profile?.acceptBookings === true,
   )
   const [hourlyPrice, setHourlyPrice] = useState(
     profile?.hourlyRateMinor == null
@@ -168,7 +170,7 @@ export default function CreatorProfileForm({
       setError('Verify your email before creating a Creator profile.')
       return
     }
-    const pricingError = validateCreatorPricing({ hourlyPrice, acceptBookings })
+    const pricingError = validateCreatorPricing({ hourlyPrice, category })
     if (pricingError) {
       setError(pricingError)
       return
@@ -205,6 +207,12 @@ export default function CreatorProfileForm({
       setIsSaving(false)
     }
   }
+
+  const priceRange = creatorPriceRange(category)
+  const savedPriceRange = creatorPriceRange(profile?.category || '')
+  const savedPriceOutOfRange = Number.isSafeInteger(profile?.hourlyRateMinor) &&
+    (profile.hourlyRateMinor < savedPriceRange.minMinor ||
+      profile.hourlyRateMinor > savedPriceRange.maxMinor)
 
   return (
     <form className="creator-form" onSubmit={handleSubmit}>
@@ -367,15 +375,11 @@ export default function CreatorProfileForm({
         <span className="creator-form__price-input">
           <span aria-hidden="true">{CURRENCY_SYMBOL}</span>
           <input
-            aria-describedby="creator-price-help"
+            aria-describedby="creator-price-help creator-price-disclaimer"
             inputMode="decimal"
-            max="5000"
-            min="0.01"
-            onChange={(event) => {
-              const value = event.target.value
-              setHourlyPrice(value)
-              if (!value.trim()) setAcceptBookings(false)
-            }}
+            max={priceRange.maxMinor / 100}
+            min={priceRange.minMinor / 100}
+            onChange={(event) => setHourlyPrice(event.target.value)}
             placeholder="Leave empty if not set"
             step="0.01"
             type="number"
@@ -384,23 +388,27 @@ export default function CreatorProfileForm({
           <span aria-hidden="true">/ hour</span>
         </span>
         <span className="creator-form__help" id="creator-price-help">
-          A price is required before you can turn bookings on.
+          Optional. Leave empty if you do not want to show a price.
         </span>
+        <span className="creator-form__help" id="creator-price-disclaimer">
+          Creators set their own prices. Payment is arranged directly between you and the creator. TheUniGallery does not process payments.
+        </span>
+        {savedPriceOutOfRange && (
+          <span className="creator-form__warning" role="alert">
+            Your saved hourly price is outside the current range for {profile.category}
+            ({CURRENCY_SYMBOL}{formatCreatorPriceMinor(savedPriceRange.minMinor)}–{CURRENCY_SYMBOL}{formatCreatorPriceMinor(savedPriceRange.maxMinor)}).
+            Your bookings are unaffected, but please choose a price in range, or leave it empty, when you save.
+          </span>
+        )}
       </label>
 
       <label className="creator-form__check">
         <input
           type="checkbox"
           checked={acceptBookings}
-          disabled={hourlyPrice.trim() === ''}
           onChange={(event) => setAcceptBookings(event.target.checked)}
         />
-        <span>
-          Accept booking requests
-          {hourlyPrice.trim() === '' && (
-            <small className="creator-form__help">Set an hourly price first.</small>
-          )}
-        </span>
+        <span>Accept booking requests</span>
       </label>
         </>
       )}

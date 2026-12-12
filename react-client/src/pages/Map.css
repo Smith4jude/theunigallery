@@ -62,7 +62,9 @@
   z-index: 1;
   top: 62%;
   left: 50%;
-  width: min(84%, 300px);
+  /* Height-capped so the 200 m label (on the outer ring) always clears the
+     bottom bar by at least 12px, at any width or short viewport height. */
+  width: min(84%, 300px, max(160px, calc(76svh - (var(--uni-bottom-clearance) * 2) - 46px)));
   aspect-ratio: 1;
   transform: translate(-50%, -50%);
 }
@@ -87,7 +89,8 @@
 
 .map-radar__label {
   position: absolute;
-  top: calc(100% + 2px);
+  /* Sit on the bottom edge of its own ring, centred on the ring line. */
+  top: 100%;
   left: 50%;
   padding: 2px 6px;
   border-radius: 999px;
@@ -97,7 +100,7 @@
   font-weight: 800;
   line-height: 1.2;
   white-space: nowrap;
-  transform: translateX(-50%);
+  transform: translate(-50%, -50%);
 }
 
 .map-radar__pulse {
@@ -359,7 +362,13 @@
 }
 
 .map-sharing-summary__action {
+  display: inline-flex;
   flex: 0 0 auto;
+  min-height: 44px;
+  align-items: center;
+  margin: -6px -4px;
+  padding: 0 4px;
+  border-radius: 6px;
   color: #ffd2ad;
   text-decoration: underline;
   text-underline-offset: 2px;
@@ -372,6 +381,98 @@
 .map-sharing-summary:focus-visible {
   outline: 3px solid #fff;
   outline-offset: 2px;
+}
+
+.map-sharing-summary:focus-visible .map-sharing-summary__action {
+  outline: 3px solid #ffd2ad;
+  outline-offset: 2px;
+}
+
+.map-friends-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.map-friends-notice button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid #ff6a00;
+  border-radius: 999px;
+  background: #ff6a00;
+  color: #111;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.map-friends-notice button:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+}
+
+.map-friends-notice button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.map-sharing-chip {
+  position: absolute;
+  z-index: 8;
+  top: calc(12px + env(safe-area-inset-top));
+  left: 50%;
+  display: flex;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  min-height: 44px;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.86);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  transform: translateX(-50%);
+}
+
+.map-sharing-chip button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid #ffd2ad;
+  border-radius: 999px;
+  background: #ffd2ad;
+  color: #111;
+  font: inherit;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.map-sharing-chip button:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 2px;
+}
+
+.map-sharing-chip button:disabled {
+  cursor: wait;
+  opacity: 0.75;
+}
+
+.map-sharing-chip button:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .map-sharing-sheet {
@@ -602,6 +703,7 @@
 }
 
 .map-navigation__button {
+  position: relative;
   display: flex;
   flex: 1 1 0;
   min-width: 44px;
@@ -631,11 +733,11 @@
   font-size: 12px;
 }
 
-.map-screen--discovery-active > :not(.post-feed):not(.map-navigation):not(.bottom-sheet-backdrop):not(.report-dialog__backdrop) {
+.map-screen--discovery-active > :not(.post-feed):not(.map-navigation):not(.map-sharing-chip):not(.bottom-sheet-backdrop):not(.report-dialog__backdrop) {
   display: none;
 }
 
-.map-screen--profile-active > :not(.account-panel):not(.map-navigation):not(.bottom-sheet-backdrop):not(.report-dialog__backdrop) {
+.map-screen--profile-active > :not(.account-panel):not(.map-navigation):not(.map-sharing-chip):not(.bottom-sheet-backdrop):not(.report-dialog__backdrop) {
   display: none;
 }
 
@@ -666,6 +768,34 @@
 }
 
 .map-navigation__button.is-active {
+  color: #8e3900;
+}
+
+/* Second cue besides colour: a filled orange pill behind the active icon.
+   The icon sits on orange in near-black (6.6:1); the label stays below the
+   pill on white in dark orange (7.7:1). Inactive labels are #27272a on
+   white (14.9:1), so every label keeps at least 4.5:1 contrast. */
+.map-navigation__button.is-active::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background: #ff6a00;
+  transform: translate(-50%, -75%);
+}
+
+.map-navigation__button.is-active > svg {
+  position: relative;
+  z-index: 1;
+  color: #111;
+}
+
+.map-navigation__button.is-active .map-navigation__label {
+  position: relative;
+  z-index: 1;
   color: #8e3900;
 }
 
@@ -876,7 +1006,7 @@
   }
 
   .map-radar {
-    width: min(78%, 280px);
+    width: min(78%, 280px, max(160px, calc(76svh - (var(--uni-bottom-clearance) * 2) - 46px)));
   }
 }
 
@@ -887,7 +1017,12 @@
   }
 
   .map-radar {
-    width: min(70%, 240px);
+    width: min(70%, 240px, max(160px, calc(72svh - (var(--uni-bottom-clearance) * 2) - 44px)));
+  }
+
+  .map-radar__label {
+    padding: 1px 4px;
+    line-height: 1.1;
   }
 }
 

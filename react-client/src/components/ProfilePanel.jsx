@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import EmailVerificationNotice from './EmailVerificationNotice.jsx'
 import Avatar from './Avatar.jsx'
+import SharingControl from './SharingControl.jsx'
 import SwitchProfileSheet from './SwitchProfileSheet.jsx'
 import { compressPostPhoto } from '../photographerImageCompression.js'
 import { getErrorMessage, requestJson } from '../lib/api.js'
+import { CURRENCY_SYMBOL } from '../config.js'
 import './ProfilePanel.css'
 
 function normalizeDisplayName(value) {
@@ -80,8 +82,10 @@ export default function ProfilePanel({
   const [isSavingProfile, setIsSavingProfile] = useState(false)
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false)
   const photoInputRef = useRef(null)
-  const hasHourlyPrice = Number.isSafeInteger(user?.creatorProfile?.hourlyRateMinor) &&
-    user.creatorProfile.hourlyRateMinor > 0
+  const hourlyRateMinor = user?.creatorProfile?.hourlyRateMinor
+  const hourlyPriceLabel = Number.isSafeInteger(hourlyRateMinor) && hourlyRateMinor > 0
+    ? ` (${CURRENCY_SYMBOL}${hourlyRateMinor / 100}/hr)`
+    : ''
   const posts = profilePosts.identityId === activeIdentity?.id
     ? profilePosts.posts
     : []
@@ -218,8 +222,6 @@ export default function ProfilePanel({
       setBusyAction('')
     }
   }
-
-  const [sharingDuration, setSharingDuration] = useState('1_hour')
 
   async function updatePersonalSharing(mode, duration) {
     setActionError('')
@@ -505,7 +507,7 @@ export default function ProfilePanel({
             </p>
           )}
           <span className="profile-edit-card__hint" id="profile-name-hint">
-            2–40 characters. Plain text; repeated spaces are collapsed.
+            2–40 characters. Plain text; repeated spaces are collapsed. Don't put your address or location here.
           </span>
 
           <label htmlFor="profile-bio">Bio</label>
@@ -614,21 +616,19 @@ export default function ProfilePanel({
               <div>
                 <h3>Bookings</h3>
                 <p>
-                  {!hasHourlyPrice
-                    ? 'Set an hourly price in Edit Creator Profile to turn bookings on.'
-                    : user.creatorProfile?.acceptBookings
-                      ? `Bookings: on (GHC ${user.creatorProfile.hourlyRate}/hr)`
-                      : 'Booking requests are turned off.'}
+                  {user.creatorProfile?.acceptBookings
+                    ? `Bookings: on${hourlyPriceLabel}`
+                    : 'Booking requests are turned off.'}
+                </p>
+                <p className="creator-tools__muted">
+                  Creators set their own prices. Payment is arranged directly between you and the creator. TheUniGallery does not process payments.
                 </p>
               </div>
               <button
-                aria-label={!hasHourlyPrice && !user.creatorProfile?.acceptBookings
-                  ? 'Set an hourly price before turning booking requests on'
-                  : `Turn booking requests ${user.creatorProfile?.acceptBookings ? 'off' : 'on'}`}
+                aria-label={`Turn booking requests ${user.creatorProfile?.acceptBookings ? 'off' : 'on'}`}
                 aria-pressed={user.creatorProfile?.acceptBookings === true}
                 className={`availability-toggle${user.creatorProfile?.acceptBookings ? ' is-on' : ''}`}
-                disabled={!user?.emailVerified || busyAction === 'bookings-setting' ||
-                  (!hasHourlyPrice && !user.creatorProfile?.acceptBookings)}
+                disabled={!user?.emailVerified || busyAction === 'bookings-setting'}
                 onClick={() => void toggleBookings()}
                 type="button"
               >
@@ -707,45 +707,14 @@ export default function ProfilePanel({
         <>
           <section className="creator-tools__section profile-map-sharing">
             <h3>Map sharing</h3>
-            <p role="status">
-              {user?.personalSharingMode === 'friends'
-                ? user?.emailVerified
-                  ? `Friends sharing is on${user?.personalSharingExpiresAt
-                    ? ` until ${new Date(user.personalSharingExpiresAt)
-                      .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
-                    : ''}. Only accepted friends can see you.`
-                  : 'Friends sharing is paused until your email is verified.'
-                : 'Ghost: nobody can see you on the map.'}
-            </p>
-            <div className="profile-map-sharing__row">
-              <button
-                aria-pressed={user?.personalSharingMode !== 'friends'}
-                className={user?.personalSharingMode !== 'friends' ? 'is-active' : ''}
-                disabled={busyAction === 'sharing'}
-                onClick={() => void updatePersonalSharing('ghost')}
-                type="button"
-              >Ghost</button>
-              <label className="profile-map-sharing__duration">
-                <span>Share with friends for</span>
-                <select
-                  aria-label="Sharing duration"
-                  disabled={!user?.emailVerified || busyAction === 'sharing'}
-                  onChange={(event) => setSharingDuration(event.currentTarget.value)}
-                  value={sharingDuration}
-                >
-                  <option value="1_hour">1 hour</option>
-                  <option value="until_midnight">Until midnight</option>
-                  <option value="until_off">Until I turn it off</option>
-                </select>
-              </label>
-              <button
-                aria-pressed={user?.personalSharingMode === 'friends'}
-                className={user?.personalSharingMode === 'friends' ? 'is-active' : ''}
-                disabled={!user?.emailVerified || busyAction === 'sharing'}
-                onClick={() => void updatePersonalSharing('friends', sharingDuration)}
-                type="button"
-              >Friends</button>
-            </div>
+            <SharingControl
+              busy={busyAction === 'sharing'}
+              emailVerified={user?.emailVerified === true}
+              expiresAt={user?.personalSharingExpiresAt}
+              mode={user?.personalSharingMode}
+              onStart={(duration) => void updatePersonalSharing('friends', duration)}
+              onStop={() => void updatePersonalSharing('ghost')}
+            />
           </section>
 
           <section className="profile-content-card" aria-label="My posts">

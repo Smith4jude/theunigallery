@@ -11,6 +11,7 @@ import ReportDialog from '../components/ReportDialog.jsx'
 import Avatar from '../components/Avatar.jsx'
 import BookingRequestSheet from '../components/BookingRequestSheet.jsx'
 import BottomSheet from '../components/BottomSheet.jsx'
+import SharingControl from '../components/SharingControl.jsx'
 import { getErrorMessage, requestJson } from '../lib/api.js'
 import './Map.css'
 
@@ -45,7 +46,6 @@ function isRadarCreator(creator) {
 function isRadarStudent(student) {
   return student &&
     typeof student.id === 'number' &&
-    typeof student.uid === 'number' &&
     student.roleBadge === 'Student' &&
     typeof student.displayName === 'string' &&
     typeof student.username === 'string' &&
@@ -228,7 +228,6 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
   const [notice, setNotice] = useState('')
   const [sharingError, setSharingError] = useState('')
   const [sharingBusy, setSharingBusy] = useState(false)
-  const [sharingDuration, setSharingDuration] = useState('1_hour')
   const [isPageHidden, setIsPageHidden] = useState(
     () => typeof document !== 'undefined' && document.hidden,
   )
@@ -643,7 +642,7 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
     }
   }
 
-  async function makeCreatorGhost() {
+  async function makeCreatorHidden() {
     setSharingError('')
     setSharingBusy(true)
     try {
@@ -744,12 +743,12 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
   const sharingSummary = user?.activeIdentity?.type === 'creator'
     ? (user?.creatorProfile?.available
       ? 'Visible to everyone as a creator'
-      : 'Ghost: nobody can see you')
+      : 'Hidden: nobody can see you')
     : personalVisible
       ? (sharingEndsAt
         ? `Visible to friends until ${sharingEndsAt}`
-        : 'Visible to friends until you turn it off')
-      : 'Ghost: nobody can see you'
+        : 'Visible to friends')
+      : 'Hidden: nobody can see you'
 
   return (
     <main
@@ -897,6 +896,16 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
             <span className="map-sharing-summary__action" aria-hidden="true">Change</span>
           </button>
         )}
+        {user?.activeIdentity?.type === 'personal' &&
+          mapFilter === 'friends' && !personalVisible && (
+          <div className="map-friends-notice" role="status">
+            <span>Turn on sharing to see friends nearby</span>
+            <button
+              onClick={() => setIsSharingOpen(true)}
+              type="button"
+            >Turn on sharing</button>
+          </div>
+        )}
         {sharingError && !isSharingOpen && (
           <p className="map-sharing-error" role="alert">{sharingError}</p>
         )}
@@ -929,55 +938,14 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         >
           {user?.activeIdentity?.type === 'personal' && (
             <div className="map-sharing-controls">
-              {user.personalSharingMode === 'friends' && user.emailVerified ? (
-                <div className="map-sharing-banner" role="status">
-                  <p>You're visible to friends</p>
-                  {user.personalSharingExpiresAt && (
-                    <p>
-                      Sharing ends {new Date(user.personalSharingExpiresAt)
-                        .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.
-                    </p>
-                  )}
-                  <button
-                    disabled={sharingBusy}
-                    onClick={() => void updatePersonalSharing('ghost')}
-                    type="button"
-                  >Ghost</button>
-                </div>
-              ) : (
-                <>
-                  <p>{user.personalSharingMode === 'friends'
-                    ? 'Friends sharing is paused until your email is verified.'
-                    : 'Your personal profile is hidden on the Map.'}</p>
-                  <div className="map-sharing-row">
-                    <label className="map-sharing-duration">
-                      <span>Share with friends for</span>
-                      <select
-                        aria-label="Sharing duration"
-                        disabled={!user.emailVerified || sharingBusy}
-                        onChange={(event) => setSharingDuration(event.currentTarget.value)}
-                        value={sharingDuration}
-                      >
-                        <option value="1_hour">1 hour</option>
-                        <option value="until_midnight">Until midnight</option>
-                        <option value="until_off">Until I turn it off</option>
-                      </select>
-                    </label>
-                    <button
-                      disabled={!user.emailVerified || sharingBusy}
-                      onClick={() => void updatePersonalSharing('friends', sharingDuration)}
-                      type="button"
-                    >Share</button>
-                    {user.personalSharingMode === 'friends' && (
-                      <button
-                        disabled={sharingBusy}
-                        onClick={() => void updatePersonalSharing('ghost')}
-                        type="button"
-                      >Ghost</button>
-                    )}
-                  </div>
-                </>
-              )}
+              <SharingControl
+                busy={sharingBusy}
+                emailVerified={user?.emailVerified === true}
+                expiresAt={user?.personalSharingExpiresAt}
+                mode={user?.personalSharingMode}
+                onStart={(duration) => void updatePersonalSharing('friends', duration)}
+                onStop={() => void updatePersonalSharing('ghost')}
+              />
             </div>
           )}
           {user?.activeIdentity?.type === 'creator' && (
@@ -986,9 +954,9 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
                 <p>You're visible to everyone as a creator</p>
                 <button
                   disabled={sharingBusy}
-                  onClick={() => void makeCreatorGhost()}
+                  onClick={() => void makeCreatorHidden()}
                   type="button"
-                >Ghost</button>
+                >Hidden</button>
               </div>
             ) : (
               <p className="map-sharing-sheet__note">
@@ -1131,6 +1099,19 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
           targetId={reportingCreatorId}
           onClose={() => setReportingCreatorId(null)}
         />
+      )}
+
+      {personalVisible && sharingEndsAt && (
+        <div className="map-sharing-chip" role="status">
+          <span>Visible to friends until {sharingEndsAt}</span>
+          <span aria-hidden="true">·</span>
+          <button
+            aria-label="Stop sharing with friends"
+            disabled={sharingBusy}
+            onClick={() => void updatePersonalSharing('ghost')}
+            type="button"
+          >Stop</button>
+        </div>
       )}
 
       <nav className="map-navigation" ref={navigationRef} aria-label="Main navigation">

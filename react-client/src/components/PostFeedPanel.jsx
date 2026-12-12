@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { requestJson } from '../lib/api.js'
+import { compressPostPhoto } from '../photographerImageCompression.js'
 import Avatar from './Avatar.jsx'
+import FaceMatchConsentDialog from './FaceMatchConsentDialog.jsx'
 import BottomSheet from './BottomSheet.jsx'
 import ReportDialog from './ReportDialog.jsx'
 import './PostFeedPanel.css'
@@ -58,6 +60,19 @@ export default function PostFeedPanel({
   const [activeTab, setActiveTab] = useState('for-you')
   const [roleFilter, setRoleFilter] = useState('all')
   const [loadedRoleFilter, setLoadedRoleFilter] = useState(null)
+  const [isFindPhotosOpen, setIsFindPhotosOpen] = useState(false)
+  const [isFaceConsentOpen, setIsFaceConsentOpen] = useState(false)
+  const [faceMatchOptIn, setFaceMatchOptIn] = useState(user?.faceMatchOptIn === true)
+  const [isEnablingFaceMatch, setIsEnablingFaceMatch] = useState(false)
+  const [isDeletingFaceData, setIsDeletingFaceData] = useState(false)
+  const [reportedPhotoFileName, setReportedPhotoFileName] = useState(null)
+  const [matchCreatorId, setMatchCreatorId] = useState('')
+  const [matchSelfie, setMatchSelfie] = useState('')
+  const [matchConsent, setMatchConsent] = useState(false)
+  const [isMatching, setIsMatching] = useState(false)
+  const [matchError, setMatchError] = useState('')
+  const [matchResults, setMatchResults] = useState(null)
+  const [matchScannedCount, setMatchScannedCount] = useState(0)
   const tabRefs = useRef([])
   const feedListRef = useRef(null)
   const touchStartYRef = useRef(null)
@@ -83,6 +98,16 @@ export default function PostFeedPanel({
     (loadedRoleFilter !== roleFilter && !error)
   const activeCommentItem = items.find((item) =>
     item.type === 'photo' && item.id === commentOpenPostId)
+  const matchCreators = useMemo(() => {
+    const unique = new Map()
+    for (const item of items) {
+      if (item.type === 'photo' && item.identity?.businessName &&
+          Number.isSafeInteger(item.identity.id)) {
+        unique.set(item.identity.id, item.identity)
+      }
+    }
+    return [...unique.values()]
+  }, [items])
 
   function refreshPosts() {
     if (isFeedLoading || isRefreshing) return
@@ -297,6 +322,127 @@ export default function PostFeedPanel({
     }
   }
 
+  function openFindPhotos() {
+    setMatchError('')
+    setMatchResults(null)
+    setMatchSelfie('')
+    setMatchConsent(false)
+    setMatchScannedCount(0)
+    setMatchCreatorId((current) =>
+      current || (matchCreators[0] ? String(matchCreators[0].id) : ''))
+    setIsFindPhotosOpen(true)
+  }
+
+  async function enableFaceMatch() {
+    setMatchError('')
+    setIsEnablingFaceMatch(true)
+    try {
+      const data = await requestJson('/api/settings/privacy', {
+        method: 'POST',
+        body: JSON.stringify({ faceMatchOptIn: true }),
+      })
+      setFaceMatchOptIn(data.faceMatchOptIn === true)
+      return true
+    } catch (requestError) {
+      setMatchError(requestError instanceof Error
+        ? requestError.message
+        : 'Could not turn on Find My Photos.')
+      return false
+    } finally {
+      setIsEnablingFaceMatch(false)
+    }
+  }
+
+  async function deleteFaceData() {
+    setMatchError('')
+    setIsDeletingFaceData(true)
+    try {
+      await requestJson('/api/settings/face-data/delete', { method: 'POST' })
+      setFaceMatchOptIn(false)
+      setMatchSelfie('')
+      setMatchResults(null)
+    } catch (requestError) {
+      setMatchError(requestError instanceof Error
+        ? requestError.message
+        : 'Could not delete your face data.')
+    } finally {
+      setIsDeletingFaceData(false)
+    }
+  }
+
+  function markPhotoNotMe(fileName) {
+    setMatchResults((current) =>
+      (current || []).filter((result) => result.fileName !== fileName))
+  }
+
+  async function handleSelfieChange(event) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setMatchError('')
+    try {
+      setMatchSelfie(await compressPostPhoto(file))
+    } catch (compressionError) {
+      setMatchSelfie('')
+      setMatchError(compressionError instanceof Error
+        ? compressionError.message
+        : 'Could not read that photo.')
+    }
+  }
+
+  async function scanForPhotos(event) {
+    event.preventDefault()
+    setMatchError('')
+    const creatorId = Number(matchCreatorId)
+    if (!Number.isSafeInteger(creatorId) || creatorId <= 0) {
+      setMatchError('Choose a photographer to search.')
+      return
+    }
+    if (!matchSelfie) {
+      setMatchError('Add a selfie first.')
+      return
+    }
+    if (!matchConsent) {
+      setMatchError('Agree to the photo match before scanning.')
+      return
+    }
+    setIsMatching(true)
+    setMatchResults(null)
+    try {
+      const data = await requestJson('/match-photo', {
+        method: 'POST',
+        body: JSON.stringify({
+          creatorId,
+          referenceImage: matchSelfie,
+          consent: true,
+        }),
+      })
+      const normalizedResults = (Array.isArray(data.results) && data.results.length > 0
+        ? data.results
+        : (Array.isArray(data.matches) ? data.matches : []))
+        .map((result) => (typeof result === 'string'
+          ? {
+              fileName: result,
+              imageUrl: `/uploads/${encodeURIComponent(result)}`,
+              creatorId,
+            }
+          : result))
+        .filter((result) => result && typeof result.fileName === 'string')
+      setMatchResults(normalizedResults)
+      setMatchScannedCount(Number.isInteger(data.scannedCount)
+        ? data.scannedCount
+        : 0)
+    } catch (requestError) {
+      const message = requestError instanceof Error
+        ? requestError.message
+        : 'Could not search this gallery.'
+      if (/Turn on Find my photos/.test(message)) setFaceMatchOptIn(false)
+      setMatchError(message)
+    } finally {
+      setIsMatching(false)
+    }
+  }
+
   return (
     <section className="post-feed" aria-label="Discover">
       <header className="post-feed__header">
@@ -306,13 +452,11 @@ export default function PostFeedPanel({
         </div>
       </header>
       <button
-        aria-describedby="post-feed__find-photos-hint"
         className="post-feed__find-photos"
-        disabled
+        onClick={openFindPhotos}
         type="button"
       >
         Find My Photos
-        <span id="post-feed__find-photos-hint">Coming soon</span>
       </button>
       <label className="post-feed__search">
         <span aria-hidden="true">⌕</span>
@@ -614,6 +758,183 @@ export default function PostFeedPanel({
             )}
           </div>
         </BottomSheet>
+      )}
+      {isFindPhotosOpen && (
+        <BottomSheet
+          className="find-photos-sheet"
+          eyebrow="PHOTO MATCH"
+          onClose={() => setIsFindPhotosOpen(false)}
+          title="Find My Photos"
+        >
+          <form className="find-photos" onSubmit={(event) => void scanForPhotos(event)}>
+            {!faceMatchOptIn ? (
+              <div className="find-photos__consent-explainer">
+                <p>
+                  Find My Photos is off. Turning it on lets you search a
+                  photographer&apos;s public gallery with a selfie.
+                </p>
+                <p>
+                  <strong>What is sent:</strong> your selfie and the gallery
+                  photos in the search are sent to Google&apos;s Gemini service,
+                  which compares them to find the same person. Images are
+                  re-encoded and downscaled first, which removes EXIF/GPS data.
+                </p>
+                <p>
+                  <strong>Retention:</strong> we store your selfie as your
+                  reference photo until you turn this off or delete your face
+                  data here or in Settings. One-time scan results are shown
+                  only to you and are not stored on our server. Google
+                  processes the images under its own terms and retention
+                  policies.
+                </p>
+                <p>
+                  <strong>Deleting:</strong> tap &ldquo;Delete my face data&rdquo;
+                  in Settings &gt; Privacy, or turn this switch off there, to
+                  delete your stored reference photo and any results.
+                </p>
+                <button
+                  className="find-photos__scan"
+                  disabled={isEnablingFaceMatch}
+                  onClick={() => setIsFaceConsentOpen(true)}
+                  type="button"
+                >
+                  {isEnablingFaceMatch ? 'TURNING ON…' : 'TURN ON FIND MY PHOTOS'}
+                </button>
+              </div>
+            ) : (
+              <>
+            <p className="find-photos__intro">
+              Choose a photographer, add a selfie showing exactly one face, and
+              we&apos;ll look for you in their public gallery. Your selfie is
+              stored as your reference photo and can change at most once every
+              30 days. Matching uses Google&apos;s Gemini service. Results are
+              shown only to you.
+            </p>
+            {matchCreators.length === 0 ? (
+              <p className="find-photos__empty">
+                No photographer galleries are available in this feed yet. Try again
+                after Creators share photos.
+              </p>
+            ) : (
+              <>
+                <label className="find-photos__field">
+                  <span>Photographer</span>
+                  <select
+                    onChange={(event) => setMatchCreatorId(event.currentTarget.value)}
+                    value={matchCreatorId}
+                  >
+                    {matchCreators.map((creator) => (
+                      <option key={creator.id} value={creator.id}>
+                        {creator.businessName || creator.username}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="find-photos__field">
+                  <span>Selfie</span>
+                  <input
+                    accept="image/jpeg,image/png,image/webp"
+                    capture="user"
+                    onChange={(event) => void handleSelfieChange(event)}
+                    type="file"
+                  />
+                </label>
+                {matchSelfie && (
+                  <img
+                    className="find-photos__preview"
+                    src={matchSelfie}
+                    alt="Selected selfie preview"
+                  />
+                )}
+                <label className="find-photos__consent">
+                  <input
+                    checked={matchConsent}
+                    onChange={(event) => setMatchConsent(event.currentTarget.checked)}
+                    type="checkbox"
+                  />
+                  <span>
+                    I agree to send this selfie and the gallery photos to
+                    Google&apos;s Gemini service to search this photographer&apos;s
+                    public gallery, and to store this selfie as my reference
+                    photo.
+                  </span>
+                </label>
+                <button
+                  className="find-photos__scan"
+                  disabled={isMatching}
+                  type="submit"
+                >
+                  {isMatching ? 'SCANNING…' : 'SCAN'}
+                </button>
+                <button
+                  className="find-photos__delete"
+                  disabled={isDeletingFaceData}
+                  onClick={() => void deleteFaceData()}
+                  type="button"
+                >
+                  {isDeletingFaceData ? 'DELETING…' : 'Delete my face data'}
+                </button>
+              </>
+            )}
+              </>
+            )}
+            {matchError && (
+              <p className="find-photos__error" role="alert">{matchError}</p>
+            )}
+            {matchResults && (
+              matchResults.length > 0 ? (
+                <div className="find-photos__results">
+                  <p role="status">
+                    Found {matchResults.length} match
+                    {matchResults.length === 1 ? '' : 'es'} in {matchScannedCount}
+                    {' '}photo{matchScannedCount === 1 ? '' : 's'}.
+                  </p>
+                  <ul>
+                    {matchResults.map((result) => (
+                      <li key={result.fileName}>
+                        <img
+                          alt="Matched gallery photo"
+                          loading="lazy"
+                          src={result.imageUrl}
+                        />
+                        <div className="find-photos__result-actions">
+                          <button
+                            onClick={() => markPhotoNotMe(result.fileName)}
+                            type="button"
+                          >Not me</button>
+                          <button
+                            onClick={() => setReportedPhotoFileName(result.fileName)}
+                            type="button"
+                          >Report this photo</button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <p className="find-photos__empty" role="status">
+                  No photos matched this selfie in that gallery.
+                </p>
+              )
+            )}
+          </form>
+        </BottomSheet>
+      )}
+      {isFaceConsentOpen && (
+        <FaceMatchConsentDialog
+          busy={isEnablingFaceMatch}
+          onAgree={async () => {
+            if (await enableFaceMatch()) setIsFaceConsentOpen(false)
+          }}
+          onClose={() => setIsFaceConsentOpen(false)}
+        />
+      )}
+      {reportedPhotoFileName && (
+        <ReportDialog
+          targetType="photo"
+          targetId={reportedPhotoFileName}
+          onClose={() => setReportedPhotoFileName(null)}
+        />
       )}
     </section>
   )

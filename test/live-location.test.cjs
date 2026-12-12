@@ -105,7 +105,10 @@ test('nearby results include only available creators and omit exact coordinates'
   const closest = creators.find((creator) => creator.id === 1002);
   assert.equal(closest.acceptBookings, false);
   assert.equal(closest.hourlyRate, null);
-  assert.doesNotMatch(JSON.stringify(creators), /latitude|longitude|"lat"|"lng"/i);
+  assert.doesNotMatch(
+    JSON.stringify(creators),
+    /latitude|longitude|"lat"|"lng"|exactDistance|updatedAt/i,
+  );
   assert.equal(closest.businessName, 'Studio 2');
   assert.equal(closest.category, 'Portrait');
   assert.equal(closest.photoUrl, '/photographer/1002/photo');
@@ -157,7 +160,7 @@ test('only accepted friends see verified Students sharing in Friends mode', () =
         userId: 2,
         personalProfileId: 2002,
         personalSharingMode: 'friends',
-        personalSharingExpiresAt: null,
+        personalSharingExpiresAt: now + 60_000,
         emailVerified: true,
         username: 'student2',
         hasPersonalPhoto: false,
@@ -166,7 +169,7 @@ test('only accepted friends see verified Students sharing in Friends mode', () =
         userId: 3,
         personalProfileId: 2003,
         personalSharingMode: 'ghost',
-        personalSharingExpiresAt: null,
+        personalSharingExpiresAt: now + 60_000,
         emailVerified: true,
         username: 'student3',
       },
@@ -174,7 +177,7 @@ test('only accepted friends see verified Students sharing in Friends mode', () =
         userId: 4,
         personalProfileId: 2004,
         personalSharingMode: 'friends',
-        personalSharingExpiresAt: null,
+        personalSharingExpiresAt: now + 60_000,
         emailVerified: false,
         username: 'student4',
       },
@@ -182,7 +185,7 @@ test('only accepted friends see verified Students sharing in Friends mode', () =
         userId: 5,
         personalProfileId: 2005,
         personalSharingMode: 'friends',
-        personalSharingExpiresAt: null,
+        personalSharingExpiresAt: now + 60_000,
         emailVerified: true,
         username: 'student5',
       },
@@ -202,11 +205,11 @@ test('only accepted friends see verified Students sharing in Friends mode', () =
     hasAcceptedFriendship: (requesterId, studentId) =>
       requesterId === 1 && studentId === 2,
     requesterIdentityType: 'personal',
+    requesterIsSharing: true,
     now,
   });
 
   assert.deepEqual(students.map((student) => student.id), [2002]);
-  assert.equal(students[0].uid, 2);
   assert.equal(students[0].roleBadge, 'Student');
   assert.equal(students[0].displayName, 'student2');
   assert.equal(students[0].username, 'student2');
@@ -221,6 +224,7 @@ test('only accepted friends see verified Students sharing in Friends mode', () =
   const strangerResults = getNearbyStudents({
     requesterId: 7,
     requesterIdentityType: 'personal',
+    requesterIsSharing: true,
     requesterPosition: { lat: 0, lng: 0 },
     radius: 200,
     positions,
@@ -228,7 +232,7 @@ test('only accepted friends see verified Students sharing in Friends mode', () =
       userId: 2,
       personalProfileId: 2002,
       personalSharingMode: 'friends',
-      personalSharingExpiresAt: null,
+      personalSharingExpiresAt: now + 60_000,
       emailVerified: true,
       username: 'student2',
     }],
@@ -241,6 +245,7 @@ test('only accepted friends see verified Students sharing in Friends mode', () =
   assert.deepEqual(getNearbyStudents({
     requesterId: 1,
     requesterIdentityType: 'creator',
+    requesterIsSharing: true,
     requesterPosition: { lat: 0, lng: 0 },
     radius: 200,
     positions,
@@ -248,7 +253,7 @@ test('only accepted friends see verified Students sharing in Friends mode', () =
       userId: 2,
       personalProfileId: 2002,
       personalSharingMode: 'friends',
-      personalSharingExpiresAt: null,
+      personalSharingExpiresAt: now + 60_000,
       emailVerified: true,
       username: 'student2',
     }],
@@ -257,6 +262,94 @@ test('only accepted friends see verified Students sharing in Friends mode', () =
     hasAcceptedFriendship: () => true,
     now,
   }), []);
+});
+
+test('a hidden Student receives no friends; a sharing pair see each other', () => {
+  const positions = new Map([
+    [2, { lat: 0, lng: 0.0001, updatedAt: now }],
+    [3, { lat: 0, lng: 0.0002, updatedAt: now }],
+  ]);
+  const makeDevice = (userId, expiresAt) => ({
+    userId,
+    personalProfileId: 2000 + userId,
+    personalSharingMode: 'friends',
+    personalSharingExpiresAt: expiresAt,
+    emailVerified: true,
+    username: `student${userId}`,
+    hasPersonalPhoto: false,
+  });
+  const query = (requesterId, requesterIsSharing, devices) => getNearbyStudents({
+    requesterId,
+    requesterIdentityType: 'personal',
+    requesterIsSharing,
+    requesterPosition: { lat: 0, lng: 0 },
+    radius: 200,
+    positions,
+    devices,
+    sessionId: 'session-reciprocal',
+    isBlockedBetween: () => false,
+    hasAcceptedFriendship: () => true,
+    now,
+  });
+  const bothSharing = [makeDevice(2, now + 60_000), makeDevice(3, now + 60_000)];
+  // Hidden viewer gets nobody, even from a sharing friend.
+  assert.deepEqual(query(2, false, bothSharing), []);
+  // Sharing pair see each other both ways.
+  assert.deepEqual(query(2, true, bothSharing).map((s) => s.id), [2003]);
+  assert.deepEqual(query(3, true, bothSharing).map((s) => s.id), [2002]);
+  // Friend whose sharing has expired is not shown.
+  const friendExpired = [makeDevice(2, now + 60_000), makeDevice(3, now - 1)];
+  assert.deepEqual(query(2, true, friendExpired), []);
+});
+
+test('friend radar payloads expose only ring bands and no precise location fields', () => {
+  const positions = new Map([
+    [2, { lat: 0, lng: 0.0001, updatedAt: now }],
+    [3, { lat: 0, lng: 0.0007, updatedAt: now }],
+    [4, { lat: 0, lng: 0.0016, updatedAt: now }],
+    [5, { lat: 0, lng: 0.00005, updatedAt: now }],
+  ]);
+  const students = getNearbyStudents({
+    requesterId: 1,
+    requesterIdentityType: 'personal',
+    requesterIsSharing: true,
+    requesterPosition: { lat: 0, lng: 0 },
+    radius: 200,
+    positions,
+    devices: [...positions.keys()].map((userId) => ({
+      userId,
+      personalProfileId: 2000 + userId,
+      personalSharingMode: 'friends',
+      personalSharingExpiresAt: now + 60_000,
+      emailVerified: true,
+      username: `student${userId}`,
+      hasPersonalPhoto: false,
+    })),
+    sessionId: 'session-bands',
+    isBlockedBetween: () => false,
+    hasAcceptedFriendship: () => true,
+    now,
+  });
+
+  assert.equal(students.length, positions.size);
+  assert.deepEqual(
+    [...new Set(students.map((student) => student.ringBand))].sort((a, b) => a - b),
+    [50, 100, 200],
+  );
+  for (const student of students) {
+    assert.ok([50, 100, 200].includes(student.ringBand));
+    assert.deepEqual(
+      Object.keys(student).sort(),
+      [
+        'displayName', 'id', 'photoUrl', 'ringBand', 'roleBadge',
+        'type', 'username',
+      ].sort(),
+    );
+  }
+  assert.doesNotMatch(
+    JSON.stringify(students),
+    /latitude|longitude|"lat"|"lng"|exactDistance|updatedAt|"uid"|angle/i,
+  );
 });
 
 test('radar omits accounts blocked in either direction', () => {

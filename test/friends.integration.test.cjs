@@ -177,6 +177,14 @@ test('Friends API enforces personal-only privacy, actions, blocks, limits, and m
       UPDATE users SET email_verified = 1, age_confirmed_at = ?, privacy_policy_accepted_at = ?
       WHERE id = ?
     \`).run(Date.now(), Date.now(), legacyUserId);
+    store.db.exec('DROP TRIGGER IF EXISTS personal_sharing_expiry_insert_guard; DROP TRIGGER IF EXISTS personal_sharing_expiry_update_guard;');
+    store.db.prepare(\`
+      UPDATE profile_identities
+      SET sharing_mode = 'friends', sharing_expires_at = NULL
+      WHERE account_id = ? AND identity_type = 'personal'
+    \`).run(legacyUserId);
+    store.db.prepare('DELETE FROM schema_migrations WHERE name = ?')
+      .run('personal_sharing_requires_expiry_v1');
     store.db.exec('DROP TABLE friendships');
     store.db.prepare('DELETE FROM schema_migrations WHERE name = ?').run(${JSON.stringify(migrationName)});
     store.db.close();
@@ -232,6 +240,18 @@ test('Friends API enforces personal-only privacy, actions, blocks, limits, and m
     assert.ok(database.prepare(
       'SELECT 1 FROM schema_migrations WHERE name = ?',
     ).get(radarMigrationName), 'radar migration records successful completion');
+    assert.ok(database.prepare(
+      'SELECT 1 FROM schema_migrations WHERE name = ?',
+    ).get('personal_sharing_requires_expiry_v1'),
+    'sharing expiry migration records successful completion');
+    const legacySharing = database.prepare(`
+      SELECT p.sharing_mode, p.sharing_expires_at
+      FROM profile_identities p
+      JOIN users u ON u.id = p.account_id
+      WHERE u.username = 'friends-legacy-user' AND p.identity_type = 'personal'
+    `).get();
+    assert.equal(legacySharing.sharing_mode, 'ghost');
+    assert.equal(legacySharing.sharing_expires_at, null);
     assert.ok(database.pragma('table_info(profile_identities)')
       .some((column) => column.name === 'sharing_mode'));
     assert.ok(database.prepare(`
@@ -611,7 +631,7 @@ test('Friends API enforces personal-only privacy, actions, blocks, limits, and m
       accountRateResponses.push(await sendAccountRequest(
         url,
         accounts.rateUser.cookie,
-        'friends-no-such-user',
+        `friends-no-such-user-${index}`,
         { forwardedFor: '198.51.100.1' },
       ));
     }
@@ -619,25 +639,34 @@ test('Friends API enforces personal-only privacy, actions, blocks, limits, and m
     const accountRateLimited = await sendAccountRequest(
       url,
       accounts.rateUser.cookie,
-      'friends-no-such-user',
+      'friends-no-such-user-10',
       { forwardedFor: '198.51.100.1' },
     );
     assert.equal(accountRateLimited.status, 429);
 
+    // The per-IP cap is generous (100 per 15 minutes): use enough accounts
+    // and distinct targets so neither the per-account nor per-target cap
+    // fires first.
+    const ipAccounts = [...accounts.ipUsers];
+    for (let index = 0; index < 7; index += 1) {
+      ipAccounts.push(insertAccount(database, {
+        username: `friends-ip-extra-${index}`,
+      }));
+    }
     const ipRateResponses = [];
-    for (let index = 0; index < 31; index += 1) {
-      const account = accounts.ipUsers[index % accounts.ipUsers.length];
+    for (let index = 0; index < 101; index += 1) {
+      const account = ipAccounts[index % ipAccounts.length];
       ipRateResponses.push(await sendAccountRequest(
         url,
         account.cookie,
-        'friends-no-such-user',
+        `friends-no-such-${index}`,
         { forwardedFor: '198.51.100.2' },
       ));
     }
-    assert.equal(ipRateResponses.filter((response) => response.status === 200).length, 30);
-    assert.equal(ipRateResponses[30].status, 429);
+    assert.equal(ipRateResponses.filter((response) => response.status === 200).length, 100);
+    assert.equal(ipRateResponses[100].status, 429);
     assert.ok(ipRateResponses.every((response, index) =>
-      index < 30 ? response.status === 200 : response.status === 429));
+      index < 100 ? response.status === 200 : response.status === 429));
 
     const sortedPairCheck = insertAccount(database, { username: 'friends-constraint' });
     insertPendingFriendship(database, accounts.charlie.userId, sortedPairCheck.userId);

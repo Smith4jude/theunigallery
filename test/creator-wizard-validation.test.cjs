@@ -48,25 +48,26 @@ test('creator wizard Basics accepts a complete step and blocks taken or checking
   );
 });
 
-test('creator wizard Pricing validation enforces format, cap and bookings prerequisite', async () => {
-  const { validateCreatorPricing } = await loadValidation();
-  assert.equal(validateCreatorPricing({ hourlyPrice: '', acceptBookings: false }), '');
-  assert.equal(validateCreatorPricing({ hourlyPrice: '150.50', acceptBookings: true }), '');
-  assert.equal(validateCreatorPricing({ hourlyPrice: '5000', acceptBookings: true }), '');
+test('creator wizard Pricing validation allows an empty price and enforces the category range', async () => {
+  const { creatorPriceRange, validateCreatorPricing } = await loadValidation();
+  assert.equal(validateCreatorPricing({ hourlyPrice: '' }), '');
+  assert.equal(validateCreatorPricing({ hourlyPrice: '150.50', category: 'Photographer' }), '');
+  assert.equal(validateCreatorPricing({ hourlyPrice: '3000', category: 'Videographer' }), '');
+  const photographer = creatorPriceRange('Photographer');
+  assert.ok(photographer.maxMinor > 0);
   assert.match(
-    validateCreatorPricing({ hourlyPrice: '', acceptBookings: true }),
-    /hourly price/i,
+    validateCreatorPricing({
+      hourlyPrice: String((photographer.maxMinor + 1) / 100),
+      category: 'Photographer',
+    }),
+    /For Photographer, the hourly price must be between GH₵50 and GH₵2,000/,
   );
   assert.match(
-    validateCreatorPricing({ hourlyPrice: '5000.01', acceptBookings: false }),
-    /GH₵5,000/,
-  );
-  assert.match(
-    validateCreatorPricing({ hourlyPrice: '12.345', acceptBookings: false }),
+    validateCreatorPricing({ hourlyPrice: '12.345', category: 'Portrait' }),
     /decimal places/,
   );
   assert.match(
-    validateCreatorPricing({ hourlyPrice: 'abc', acceptBookings: false }),
+    validateCreatorPricing({ hourlyPrice: 'abc', category: 'Portrait' }),
     /decimal places/,
   );
 });

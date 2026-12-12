@@ -160,6 +160,17 @@ test('both face-data deletion routes remove the stored reference image', async (
         body: { faceMatchOptIn: true },
       });
       assert.equal(optIn.status, 200, await readText(optIn));
+      // Deleting face data does not reset the 30-day replacement window;
+      // backdate the last-change time to simulate it elapsing (the refusal
+      // itself is covered in the face-match integration test).
+      const backdateDb = new Database(databasePath);
+      try {
+        backdateDb.prepare(`
+          UPDATE users SET face_reference_last_changed_at = ? WHERE username = ?
+        `).run(Date.now() - 31 * 24 * 60 * 60 * 1000, 'facedeleteuser');
+      } finally {
+        backdateDb.close();
+      }
       const saved = await request(url, '/save-face', {
         method: 'POST',
         cookie,

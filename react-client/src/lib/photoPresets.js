@@ -6,7 +6,7 @@ export const photoPresets = [
   },
   {
     id: 'kumasi-film',
-    label: 'Kumasi Film',
+    label: 'Warm Film',
     filter: 'saturate(.88) sepia(.17) contrast(1.08)',
   },
   {

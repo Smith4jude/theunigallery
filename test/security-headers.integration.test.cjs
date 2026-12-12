@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { createServer } = require('node:net');
 const test = require('node:test');
 const { cleanupDatabaseArtifacts } = require('./helpers/database-cleanup.cjs');
@@ -46,23 +46,43 @@ test('production sends HSTS for one year without subdomains', async (t) => {
   const dataDirectory = createIsolatedTestDirectory('gpc-security-headers-data-');
   const databasePath = path.join(dataDirectory, 'gpc.db');
   const uploadsDirectory = path.join(dataDirectory, 'uploads');
+  const productionEnvironment = {
+    PORT: String(port),
+    GPC_DATA_DIR: dataDirectory,
+    GPC_DB_PATH: databasePath,
+    GPC_UPLOADS_DIR: uploadsDirectory,
+    APP_BASE_URL: `https://127.0.0.1:${port}`,
+    NODE_ENV: 'production',
+    SUPPORT_EMAIL: 'support@theunigallery.co.gh',
+    EMAIL_PROVIDER: 'resend',
+    RESEND_API_KEY: 'test-production-api-key',
+    EMAIL_FROM: 'TheUniGallery <noreply@theunigallery.co.gh>',
+    EMAIL_VERIFICATION_HMAC_KEY: 'test-email-verification-secret-32-bytes',
+    GOOGLE_CLIENT_ID: 'test-google-client-id',
+    GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
+  };
+  // While creator price limits are still placeholders, production refuses to
+  // start at all (covered here so the HSTS check below runs again untouched
+  // once real limits are set in creatorPriceLimits.json).
+  const { CREATOR_PRICE_LIMITS, placeholderPriceCategories } = require('../creator-pricing');
+  if (CREATOR_PRICE_LIMITS.status === 'SET BEFORE LAUNCH' ||
+      placeholderPriceCategories().length > 0) {
+    const result = spawnSync(process.execPath, ['server.js'], {
+      cwd: root,
+      env: { ...process.env, ...productionEnvironment },
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 1);
+    assert.ok(`${result.stdout}${result.stderr}`.includes('SET BEFORE LAUNCH'));
+    removeIsolatedTestDirectory(dataDirectory);
+    return;
+  }
   const child = spawn(process.execPath, ['server.js'], {
     cwd: root,
     env: {
       ...process.env,
-      PORT: String(port),
-      GPC_DATA_DIR: dataDirectory,
-      GPC_DB_PATH: databasePath,
-      GPC_UPLOADS_DIR: uploadsDirectory,
-      APP_BASE_URL: `https://127.0.0.1:${port}`,
-      NODE_ENV: 'production',
-      SUPPORT_EMAIL: 'support@theunigallery.co.gh',
-      EMAIL_PROVIDER: 'resend',
-      RESEND_API_KEY: 'test-production-api-key',
-      EMAIL_FROM: 'TheUniGallery <noreply@theunigallery.co.gh>',
-      EMAIL_VERIFICATION_HMAC_KEY: 'test-email-verification-secret-32-bytes',
-      GOOGLE_CLIENT_ID: 'test-google-client-id',
-      GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
+      ...productionEnvironment,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

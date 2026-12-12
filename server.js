@@ -24,6 +24,17 @@ const {
 } = require('./google-auth');
 const sharp = require('sharp');
 const { geminiBillingBlock } = require('./gemini-policy');
+const {
+  FACE_MATCH_SCAN_WINDOW_MS,
+  FACE_MATCH_UNAVAILABLE_MESSAGE,
+  FACE_REFERENCE_CHANGE_INTERVAL_MS,
+  MAX_FACE_MATCH_PHOTOS_PER_SEARCH,
+  MAX_FACE_MATCH_SCANS_PER_DAY,
+  canChangeFaceReference,
+  faceMatchEnabled,
+  parseFaceCount,
+  pruneScanTimes,
+} = require('./face-match-policy');
 const db = require('./db');
 const { resetCreatorLocationForPersonalSwitch } = require('./creator-location-switch');
 const {
@@ -43,6 +54,7 @@ const {
 } = require('./creator-name-availability');
 const {
   CreatorPriceValidationError,
+  assertProductionPriceLimits,
   parseHourlyRateMinor: parseCreatorHourlyRateMinor,
 } = require('./creator-pricing');
 const {
@@ -191,6 +203,7 @@ if (process.env.NODE_ENV === 'production') {
   };
   requirePathUnderDataDir(db.databasePath, 'GPC_DB_PATH');
   requirePathUnderDataDir(UPLOADS_DIR, 'GPC_UPLOADS_DIR');
+  assertProductionPriceLimits();
 }
 const ACCOUNT_UNAVAILABLE_MESSAGE = `Account unavailable. Contact ${SUPPORT_EMAIL}.`;
 const allowedOrigins = new Set([
@@ -231,7 +244,6 @@ if (process.env.CAPACITOR_SERVER_URL) {
 }
 const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
 const MAX_JSON_BYTES = 50 * 1024 * 1024;
-const MAX_MATCH_PHOTOS = 40;
 const MAX_REFERENCE_IMAGE_BYTES = 6 * 1024 * 1024;
 const MAX_PROFILE_PHOTO_BYTES = 6 * 1024 * 1024;
 const MAX_POST_PHOTO_BYTES = 10 * 1024 * 1024;
@@ -251,7 +263,8 @@ const MAX_LOGIN_IDENTIFIER_REQUESTS = 10;
 const MAX_REGISTER_REQUESTS = 5;
 const FRIEND_REQUEST_RATE_WINDOW_MS = 15 * 60 * 1000;
 const MAX_FRIEND_REQUESTS_PER_ACCOUNT = 10;
-const MAX_FRIEND_REQUESTS_PER_IP = 30;
+const MAX_FRIEND_REQUESTS_PER_TARGET = 3;
+const MAX_FRIEND_REQUESTS_PER_IP = 100;
 const FRIEND_REQUEST_GENERIC_MESSAGE = 'If that person can be added, we sent a request.';
 const ACCOUNT_SETTINGS_RATE_WINDOW_MS = 60 * 60 * 1000;
 const MAX_PASSWORD_CHANGES_PER_HOUR = 5;
@@ -338,6 +351,7 @@ const loginRequestTimes = new Map();
 const loginIdentifierRequestTimes = new Map();
 const registerRequestTimes = new Map();
 const friendRequestUserTimes = new Map();
+const friendRequestTargetTimes = new Map();
 const friendRequestIpTimes = new Map();
 const googleAuthIpRequestTimes = new Map();
 const googleAuthAccountRequestTimes = new Map();
@@ -351,6 +365,7 @@ const accountExportUserRequestTimes = new Map();
 const postCreationUserRequestTimes = new Map();
 const portfolioUploadUserRequestTimes = new Map();
 const matchRequestTimes = new Map();
+const faceMatchScanTimes = new Map();
 const matchIpRequestTimes = new Map();
 const radarRequestTimes = new Map();
 const radarContinuationRequestTimes = new Map();
@@ -550,8 +565,8 @@ function toAccountUser(user) {
   const personalIdentity = db.findPersonalIdentityByAccountId(user.id);
   const personalSharingIsActive = user.active_identity_type === 'personal' &&
     user.personal_sharing_mode === 'friends' &&
-    (user.personal_sharing_expires_at === null ||
-      user.personal_sharing_expires_at > Date.now());
+    Number.isFinite(user.personal_sharing_expires_at) &&
+    user.personal_sharing_expires_at > Date.now();
   const creatorHourlyRateMinor = creatorProfile?.hourly_rate ??
     creatorProfile?.hourlyRateMinor ?? null;
   let creatorGear = [];
@@ -566,8 +581,6 @@ function toAccountUser(user) {
     }
   }
   const postCounts = db.getProfilePostCounts(user.id);
-  const creatorHasHourlyPrice = Number.isSafeInteger(creatorHourlyRateMinor) &&
-    creatorHourlyRateMinor > 0;
   return {
     ...toPublicUser(user),
     email: user.email || null,
@@ -578,8 +591,8 @@ function toAccountUser(user) {
     needsPrivacyAcceptance: needsLegalAcceptance(user),
     needsLegalAcceptance: needsLegalAcceptance(user),
     needsEmailVerification: !emailVerified,
-    faceMatchOptIn: user.faceMatchOptIn === true ||
-      user.face_match_opt_in === 1,
+    faceMatchOptIn: hasCurrentFaceMatchConsent(user.id),
+    faceMatchConsentStale: faceMatchConsentState(user.id).stale,
     personalMapVisible: user.personal_map_visible === 1,
     personalSharingMode: user.active_identity_type === 'personal'
       ? personalSharingIsActive ? 'friends' : 'ghost'
@@ -603,11 +616,9 @@ function toAccountUser(user) {
           gear: creatorGear,
           messagePolicy: creatorProfile.message_policy ||
             creatorProfile.messagePolicy || 'everyone',
-          acceptBookings: creatorHasHourlyPrice && (
-            creatorProfile.acceptBookings === true ||
+          acceptBookings: creatorProfile.acceptBookings === true ||
             creatorProfile.acceptBookings === 1 ||
-            creatorProfile.accept_bookings === 1
-          ),
+            creatorProfile.accept_bookings === 1,
           available: getDevice(user.id)?.available === true,
         }
       : null,
@@ -756,33 +767,15 @@ function currentRadarFilter(value) {
 
 function isPersonalSharingActive(device, now = Date.now()) {
   return device?.personalSharingMode === 'friends' &&
-    (device.personalSharingExpiresAt === null ||
-      device.personalSharingExpiresAt > now);
-}
-
-function nextAccraMidnight(now = Date.now()) {
-  const dateParts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Africa/Accra',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).formatToParts(new Date(now))
-      .filter((part) => part.type !== 'literal')
-      .map((part) => [part.type, part.value]),
-  );
-  return Date.UTC(
-    Number(dateParts.year),
-    Number(dateParts.month) - 1,
-    Number(dateParts.day) + 1,
-  );
+    Number.isFinite(device.personalSharingExpiresAt) &&
+    device.personalSharingExpiresAt > now;
 }
 
 function personalSharingExpiry(duration, now = Date.now()) {
   if (duration === '1_hour') return now + 60 * 60 * 1000;
-  if (duration === 'until_midnight') return nextAccraMidnight(now);
-  if (duration === 'until_off') return null;
-  throw new HttpError(400, 'Choose a valid sharing duration.');
+  if (duration === '3_hours') return now + 3 * 60 * 60 * 1000;
+  if (duration === '8_hours') return now + 8 * 60 * 60 * 1000;
+  throw new HttpError(400, 'Choose a sharing duration of 1, 3, or 8 hours.');
 }
 
 function verifiedRadarDevices() {
@@ -812,15 +805,14 @@ function verifiedRadarDevices() {
     device.personalProfileId = personalIdentity?.id || null;
     device.personalMapVisible = Boolean(personalIdentity?.show_on_map);
     const sharingActive = personalIdentity?.sharing_mode === 'friends' &&
-      (personalIdentity.sharing_expires_at === null ||
-        personalIdentity.sharing_expires_at > now);
+      Number.isFinite(personalIdentity.sharing_expires_at) &&
+      personalIdentity.sharing_expires_at > now;
     device.personalSharingMode = sharingActive ? 'friends' : 'ghost';
     device.personalSharingExpiresAt = sharingActive
       ? personalIdentity.sharing_expires_at
       : null;
     device.hasPersonalPhoto = Boolean(user?.profile_photo);
-    device.acceptBookings = profile?.accept_bookings === 1 &&
-      Number.isSafeInteger(profile.hourly_rate) && profile.hourly_rate > 0;
+    device.acceptBookings = profile?.accept_bookings === 1;
     if (!device.emailVerified) {
       device.available = false;
       device.online = false;
@@ -882,19 +874,18 @@ function createDevice(user) {
     hourlyRate: creatorProfile?.hourly_rate
       ? creatorProfile.hourly_rate / 100
       : 0,
-    acceptBookings: creatorProfile?.accept_bookings === 1 &&
-      Number.isSafeInteger(creatorProfile.hourly_rate) && creatorProfile.hourly_rate > 0,
+    acceptBookings: creatorProfile?.accept_bookings === 1,
     hasProfilePhoto: Boolean(creatorProfile?.profile_photo),
     personalProfileId: personalIdentity?.id || null,
     personalMapVisible: Boolean(personalIdentity?.show_on_map),
     personalSharingMode: personalIdentity?.sharing_mode === 'friends' &&
-      (personalIdentity.sharing_expires_at === null ||
-        personalIdentity.sharing_expires_at > Date.now())
+      Number.isFinite(personalIdentity.sharing_expires_at) &&
+      personalIdentity.sharing_expires_at > Date.now()
       ? 'friends'
       : 'ghost',
     personalSharingExpiresAt: personalIdentity?.sharing_mode === 'friends' &&
-      (personalIdentity.sharing_expires_at === null ||
-        personalIdentity.sharing_expires_at > Date.now())
+      Number.isFinite(personalIdentity.sharing_expires_at) &&
+      personalIdentity.sharing_expires_at > Date.now()
       ? personalIdentity.sharing_expires_at
       : null,
     hasPersonalPhoto: Boolean(user.profile_photo),
@@ -929,16 +920,16 @@ function ensureDevice(userId) {
     existing.personalProfileId = personalIdentity?.id || null;
     existing.personalMapVisible = Boolean(personalIdentity?.show_on_map);
     existing.personalSharingMode = personalIdentity?.sharing_mode === 'friends' &&
-      (personalIdentity.sharing_expires_at === null ||
-        personalIdentity.sharing_expires_at > Date.now())
+      Number.isFinite(personalIdentity.sharing_expires_at) &&
+      personalIdentity.sharing_expires_at > Date.now()
       ? 'friends'
       : 'ghost';
     existing.personalSharingExpiresAt = existing.personalSharingMode === 'friends'
       ? personalIdentity.sharing_expires_at
       : null;
     existing.hasPersonalPhoto = Boolean(user.profile_photo);
-    existing.acceptBookings = creatorProfile?.accept_bookings === 1 &&
-      Number.isSafeInteger(creatorProfile.hourly_rate) && creatorProfile.hourly_rate > 0;
+    existing.allowGeminiPhotoMatching = user.allow_gemini === 1;
+    existing.acceptBookings = creatorProfile?.accept_bookings === 1;
     return existing;
   }
   return createDevice(user);
@@ -969,6 +960,17 @@ function clearUserLocations(userId) {
     socket.data.radarRadius = null;
     socket.data.radarSearchId = null;
   }
+}
+
+function hidePersonalSharing(userId) {
+  const changed = db.hidePersonalSharingForAccount(userId);
+  const device = getDevice(userId);
+  if (device) {
+    device.personalSharingMode = 'ghost';
+    device.personalSharingExpiresAt = null;
+  }
+  removeStudentPosition(userId);
+  return changed;
 }
 
 function updateStudentPosition(userId, position, socketId = null) {
@@ -1093,8 +1095,19 @@ function nearbyRadarResults({
   const isBlockedBetween = (firstId, secondId) =>
     db.areUsersBlocked(firstId, secondId);
   const canUseFriends = user.activeIdentityType === 'personal';
+  // Reciprocal friends visibility: a Student only sees friends while they
+  // are themselves sharing (unexpired Friends mode). Available Creators are
+  // unaffected (see the creators call below for non-Friends filters).
+  const requesterIdentity = canUseFriends
+    ? db.findPersonalIdentityByAccountId(user.id)
+    : null;
+  const requesterIsSharing = canUseFriends &&
+    isEmailVerified(user) &&
+    requesterIdentity?.sharing_mode === 'friends' &&
+    Number.isFinite(requesterIdentity?.sharing_expires_at) &&
+    requesterIdentity.sharing_expires_at > now;
   const includeCreator = filter === 'friends'
-    ? (creatorUserId) => canUseFriends &&
+    ? (creatorUserId) => canUseFriends && requesterIsSharing &&
       db.hasAcceptedFriendship(user.id, creatorUserId)
     : undefined;
   const creators = filter === 'friends' && !canUseFriends
@@ -1115,6 +1128,7 @@ function nearbyRadarResults({
     : getNearbyStudents({
         requesterId: user.id,
         requesterIdentityType: user.activeIdentityType,
+        requesterIsSharing,
         requesterPosition: position,
         radius,
         positions: studentPositions,
@@ -1335,6 +1349,7 @@ async function deleteAccountForUser(userId) {
   const account = db.findById(userId);
   if (!account) throw new HttpError(404, 'Account not found.');
   const ownedFiles = db.listOwnedFilesForAccount(userId);
+  db.hidePersonalSharingForAccount(userId);
   if (!db.deleteAccount(userId)) {
     throw new HttpError(409, 'Account could not be deleted.');
   }
@@ -1513,9 +1528,9 @@ function parseCreatorGear(value, existingGear = '[]') {
   return normalizeCreatorGear(value);
 }
 
-function parseHourlyRateMinor(body, currentValue = null) {
+function parseHourlyRateMinor(body, currentValue = null, category = '') {
   try {
-    return parseCreatorHourlyRateMinor(body, currentValue);
+    return parseCreatorHourlyRateMinor(body, currentValue, category);
   } catch (error) {
     if (error instanceof CreatorPriceValidationError) {
       throw new HttpError(400, error.message);
@@ -1653,6 +1668,7 @@ function suspendAccount(
     throw error;
   }
   db.deleteSessionsForUser(targetUser.id);
+  hidePersonalSharing(targetUser.id);
   removeUserFromLiveNetwork(targetUser.id);
 }
 
@@ -1984,7 +2000,7 @@ function reserveGeminiRequest(now = Date.now()) {
 async function waitForGeminiRequestSlot(client, photographer) {
   while (true) {
     if (db.getReferenceImage(client.id) !== client.reference_image ||
-        !db.isFaceMatchOptedIn(client.id) ||
+        !hasCurrentFaceMatchConsent(client.id) ||
         db.areUsersBlocked(client.id, photographer.userId) ||
         getDevice(photographer.userId)?.allowGeminiPhotoMatching !== true) {
       return false;
@@ -2274,7 +2290,38 @@ function reportedTarget(user, targetType, targetIdValue) {
     };
   }
 
-  throw new HttpError(400, 'Choose a profile, post, comment, or chat message to report.');
+  if (targetType === 'photo') {
+    const fileName = targetId;
+    if (!PORTFOLIO_FILENAME_PATTERN.test(fileName) ||
+        removedModerationFiles.has(fileName)) {
+      throw new HttpError(404, 'Report target not found.');
+    }
+    const photo = db.findCreatorPhotoByFileName(fileName);
+    if (!photo || db.areUsersBlocked(user.id, photo.owner_id)) {
+      throw new HttpError(404, 'Report target not found.');
+    }
+    const targetUser = db.findById(photo.owner_id);
+    if (!targetUser) throw new HttpError(404, 'Report target not found.');
+    const creator = db.findCreatorProfileByIdentityId(photo.identity_id);
+    return {
+      id: targetId,
+      targetUserId: targetUser.id,
+      displayName: moderationDisplayName(targetUser.id, photo.identity_id),
+      snapshot: {
+        type: 'creator photo',
+        fileName,
+        creator: creator
+          ? {
+              businessName: stripCoordinatePairs(creator.business_name || ''),
+              category: stripCoordinatePairs(creator.category || ''),
+            }
+          : null,
+      },
+      evidenceSource: path.join(UPLOADS_DIR, fileName),
+    };
+  }
+
+  throw new HttpError(400, 'Choose a profile, post, comment, photo, or chat message to report.');
 }
 
 async function normalizePostPhoto(dataUrl) {
@@ -2328,13 +2375,54 @@ async function normalizeReferenceImage(dataUrl) {
   return `data:image/jpeg;base64,${prepared.toString('base64')}`;
 }
 
+// Face matching may only run while the stored consent is for the current
+// LEGAL_VERSION. When the legal version changes, consent counts as stale:
+// matching is effectively off (the reference photo is kept but never used)
+// until the person agrees again, which re-stamps version + timestamp.
+function faceMatchConsentState(userId) {
+  const state = db.getFaceMatchState(userId);
+  const current = state?.optIn === true && state.consentVersion === LEGAL_VERSION;
+  const stale = state?.optIn === true && state.consentVersion !== LEGAL_VERSION;
+  return { state, current, stale };
+}
+
+function hasCurrentFaceMatchConsent(userId) {
+  return faceMatchConsentState(userId).current;
+}
+
+// Returns true when storing nextReference would change the saved reference
+// (including a first store after deletion) and records the change time.
+// Deleting face data clears the image but not face_reference_last_changed_at,
+// so the 30-day window survives deletion. Re-storing the identical image is
+// not a change.
+function storeFaceReference(clientId, nextReference, now = Date.now()) {
+  const storedReference = db.getReferenceImage(clientId);
+  if (storedReference === nextReference) return false;
+  const state = db.getFaceMatchState(clientId);
+  const lastChangedAt = state?.lastChangedAt ?? state?.referenceUpdatedAt ?? null;
+  if (!canChangeFaceReference(lastChangedAt, now)) {
+    const againOn = new Intl.DateTimeFormat('en-GB', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    }).format(new Date(lastChangedAt + FACE_REFERENCE_CHANGE_INTERVAL_MS));
+    throw new HttpError(
+      400,
+      `Your saved reference photo can change at most once every 30 days. You can change it again on ${againOn}.`,
+    );
+  }
+  db.setReferenceImage(clientId, nextReference, now);
+  db.recordFaceReferenceChange(clientId, now);
+  return true;
+}
+
 function isYesAnswer(text) {
   const answer = typeof text === 'string' ? text.trim().toUpperCase() : '';
   return /^(YES|YES[.!])$/.test(answer);
 }
 
 function createAiMatchMessage(photo, photographer, client) {
-  if (!db.isFaceMatchOptedIn(client.id) ||
+  if (!hasCurrentFaceMatchConsent(client.id) ||
       db.areUsersBlocked(client.id, photographer.userId)) return null;
   const imageUrl = `/uploads/${photo.fileName}`;
   if (db.hasAiMatchMessage(client.id, imageUrl)) return null;
@@ -2379,7 +2467,7 @@ async function runReferenceImageAutoMatch(photo, photographer, clients) {
       console.info(`[AUTO-MATCH] Stopped ${photo.fileName}: photographer matching permission is off.`);
       break;
     }
-    if (!db.isFaceMatchOptedIn(client.id) ||
+    if (!hasCurrentFaceMatchConsent(client.id) ||
         db.areUsersBlocked(client.id, photographer.userId) ||
         db.getReferenceImage(client.id) !== client.reference_image) continue;
     const referenceImage = parseImageDataUrl(client.reference_image);
@@ -2395,7 +2483,7 @@ async function runReferenceImageAutoMatch(photo, photographer, clients) {
         { inlineData: { mimeType: 'image/jpeg', data: photoJpeg.toString('base64') } },
       ]);
       if (isYesAnswer(generated.response.text()) &&
-          db.isFaceMatchOptedIn(client.id) &&
+          hasCurrentFaceMatchConsent(client.id) &&
           !db.areUsersBlocked(client.id, photographer.userId) &&
           db.getReferenceImage(client.id) === client.reference_image &&
           getDevice(photographer.userId)?.allowGeminiPhotoMatching === true) {
@@ -2474,6 +2562,10 @@ function cleanupExpiredSessions() {
     if (declinedRequests > 0) {
       console.info(`[FRIENDS] Removed ${declinedRequests} expired declined friend request(s).`);
     }
+    const staleFaceConsents = db.cleanupStaleFaceMatchConsent(now, LEGAL_VERSION);
+    if (staleFaceConsents > 0) {
+      console.info(`[FACE-MATCH] Removed stored reference photos for ${staleFaceConsents} stale-consent account(s).`);
+    }
   } catch (error) {
     console.error('[AUTH] Could not clean expired sessions:', error instanceof Error ? `${error.name}: ${error.message}` : 'Unknown error');
   }
@@ -2486,6 +2578,7 @@ function cleanupRateLimitBuckets() {
     [loginIdentifierRequestTimes, RATE_WINDOW_MS],
     [registerRequestTimes, RATE_WINDOW_MS],
     [friendRequestUserTimes, FRIEND_REQUEST_RATE_WINDOW_MS],
+    [friendRequestTargetTimes, FRIEND_REQUEST_RATE_WINDOW_MS],
     [accountExportUserRequestTimes, ACCOUNT_EXPORT_RATE_WINDOW_MS],
     [postCreationUserRequestTimes, ACCOUNT_SETTINGS_RATE_WINDOW_MS],
     [portfolioUploadUserRequestTimes, ACCOUNT_SETTINGS_RATE_WINDOW_MS],
@@ -2495,6 +2588,7 @@ function cleanupRateLimitBuckets() {
     [passwordResetIpRequestTimes, PASSWORD_RESET_WINDOW_MS],
     [passwordResetEmailRequestTimes, PASSWORD_RESET_WINDOW_MS],
     [matchRequestTimes, MATCH_WINDOW_MS],
+    [faceMatchScanTimes, FACE_MATCH_SCAN_WINDOW_MS],
     [matchIpRequestTimes, MATCH_WINDOW_MS],
     [radarRequestTimes, RADAR_SEARCH_WINDOW_MS],
     [radarContinuationRequestTimes, RADAR_SEARCH_WINDOW_MS],
@@ -2527,8 +2621,8 @@ function cleanupRateLimitBuckets() {
 
 async function submitUserReport(req, reporter) {
   const body = await readJSON(req);
-  if (!['profile', 'post', 'comment', 'message'].includes(body.targetType)) {
-    throw new HttpError(400, 'Choose a profile, post, comment, or chat message to report.');
+  if (!['profile', 'post', 'comment', 'message', 'photo'].includes(body.targetType)) {
+    throw new HttpError(400, 'Choose a profile, post, comment, photo, or chat message to report.');
   }
   if (!REPORT_REASONS.has(body.reason)) {
     throw new HttpError(400, 'Choose a report reason.');
@@ -2826,7 +2920,13 @@ async function handleRequest(req, res) {
         email: user.email || null,
         emailVerified: isEmailVerified(user),
         ...authMethods,
-        faceMatchOptIn: db.isFaceMatchOptedIn(user.id),
+        faceMatchOptIn: hasCurrentFaceMatchConsent(user.id),
+        faceMatchConsentStale: faceMatchConsentState(user.id).stale,
+        faceMatchConsentAt: db.getFaceMatchState(user.id)?.consentAt || null,
+        faceMatchConsentVersion: db.getFaceMatchState(user.id)?.consentVersion || null,
+        faceMatchEnabled: faceMatchEnabled(),
+        faceMatchScansPerDay: MAX_FACE_MATCH_SCANS_PER_DAY,
+        faceMatchPhotosPerSearch: MAX_FACE_MATCH_PHOTOS_PER_SEARCH,
         messagePolicy: creator?.message_policy || 'everyone',
         notifications: db.getNotificationPreferences(user.id),
         blockedUsers: db.listBlockedUsers(user.id),
@@ -4075,7 +4175,11 @@ async function handleRequest(req, res) {
     if (bio === null || bio.length > 500) {
       throw new HttpError(400, 'Bio must be text no longer than 500 characters.');
     }
-    const hourlyRateMinor = parseHourlyRateMinor(body, existing?.hourly_rate ?? null);
+    const hourlyRateMinor = parseHourlyRateMinor(
+      body,
+      existing?.hourly_rate ?? null,
+      category,
+    );
     const gear = JSON.stringify(parseCreatorGear(body.gear, existing?.gear || '[]'));
     let acceptBookings = existing?.accept_bookings === 1;
     if (body.acceptBookings !== undefined) {
@@ -4083,9 +4187,6 @@ async function handleRequest(req, res) {
         throw new HttpError(400, 'acceptBookings must be a boolean.');
       }
       acceptBookings = body.acceptBookings;
-    }
-    if (acceptBookings && hourlyRateMinor === null) {
-      throw new HttpError(400, 'Set an hourly price before accepting bookings.');
     }
     let profilePhoto = existing?.profile_photo || '';
     if (body.profilePhoto !== undefined) {
@@ -4135,9 +4236,7 @@ async function handleRequest(req, res) {
       device.hourlyRate = creatorProfile.hourly_rate
         ? creatorProfile.hourly_rate / 100
         : 0;
-      device.acceptBookings = creatorProfile.accept_bookings === 1 &&
-        Number.isSafeInteger(creatorProfile.hourly_rate) &&
-        creatorProfile.hourly_rate > 0;
+      device.acceptBookings = creatorProfile.accept_bookings === 1;
       if (!existing) {
         device.available = false;
         device.online = false;
@@ -4199,11 +4298,6 @@ async function handleRequest(req, res) {
     if (!creatorProfile) {
       throw new HttpError(409, 'Complete Creator setup before changing bookings.');
     }
-    if (body.acceptBookings &&
-        (!Number.isSafeInteger(creatorProfile.hourly_rate) ||
-          creatorProfile.hourly_rate < 1)) {
-      throw new HttpError(400, 'Set an hourly price before accepting bookings.');
-    }
     if (db.updateCreatorBookingAcceptance(user.id, body.acceptBookings) !== 1) {
       throw new Error('Creator booking settings could not be saved.');
     }
@@ -4237,6 +4331,7 @@ async function handleRequest(req, res) {
       throw new HttpError(409, 'The requested profile identity is unavailable.');
     }
     if (identityChanged) {
+      hidePersonalSharing(user.id);
       removeStudentPosition(user.id);
       if (body.identityType === 'personal' &&
           user.activeIdentityType === 'creator') {
@@ -4260,6 +4355,7 @@ async function handleRequest(req, res) {
         radarContinuationRequestTimes.delete(user.id);
       }
     }
+    if (identityChanged) broadcastRadarUpdates();
     const activeIdentity = publicIdentity(identityId);
     sendJSON(res, 200, {
       ok: true,
@@ -4523,6 +4619,7 @@ async function handleRequest(req, res) {
     const user = req.session?.user;
     if (req.session) disconnectSessionSockets(req.session.id);
     if (user) {
+      hidePersonalSharing(user.id);
       clearUserLocations(user.id);
       for (const [searchId, search] of radarSearches) {
         if (search.userId === user.id) radarSearches.delete(searchId);
@@ -4581,9 +4678,12 @@ async function handleRequest(req, res) {
       throw new HttpError(400, 'This reset link is invalid or has expired.');
     }
     const passwordHash = await hashPassword(newPassword);
-    if (!db.consumePasswordReset(tokenHash, passwordHash, Date.now())) {
+    const resetUserId = db.consumePasswordReset(tokenHash, passwordHash, Date.now());
+    if (!resetUserId) {
       throw new HttpError(400, 'This reset link is invalid or has expired.');
     }
+    hidePersonalSharing(resetUserId);
+    broadcastRadarUpdates();
 
     clearSessionCookie(res);
     sendJSON(res, 200, { ok: true });
@@ -4880,6 +4980,10 @@ async function handleRequest(req, res) {
     return;
   }
 
+  if (req.method === 'POST' && pathname === '/match-photo' && !faceMatchEnabled()) {
+    throw new HttpError(503, FACE_MATCH_UNAVAILABLE_MESSAGE);
+  }
+
   if (req.method === 'POST') {
     const user = requireSession(req);
     if (pathname === '/api/events') {
@@ -5041,7 +5145,18 @@ async function handleRequest(req, res) {
         body.username.length <= 32
         ? body.username.trim()
         : '';
-      if (username) db.sendFriendRequestByUsername(user.id, username);
+      if (username) {
+        const targetAllowed = takeRateLimit(
+          friendRequestTargetTimes,
+          `${user.id}:${username.toLowerCase()}`,
+          MAX_FRIEND_REQUESTS_PER_TARGET,
+          FRIEND_REQUEST_RATE_WINDOW_MS,
+        );
+        if (!targetAllowed) {
+          throw new HttpError(429, 'Too many friend requests. Try again later.');
+        }
+        db.sendFriendRequestByUsername(user.id, username);
+      }
       sendJSON(res, 200, {
         ok: true,
         message: FRIEND_REQUEST_GENERIC_MESSAGE,
@@ -5093,8 +5208,17 @@ async function handleRequest(req, res) {
         if (typeof body.faceMatchOptIn !== 'boolean') {
           throw new HttpError(400, 'faceMatchOptIn must be a boolean.');
         }
-        if (db.setFaceMatchOptIn(user.id, body.faceMatchOptIn) !== 1) {
+        if (db.setFaceMatchOptIn(
+          user.id,
+          body.faceMatchOptIn,
+          Date.now(),
+          LEGAL_VERSION,
+        ) !== 1) {
           throw new HttpError(404, 'Your account could not be updated.');
+        }
+        if (body.faceMatchOptIn === false) {
+          db.deleteAiMatchMessagesForUser(user.id);
+          faceMatchScanTimes.delete(user.id);
         }
       }
       if (body.messagePolicy !== undefined) {
@@ -5109,7 +5233,13 @@ async function handleRequest(req, res) {
       }
       sendJSON(res, 200, {
         ok: true,
-        faceMatchOptIn: db.isFaceMatchOptedIn(user.id),
+        faceMatchOptIn: hasCurrentFaceMatchConsent(user.id),
+        faceMatchConsentStale: faceMatchConsentState(user.id).stale,
+        faceMatchConsentAt: db.getFaceMatchState(user.id)?.consentAt || null,
+        faceMatchConsentVersion: db.getFaceMatchState(user.id)?.consentVersion || null,
+        faceMatchEnabled: faceMatchEnabled(),
+        faceMatchScansPerDay: MAX_FACE_MATCH_SCANS_PER_DAY,
+        faceMatchPhotosPerSearch: MAX_FACE_MATCH_PHOTOS_PER_SEARCH,
         messagePolicy: db.findCreatorProfileByUserId(user.id)?.message_policy || 'everyone',
       });
       return;
@@ -5232,6 +5362,8 @@ async function handleRequest(req, res) {
         throw new HttpError(404, 'Your account could not be updated.');
       }
       const noticeAccount = db.findById(user.id);
+      hidePersonalSharing(user.id);
+      broadcastRadarUpdates();
       const noticeSent = await sendAccountNotice(
         isEmailVerified(noticeAccount) ? noticeAccount.email : null,
         'Your TheUniGallery password was changed',
@@ -5248,6 +5380,8 @@ async function handleRequest(req, res) {
           db.setReferenceImage(user.id, '') !== 1) {
         throw new HttpError(404, 'Your face data could not be updated.');
       }
+      db.deleteAiMatchMessagesForUser(user.id);
+      faceMatchScanTimes.delete(user.id);
       sendJSON(res, 200, { ok: true, faceMatchOptIn: false, hasFaceData: false });
       return;
     }
@@ -5361,7 +5495,7 @@ async function handleRequest(req, res) {
       const personal = requirePersonalIdentity(req);
       const body = await readJSON(req);
       if (body.mode !== 'ghost' && body.mode !== 'friends') {
-        throw new HttpError(400, 'Choose Ghost or Friends sharing.');
+        throw new HttpError(400, 'Choose Hidden or Friends sharing.');
       }
       if (body.mode === 'friends') requireVerifiedEmail(personal);
       const expiresAt = body.mode === 'friends'
@@ -5711,16 +5845,17 @@ async function handleRequest(req, res) {
       if (body.acceptBookings !== undefined && typeof body.acceptBookings !== 'boolean') {
         throw new HttpError(400, 'acceptBookings must be a boolean');
       }
-      const hourlyRateMinor = parseHourlyRateMinor(body, currentCreator.hourly_rate);
+      const hourlyRateMinor = parseHourlyRateMinor(
+        body,
+        currentCreator.hourly_rate,
+        category,
+      );
       const gear = JSON.stringify(parseCreatorGear(body.gear, currentCreator.gear || '[]'));
       const acceptBookings = body.acceptBookings === undefined
         ? currentCreator.accept_bookings === 1
         : body.acceptBookings;
       if (typeof acceptBookings !== 'boolean') {
         throw new HttpError(400, 'acceptBookings must be a boolean');
-      }
-      if (acceptBookings && hourlyRateMinor === null) {
-        throw new HttpError(400, 'Set an hourly price before accepting bookings.');
       }
       let profilePhoto = currentCreator.profile_photo;
       if (body.profilePhoto !== undefined) {
@@ -5768,9 +5903,7 @@ async function handleRequest(req, res) {
       device.hourlyRate = updatedCreator.hourly_rate
         ? updatedCreator.hourly_rate / 100
         : 0;
-      device.acceptBookings = updatedCreator.accept_bookings === 1 &&
-        Number.isSafeInteger(updatedCreator.hourly_rate) &&
-        updatedCreator.hourly_rate > 0;
+      device.acceptBookings = updatedCreator.accept_bookings === 1;
       device.creatorProfileId = updatedCreator.identity_id;
       device.businessName = updatedCreator.business_name;
       device.category = updatedCreator.category;
@@ -5797,8 +5930,14 @@ async function handleRequest(req, res) {
     if (pathname === '/save-face') {
       requireSameOriginMutation(req);
       const client = requirePersonalIdentity(req);
-      if (!db.isFaceMatchOptedIn(client.id)) {
-        throw new HttpError(403, 'Turn on face-match opt-in before saving face data.');
+      const consentState = faceMatchConsentState(client.id);
+      if (!consentState.current) {
+        throw new HttpError(
+          403,
+          consentState.stale
+            ? 'Agree to the current Find my photos consent before saving face data.'
+            : 'Turn on face-match opt-in before saving face data.',
+        );
       }
       if (!takeRateLimit(faceSaveRequestTimes, client.id, MAX_FACE_SAVE_REQUESTS, RATE_WINDOW_MS)) {
         throw new HttpError(429, 'Too many reference image updates. Please try again later.');
@@ -5810,7 +5949,7 @@ async function handleRequest(req, res) {
       const referenceImage = await normalizeReferenceImage(
         body.referenceImage === undefined ? body.faceId : body.referenceImage
       );
-      db.setReferenceImage(client.id, referenceImage);
+      storeFaceReference(client.id, referenceImage);
       sendJSON(res, 200, {
         ok: true,
         hasReferenceImage: true,
@@ -5826,6 +5965,8 @@ async function handleRequest(req, res) {
           db.setReferenceImage(client.id, '') !== 1) {
         throw new HttpError(404, 'Your saved reference image could not be deleted.');
       }
+      db.deleteAiMatchMessagesForUser(client.id);
+      faceMatchScanTimes.delete(client.id);
       sendJSON(res, 200, {
         ok: true,
         hasReferenceImage: false,
@@ -5912,7 +6053,7 @@ async function handleRequest(req, res) {
       }
 
       const referenceImageClients =
-        db.listClientsWithReferenceImage(MAX_AUTO_MATCH_CLIENTS + 1);
+        db.listClientsWithReferenceImage(MAX_AUTO_MATCH_CLIENTS + 1, LEGAL_VERSION);
       const hasMoreReferenceImageClients =
         referenceImageClients.length > MAX_AUTO_MATCH_CLIENTS;
       const eligibleReferenceImageClients =
@@ -5963,31 +6104,49 @@ async function handleRequest(req, res) {
     }
 
     if (pathname === '/match-photo') {
+      if (!faceMatchEnabled()) {
+        throw new HttpError(503, FACE_MATCH_UNAVAILABLE_MESSAGE);
+      }
       requireSameOriginMutation(req);
-      requirePersonalIdentity(req);
+      const personal = requirePersonalIdentity(req);
+      if (!Number.isSafeInteger(personal.age_confirmed_at) ||
+          personal.age_confirmed_at <= 0) {
+        throw new HttpError(403, 'Confirm you are 18 or older to use Find My Photos.');
+      }
       const body = await readJSON(req, 5 * 1024 * 1024);
       const creatorId = Number(body.creatorId);
       if (body.consent !== true) throw new HttpError(400, 'Consent is required before matching photos');
-      const clientId = user.id;
-      const client = getDevice(clientId);
+      const clientId = personal.id;
+      const client = ensureDevice(clientId);
       const creatorProfile = isValidId(creatorId)
         ? db.findCreatorProfileByIdentityId(creatorId)
         : null;
-      const photographer = creatorProfile && getDevice(creatorProfile.user_id);
+      const photographer = creatorProfile && ensureDevice(creatorProfile.user_id);
       if (!client) throw new HttpError(400, 'Save your personal profile before matching photos');
       if (body.useSavedReference !== undefined && typeof body.useSavedReference !== 'boolean') {
         throw new HttpError(400, 'useSavedReference must be a boolean');
       }
-      if (!creatorProfile || !photographer || creatorProfile.user_id === user.id) {
+      if (!hasCurrentFaceMatchConsent(clientId)) {
+        throw new HttpError(
+          403,
+          'Turn on Find my photos in Settings > Privacy and agree to the current consent before scanning.',
+        );
+      }
+      if (!creatorProfile || !photographer || creatorProfile.user_id === clientId) {
         throw new HttpError(400, 'A valid Creator profile is required');
       }
-      if (!db.isFaceMatchOptedIn(user.id) ||
-          db.areUsersBlocked(user.id, creatorProfile.user_id)) {
+      if (db.isAccountSuspended(creatorProfile.user_id) ||
+          db.areUsersBlocked(clientId, creatorProfile.user_id)) {
         throw new HttpError(409, 'Photo matching is currently unavailable.');
       }
       if (photographer.allowGeminiPhotoMatching !== true) {
         throw new HttpError(403, 'This photographer has not enabled Gemini photo matching');
       }
+      if (!process.env.GEMINI_API_KEY) {
+        throw new HttpError(503, 'Photo matching is not configured. Set GEMINI_API_KEY on the server.');
+      }
+      const billingBlock = geminiBillingBlock();
+      if (billingBlock) throw new HttpError(503, billingBlock);
 
       let referenceImageData = body.referenceImage === undefined ? body.selfie : body.referenceImage;
       if (body.useSavedReference === true) {
@@ -6002,69 +6161,89 @@ async function handleRequest(req, res) {
       const referenceImage = decodeReferenceImage(referenceImageData);
       let referenceImageJpeg;
       try {
+        // Re-encoding through sharp strips EXIF/GPS metadata and downscales.
         referenceImageJpeg = await normalizeMatchImage(referenceImage);
       } catch {
         throw new HttpError(400, 'The reference image could not be decoded');
       }
 
       const photographerPhotos = db.listCreatorPhotosForOwner(creatorProfile.user_id)
-        .filter((photo) => !removedModerationFiles.has(photo.file_name))
-        .map((photo) => ({ fileName: photo.file_name }));
+        .filter((photo) => PORTFOLIO_FILENAME_PATTERN.test(photo.file_name) &&
+          !removedModerationFiles.has(photo.file_name))
+        .map((photo) => ({ fileName: photo.file_name }))
+        .slice(0, MAX_FACE_MATCH_PHOTOS_PER_SEARCH);
       if (photographerPhotos.length === 0) {
-        sendJSON(res, 200, { ok: true, matches: [], scannedCount: 0 });
+        sendJSON(res, 200, { ok: true, matches: [], results: [], scannedCount: 0 });
         return;
       }
-      if (photographerPhotos.length > MAX_MATCH_PHOTOS) {
-        throw new HttpError(413, `This gallery has more than ${MAX_MATCH_PHOTOS} photos; ask the photographer to narrow the gallery before matching`);
-      }
-      if (!process.env.GEMINI_API_KEY) {
-        throw new HttpError(503, 'Photo matching is not configured. Set GEMINI_API_KEY on the server.');
-      }
-      const billingBlock = geminiBillingBlock();
-      if (billingBlock) throw new HttpError(503, billingBlock);
 
       const now = Date.now();
-      const userRequests = (matchRequestTimes.get(clientId) || [])
-        .filter((time) => now - time < MATCH_WINDOW_MS);
-      if (userRequests.length >= MAX_MATCHES_PER_USER_PER_MINUTE) {
-        throw new HttpError(429, 'Too many photo searches. Please try again later.');
+      let dailyScanTimes = pruneScanTimes(faceMatchScanTimes.get(clientId) || [], now);
+      if (dailyScanTimes.length >= MAX_FACE_MATCH_SCANS_PER_DAY) {
+        throw new HttpError(
+          429,
+          `You can run up to ${MAX_FACE_MATCH_SCANS_PER_DAY} Find My Photos scans per day. Please try again later.`,
+        );
       }
-      const ip = requestIp(req);
-      const ipRequests = (matchIpRequestTimes.get(ip) || [])
-        .filter((time) => now - time < MATCH_WINDOW_MS);
-      if (ipRequests.length >= MAX_MATCHES_PER_IP_PER_MINUTE) {
-        throw new HttpError(429, 'Too many photo searches from this network. Please try again later.');
-      }
-      while (matchApiRequestTimes.length &&
-          now - matchApiRequestTimes[0] >= MATCH_WINDOW_MS) {
-        matchApiRequestTimes.shift();
-      }
-      if (matchApiRequestTimes.length >= MAX_MATCHES_PER_SERVER_PER_MINUTE) {
-        throw new HttpError(429, 'Photo matching is busy. Please try again later.');
-      }
-      matchRequestTimes.set(clientId, [...userRequests, now]);
-      matchIpRequestTimes.set(ip, [...ipRequests, now]);
-      matchApiRequestTimes.push(now);
+      dailyScanTimes = [...dailyScanTimes, now];
+      faceMatchScanTimes.set(clientId, dailyScanTimes);
+      const releaseDailyScanSlot = () => {
+        const current = pruneScanTimes(faceMatchScanTimes.get(clientId) || [], now);
+        const reservedIndex = current.lastIndexOf(now);
+        if (reservedIndex >= 0) current.splice(reservedIndex, 1);
+        faceMatchScanTimes.set(clientId, current);
+      };
 
       const model = geminiModel({
         generationConfig: { responseMimeType: 'application/json' },
       });
+
+      let faceCountGenerated;
+      try {
+        faceCountGenerated = await model.generateContent([
+          {
+            text: 'Count the faces in the following image. Return only JSON in the form {"faceCount":<number>}.',
+          },
+          { inlineData: { mimeType: 'image/jpeg', data: referenceImageJpeg.toString('base64') } },
+        ]);
+      } catch (error) {
+        console.error('[MATCH] Face check failed:', error instanceof Error ? error.name : 'Unknown error');
+        throw new HttpError(502, 'Gemini photo matching failed. Please try again later.');
+      }
+      if (parseFaceCount(faceCountGenerated.response.text()) !== 1) {
+        releaseDailyScanSlot();
+        throw new HttpError(400, 'Use a selfie that shows exactly one face.');
+      }
+
+      if (body.useSavedReference !== true) {
+        const normalizedReference = `data:image/jpeg;base64,${referenceImageJpeg.toString('base64')}`;
+        try {
+          storeFaceReference(clientId, normalizedReference, now);
+        } catch (storeError) {
+          releaseDailyScanSlot();
+          throw storeError;
+        }
+      }
       const matches = [];
       for (let index = 0; index < photographerPhotos.length; index += 4) {
         const batch = photographerPhotos.slice(index, index + 4);
-        const normalizedPhotos = await Promise.all(batch.map(async (photo) => {
-          const imagePath = path.join(UPLOADS_DIR, photo.fileName);
-          const image = await fs.promises.readFile(imagePath);
-          return { fileName: photo.fileName, image: await normalizeMatchImage(image) };
-        }));
+        const normalizedPhotos = (await Promise.all(batch.map(async (photo) => {
+          try {
+            const imagePath = path.join(UPLOADS_DIR, photo.fileName);
+            const image = await fs.promises.readFile(imagePath);
+            return { fileName: photo.fileName, image: await normalizeMatchImage(image) };
+          } catch {
+            return null;
+          }
+        }))).filter(Boolean);
+        if (normalizedPhotos.length === 0) continue;
         const allowedNames = new Set(normalizedPhotos.map((photo) => photo.fileName));
         const parts = [
           {
-            text: 'You are an AI visual search assistant. The first image is the reference object ' +
-              '(it could be a person, a specific piece of clothing, a pet, a car, or a building). ' +
-              'Compare this reference image with the following gallery images. Return a JSON array ' +
-              'of filenames where the reference object is clearly visible. Do not match based on ' +
-              'general similarity; only match if it is the exact same object or person. Use only ' +
+            text: 'You are an AI visual search assistant. The first image is a selfie of the person searching. ' +
+              'Compare that person with the following gallery images. Return a JSON array ' +
+              'of filenames where the exact same person is clearly visible. Do not match based on ' +
+              'general similarity. Use only ' +
               'the exact gallery filenames provided. If uncertain, return an empty array.',
           },
           { inlineData: { mimeType: 'image/jpeg', data: referenceImageJpeg.toString('base64') } },
@@ -6080,14 +6259,20 @@ async function handleRequest(req, res) {
         try {
           generated = await model.generateContent(parts);
         } catch (error) {
-          console.error('[MATCH] Gemini request failed:', error instanceof Error ? `${error.name}: ${error.message}` : 'Unknown error');
+          console.error('[MATCH] Gemini request failed:', error instanceof Error ? error.name : 'Unknown error');
           throw new HttpError(502, 'Gemini photo matching failed. Please try again later.');
         }
         matches.push(...parseGeminiMatches(generated.response.text(), allowedNames));
       }
+      const uniqueMatches = [...new Set(matches)];
       sendJSON(res, 200, {
         ok: true,
-        matches: [...new Set(matches)],
+        matches: uniqueMatches,
+        results: uniqueMatches.map((fileName) => ({
+          fileName,
+          imageUrl: `/uploads/${fileName}`,
+          creatorId,
+        })),
         scannedCount: photographerPhotos.length,
       });
       return;
@@ -6121,9 +6306,7 @@ async function handleRequest(req, res) {
       if (creatorUser.id === client.id) {
         throw new HttpError(403, 'You cannot book your own Creator profile.');
       }
-      if (creatorProfile.accept_bookings !== 1 ||
-          !Number.isSafeInteger(creatorProfile.hourly_rate) ||
-          creatorProfile.hourly_rate < 1) {
+      if (creatorProfile.accept_bookings !== 1) {
         throw new HttpError(403, 'This Creator is not accepting bookings.');
       }
       const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(date)
@@ -6636,5 +6819,13 @@ server.listen(PORT, '0.0.0.0', () => {
     console.warn('[WARN] ADMIN_TOKEN is not set; /admin and admin data routes are disabled.');
   } else {
     console.log(`Admin:        http://localhost:${PORT}/admin  (enter the token in the page)`);
+  }
+  if (process.env.NODE_ENV === 'production' && faceMatchEnabled()) {
+    if (!process.env.GEMINI_API_KEY) {
+      console.warn('[WARN] FACE_MATCH_ENABLED is on but GEMINI_API_KEY is not set; Find My Photos is unavailable.');
+    }
+    if (process.env.GEMINI_BILLING_CONFIRMED !== 'true') {
+      console.warn('[WARN] FACE_MATCH_ENABLED is on but GEMINI_BILLING_CONFIRMED is not true. Confirm Cloud Billing is enabled for the Gemini API key project before launch.');
+    }
   }
 });

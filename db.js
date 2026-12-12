@@ -650,6 +650,152 @@ function ensureFriendsRadarSchema() {
 
 ensureFriendsRadarSchema();
 
+function ensurePersonalSharingExpiryMigration() {
+  const migrationName = 'personal_sharing_requires_expiry_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  if (applied) return;
+
+  createDatabaseBackup('Personal sharing expiry migration');
+  db.transaction(() => {
+    db.prepare(`
+      UPDATE profile_identities
+      SET sharing_mode = 'ghost', sharing_expires_at = NULL
+      WHERE sharing_mode = 'friends'
+        AND (sharing_expires_at IS NULL OR sharing_expires_at <= ?)
+    `).run(Date.now());
+
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS personal_sharing_expiry_insert_guard
+      BEFORE INSERT ON profile_identities
+      WHEN NEW.sharing_mode = 'friends' AND
+        (NEW.sharing_expires_at IS NULL OR NEW.sharing_expires_at <= 0)
+      BEGIN
+        SELECT RAISE(ABORT, 'Friends sharing requires an expiry');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS personal_sharing_expiry_update_guard
+      BEFORE UPDATE OF sharing_mode, sharing_expires_at ON profile_identities
+      WHEN NEW.sharing_mode = 'friends' AND
+        (NEW.sharing_expires_at IS NULL OR NEW.sharing_expires_at <= 0)
+      BEGIN
+        SELECT RAISE(ABORT, 'Friends sharing requires an expiry');
+      END;
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Personal sharing expiry migration left invalid foreign-key references.');
+  }
+}
+
+ensurePersonalSharingExpiryMigration();
+
+function ensureFaceMatchConsentSchema() {
+  const migrationName = 'face_match_consent_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const userColumns = new Set(
+    db.pragma('table_info(users)').map((column) => column.name),
+  );
+  if (applied &&
+      userColumns.has('face_match_consent_at') &&
+      userColumns.has('face_reference_updated_at')) return;
+
+  createDatabaseBackup('face match consent migration');
+  db.transaction(() => {
+    if (!userColumns.has('face_match_consent_at')) {
+      db.exec('ALTER TABLE users ADD COLUMN face_match_consent_at INTEGER');
+    }
+    if (!userColumns.has('face_reference_updated_at')) {
+      db.exec('ALTER TABLE users ADD COLUMN face_reference_updated_at INTEGER');
+    }
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Face match consent migration left invalid foreign-key references.');
+  }
+}
+
+ensureFaceMatchConsentSchema();
+
+// The last-change timestamp lives in its own column so deleting face data
+// (which clears face_id and face_reference_updated_at) does not reset the
+// 30-days-between-replacements window.
+function ensureFaceReferenceChangeSchema() {
+  const migrationName = 'face_reference_change_history_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const userColumns = new Set(
+    db.pragma('table_info(users)').map((column) => column.name),
+  );
+  if (applied && userColumns.has('face_reference_last_changed_at')) return;
+
+  createDatabaseBackup('face reference change history migration');
+  db.transaction(() => {
+    if (!userColumns.has('face_reference_last_changed_at')) {
+      db.exec('ALTER TABLE users ADD COLUMN face_reference_last_changed_at INTEGER');
+    }
+    db.exec(`
+      UPDATE users
+      SET face_reference_last_changed_at = face_reference_updated_at
+      WHERE face_id <> '' AND face_reference_updated_at IS NOT NULL
+        AND face_reference_last_changed_at IS NULL;
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Face reference change migration left invalid foreign-key references.');
+  }
+}
+
+ensureFaceReferenceChangeSchema();
+
+function ensureFaceMatchConsentVersionSchema() {
+  const migrationName = 'face_match_consent_version_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const userColumns = new Set(
+    db.pragma('table_info(users)').map((column) => column.name),
+  );
+  if (applied && userColumns.has('face_match_consent_version')) return;
+
+  createDatabaseBackup('face match consent version migration');
+  db.transaction(() => {
+    if (!userColumns.has('face_match_consent_version')) {
+      db.exec('ALTER TABLE users ADD COLUMN face_match_consent_version TEXT');
+    }
+    db.exec(`
+      UPDATE users
+      SET face_match_consent_version = 'legacy'
+      WHERE face_match_opt_in = 1 AND face_match_consent_at IS NOT NULL
+        AND face_match_consent_version IS NULL;
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Face match consent version migration left invalid foreign-key references.');
+  }
+}
+
+ensureFaceMatchConsentVersionSchema();
+
 function ensureCreatorProfilePresentationSchema() {
   const applied = db.prepare(`
     SELECT 1 FROM schema_migrations WHERE name = 'creator_profile_details_v1'
@@ -1165,6 +1311,105 @@ function ensureCommentReportingSchema() {
 
 ensureCommentReportingSchema();
 
+function ensurePhotoReportingSchema() {
+  const migrationName = 'photo_reporting_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  if (applied) return;
+
+  createDatabaseBackup('photo reporting migration');
+  db.pragma('foreign_keys = OFF');
+  try {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE user_reports_photo_migration (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          reporter_id INTEGER NOT NULL,
+          reporter_display_name TEXT NOT NULL,
+          target_type TEXT NOT NULL
+            CHECK (target_type IN ('profile', 'post', 'message', 'comment', 'photo')),
+          target_id TEXT NOT NULL,
+          target_user_id INTEGER NOT NULL,
+          target_display_name TEXT NOT NULL,
+          reason TEXT NOT NULL
+            CHECK (reason IN (
+              'harassment', 'impersonation', 'unsafe meeting',
+              'inappropriate content', 'spam', 'other'
+            )),
+          note TEXT,
+          status TEXT NOT NULL DEFAULT 'open'
+            CHECK (status IN ('open', 'dismissed', 'actioned', 'escalated')),
+          snapshot_json TEXT,
+          evidence_path TEXT,
+          created_at INTEGER NOT NULL,
+          handled_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          handled_at INTEGER,
+          resolution_note TEXT,
+          resolved_at INTEGER,
+          snapshot_expires_at INTEGER,
+          snapshot_purged_at INTEGER,
+          removed_file_path TEXT
+        );
+        INSERT INTO user_reports_photo_migration (
+          id, reporter_id, reporter_display_name, target_type, target_id,
+          target_user_id, target_display_name, reason, note, status,
+          snapshot_json, evidence_path, created_at, handled_by, handled_at,
+          resolution_note, resolved_at, snapshot_expires_at,
+          snapshot_purged_at, removed_file_path
+        )
+        SELECT
+          id, reporter_id, reporter_display_name, target_type, target_id,
+          target_user_id, target_display_name, reason, note, status,
+          snapshot_json, evidence_path, created_at, handled_by, handled_at,
+          resolution_note, resolved_at, snapshot_expires_at,
+          snapshot_purged_at, removed_file_path
+        FROM user_reports;
+
+        CREATE TABLE moderation_audit_log_photo_migration (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          report_id INTEGER REFERENCES user_reports_photo_migration(id) ON DELETE SET NULL,
+          action TEXT NOT NULL,
+          target_type TEXT NOT NULL,
+          target_id TEXT NOT NULL,
+          reason TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
+        INSERT INTO moderation_audit_log_photo_migration (
+          id, admin_id, report_id, action, target_type, target_id, reason, created_at
+        )
+        SELECT id, admin_id, report_id, action, target_type, target_id, reason, created_at
+        FROM moderation_audit_log;
+
+        DROP TABLE moderation_audit_log;
+        DROP TABLE user_reports;
+        ALTER TABLE user_reports_photo_migration RENAME TO user_reports;
+        ALTER TABLE moderation_audit_log_photo_migration RENAME TO moderation_audit_log;
+
+        CREATE UNIQUE INDEX user_reports_reporter_target_unique_idx
+          ON user_reports(reporter_id, target_type, target_id);
+        CREATE INDEX user_reports_queue_idx
+          ON user_reports(status, created_at DESC, id DESC);
+        CREATE INDEX user_reports_target_user_idx
+          ON user_reports(target_user_id, created_at DESC);
+        CREATE INDEX moderation_audit_log_created_at_idx
+          ON moderation_audit_log(created_at DESC, id DESC);
+        INSERT INTO schema_migrations (name) VALUES ('photo_reporting_v1');
+      `);
+    })();
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Photo-report migration left invalid foreign-key references.');
+  }
+}
+
+ensurePhotoReportingSchema();
+
 function ensureMessagingGallerySchema() {
   const migrationName = 'messaging_gallery_v1';
   const applied = db.prepare(`
@@ -1407,6 +1652,11 @@ const statements = {
     WHERE identity_type = 'personal' AND sharing_mode = 'friends'
       AND sharing_expires_at IS NOT NULL AND sharing_expires_at <= ?
   `),
+  hidePersonalSharingForAccount: db.prepare(`
+    UPDATE profile_identities
+    SET sharing_mode = 'ghost', sharing_expires_at = NULL
+    WHERE account_id = ? AND identity_type = 'personal' AND sharing_mode = 'friends'
+  `),
   findExpiredPersonalSharing: db.prepare(`
     SELECT account_id
     FROM profile_identities
@@ -1589,11 +1839,24 @@ const statements = {
   `),
   setFaceMatchOptIn: db.prepare(`
     UPDATE users SET face_match_opt_in = ?,
+      face_match_consent_at = CASE WHEN ? = 1 THEN ? ELSE face_match_consent_at END,
+      face_match_consent_version = CASE WHEN ? = 1 THEN ? ELSE face_match_consent_version END,
+      face_reference_updated_at = CASE WHEN ? = 1 THEN face_reference_updated_at ELSE NULL END,
       face_id = CASE WHEN ? = 1 THEN face_id ELSE '' END
     WHERE id = ?
   `),
   isFaceMatchOptedIn: db.prepare(`
     SELECT face_match_opt_in FROM users WHERE id = ?
+  `),
+  getFaceMatchState: db.prepare(`
+    SELECT face_match_opt_in, face_match_consent_at, face_match_consent_version,
+      face_reference_updated_at,
+      face_reference_last_changed_at,
+      (face_id <> '') AS has_reference_image
+    FROM users WHERE id = ?
+  `),
+  recordFaceReferenceChange: db.prepare(`
+    UPDATE users SET face_reference_last_changed_at = ? WHERE id = ?
   `),
   setCreatorMessagePolicy: db.prepare(`
     UPDATE creator_profiles SET message_policy = ? WHERE user_id = ?
@@ -2376,6 +2639,20 @@ const statements = {
     )
     ORDER BY created_at ASC, id ASC
   `),
+  deleteAiMatchMessagesForUser: db.prepare(`
+    DELETE FROM messages WHERE to_user_id = ? AND ai_match = 1
+  `),
+  findStaleFaceConsentUsers: db.prepare(`
+    SELECT id FROM users
+    WHERE face_match_opt_in = 1
+      AND (face_match_consent_version IS NULL OR face_match_consent_version <> ?)
+      AND (face_match_consent_at IS NULL OR face_match_consent_at <= ?)
+  `),
+  clearStaleFaceReference: db.prepare(`
+    UPDATE users
+    SET face_id = '', face_reference_updated_at = NULL
+    WHERE id = ? AND face_id <> ''
+  `),
   deleteMessage: db.prepare('DELETE FROM messages WHERE id = ?'),
   insertCreatorPhoto: db.prepare(`
     INSERT INTO creator_photos (file_name, owner_id, identity_id, created_at)
@@ -2463,13 +2740,19 @@ const statements = {
   `),
   deleteSession: db.prepare('DELETE FROM sessions WHERE id = ?'),
   deleteExpiredSessions: db.prepare('DELETE FROM sessions WHERE expires_at <= ?'),
-  setReferenceImage: db.prepare('UPDATE users SET face_id = @reference_image WHERE id = @id'),
+  setReferenceImage: db.prepare(`
+    UPDATE users
+    SET face_id = @reference_image,
+        face_reference_updated_at = @updated_at
+    WHERE id = @id
+  `),
   getReferenceImage: db.prepare('SELECT face_id AS reference_image FROM users WHERE id = ?'),
   listClientsWithReferenceImage: db.prepare(`
     SELECT id, username, spot, face_id AS reference_image
     FROM users
     WHERE role = 'client' AND email_verified = 1
       AND face_match_opt_in = 1 AND face_id <> ''
+      AND face_match_consent_version = ?
     ORDER BY id
     LIMIT ?
   `),
@@ -3124,12 +3407,66 @@ function updatePasswordAndDeleteOtherSessions(userId, currentSessionId, password
   })();
 }
 
-function setFaceMatchOptIn(userId, enabled) {
-  return statements.setFaceMatchOptIn.run(enabled ? 1 : 0, enabled ? 1 : 0, userId).changes;
+function setFaceMatchOptIn(userId, enabled, now = Date.now(), consentVersion = null) {
+  const value = enabled ? 1 : 0;
+  return statements.setFaceMatchOptIn.run(
+    value, value, now, value, consentVersion, value, value, userId,
+  ).changes;
 }
 
 function isFaceMatchOptedIn(userId) {
   return statements.isFaceMatchOptedIn.get(userId)?.face_match_opt_in === 1;
+}
+
+function getFaceMatchState(userId) {
+  const row = statements.getFaceMatchState.get(userId);
+  if (!row) return null;
+  return {
+    optIn: row.face_match_opt_in === 1,
+    consentAt: Number.isSafeInteger(row.face_match_consent_at)
+      ? row.face_match_consent_at
+      : null,
+    consentVersion: typeof row.face_match_consent_version === 'string'
+      ? row.face_match_consent_version
+      : null,
+    referenceUpdatedAt: Number.isSafeInteger(row.face_reference_updated_at)
+      ? row.face_reference_updated_at
+      : null,
+    lastChangedAt: Number.isSafeInteger(row.face_reference_last_changed_at)
+      ? row.face_reference_last_changed_at
+      : null,
+    hasReferenceImage: row.has_reference_image === 1,
+  };
+}
+
+function deleteAiMatchMessagesForUser(userId) {
+  if (!Number.isSafeInteger(userId) || userId <= 0) return 0;
+  return statements.deleteAiMatchMessagesForUser.run(userId).changes;
+}
+
+const STALE_FACE_CONSENT_MS = 90 * 24 * 60 * 60 * 1000;
+
+// Consent that is not for the current legal version and has not been
+// re-agreed within the stale window loses its stored reference photo and
+// AI-match results. The consent record itself (timestamp + version) and the
+// last-change timestamp are kept. Sends no email.
+function cleanupStaleFaceMatchConsent(now = Date.now(), legalVersion, staleAfterMs = STALE_FACE_CONSENT_MS) {
+  if (typeof legalVersion !== 'string' || legalVersion.length === 0) return 0;
+  const cutoff = now - staleAfterMs;
+  return db.transaction(() => {
+    const userIds = statements.findStaleFaceConsentUsers
+      .all(legalVersion, cutoff)
+      .map((row) => row.id);
+    for (const userId of userIds) {
+      statements.clearStaleFaceReference.run(userId);
+      statements.deleteAiMatchMessagesForUser.run(userId);
+    }
+    return userIds.length;
+  })();
+}
+
+function recordFaceReferenceChange(userId, changedAt = Date.now()) {
+  return statements.recordFaceReferenceChange.run(changedAt, userId).changes;
 }
 
 function setCreatorMessagePolicy(userId, policy) {
@@ -3315,6 +3652,10 @@ function setPersonalSharing(identityId, userId, mode, expiresAt = null) {
     throw new TypeError('Personal map sharing mode must be ghost or friends.');
   }
   if (mode === 'ghost') expiresAt = null;
+  if (mode === 'friends' &&
+      (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())) {
+    throw new TypeError('Friends sharing requires an expiry in the future.');
+  }
   if (expiresAt !== null &&
       (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())) {
     throw new TypeError('Personal map sharing expiry must be in the future.');
@@ -3334,6 +3675,11 @@ function expirePersonalSharingModes(now = Date.now()) {
     if (userIds.length > 0) statements.expirePersonalSharing.run(now);
     return userIds;
   })();
+}
+
+function hidePersonalSharingForAccount(userId) {
+  if (!Number.isSafeInteger(userId) || userId <= 0) return 0;
+  return statements.hidePersonalSharingForAccount.run(userId).changes;
 }
 
 function hasAcceptedBookingBetween(firstId, secondId) {
@@ -3742,6 +4088,8 @@ function buildAccountExport(userId) {
       privacyPolicyVersion: user.privacy_policy_version || '',
       privacyPolicyAcceptedAt: user.privacy_policy_accepted_at || null,
       faceMatchOptIn: user.face_match_opt_in === 1,
+      faceMatchConsentAt: user.face_match_consent_at || null,
+      faceMatchConsentVersion: user.face_match_consent_version || null,
       creatorPhotoMatchingEnabled: user.allow_gemini === 1,
       ...getAuthMethods(userId),
     },
@@ -3848,8 +4196,12 @@ function deleteExpiredSessions(now = Date.now()) {
   return statements.deleteExpiredSessions.run(now).changes;
 }
 
-function setReferenceImage(userId, referenceImage) {
-  return statements.setReferenceImage.run({ id: userId, reference_image: referenceImage }).changes;
+function setReferenceImage(userId, referenceImage, updatedAt = Date.now()) {
+  return statements.setReferenceImage.run({
+    id: userId,
+    reference_image: referenceImage,
+    updated_at: referenceImage ? updatedAt : null,
+  }).changes;
 }
 
 function getReferenceImage(userId) {
@@ -3857,8 +4209,8 @@ function getReferenceImage(userId) {
   return row && typeof row.reference_image === 'string' ? row.reference_image : '';
 }
 
-function listClientsWithReferenceImage(limit = 26) {
-  return statements.listClientsWithReferenceImage.all(limit);
+function listClientsWithReferenceImage(limit = 26, legalVersion = null) {
+  return statements.listClientsWithReferenceImage.all(legalVersion, limit);
 }
 
 function setProfilePhoto(userId, profilePhoto) {
@@ -4231,6 +4583,10 @@ module.exports = {
   updatePasswordAndDeleteOtherSessions,
   setFaceMatchOptIn,
   isFaceMatchOptedIn,
+  getFaceMatchState,
+  recordFaceReferenceChange,
+  deleteAiMatchMessagesForUser,
+  cleanupStaleFaceMatchConsent,
   setCreatorMessagePolicy,
   getNotificationPreferences,
   saveNotificationPreferences,
@@ -4238,6 +4594,7 @@ module.exports = {
   removeUserBlock,
   setPersonalSharing,
   expirePersonalSharingModes,
+  hidePersonalSharingForAccount,
   sendFriendRequestByUsername,
   listFriendshipsForAccount,
   updateFriendshipForAccount,

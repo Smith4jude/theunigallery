@@ -364,6 +364,28 @@ test('Settings endpoints enforce preferences, blocks, privacy, and account delet
       });
       assert.equal(avatarResponse.status, 200, await readText(avatarResponse));
 
+      if (format === 'png') {
+        // A stored reference photo can change at most once every 30 days,
+        // and deleting face data does not reset that window (covered in the
+        // face-match integration test). Backdate the last-change timestamp
+        // here to simulate 30 days passing before this second format.
+        const resetResponse = await request(url, '/api/settings/face-data/delete', {
+          method: 'POST',
+          body: {},
+          cookie: student.cookie,
+        });
+        assert.equal(resetResponse.status, 200, await readText(resetResponse));
+        database.prepare(`
+          UPDATE users SET face_reference_last_changed_at = ? WHERE id = ?
+        `).run(Date.now() - 31 * 24 * 60 * 60 * 1000, student.userId);
+        const reOptInResponse = await request(url, '/api/settings/privacy', {
+          method: 'POST',
+          body: { faceMatchOptIn: true },
+          cookie: student.cookie,
+        });
+        assert.equal(reOptInResponse.status, 200, await readText(reOptInResponse));
+      }
+
       const saveFaceResponse = await request(url, '/save-face', {
         method: 'POST',
         body: { consent: true, referenceImage: image },
@@ -395,6 +417,10 @@ test('Settings endpoints enforce preferences, blocks, privacy, and account delet
       cookie: student.cookie,
     });
     assert.equal(secondOptInResponse.status, 200);
+    // Deletion did not reset the 30-day window; simulate it elapsing.
+    database.prepare(`
+      UPDATE users SET face_reference_last_changed_at = ? WHERE id = ?
+    `).run(Date.now() - 31 * 24 * 60 * 60 * 1000, student.userId);
     const reSavedFaceResponse = await request(url, '/save-face', {
       method: 'POST',
       body: {

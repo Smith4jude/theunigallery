@@ -233,6 +233,7 @@ function getNearbyStudents({
   isBlockedBetween,
   hasAcceptedFriendship,
   requesterIdentityType,
+  requesterIsSharing,
   sessionId,
   now = Date.now(),
 }) {
@@ -242,10 +243,13 @@ function getNearbyStudents({
   if (typeof hasAcceptedFriendship !== 'function') {
     throw new TypeError('An accepted friendship lookup is required for radar searches.');
   }
+  if (typeof requesterIsSharing !== 'boolean') {
+    throw new TypeError('A requester sharing lookup is required for radar searches.');
+  }
   if (!RADAR_RADII.includes(radius)) {
     throw new RangeError('Radar radius must be 50, 100, or 200 meters.');
   }
-  if (requesterIdentityType !== 'personal') return [];
+  if (requesterIdentityType !== 'personal' || !requesterIsSharing) return [];
   const requester = parseSocketPosition({
     latitude: requesterPosition?.lat,
     longitude: requesterPosition?.lng,
@@ -265,8 +269,8 @@ function getNearbyStudents({
       candidate.userId === userId &&
       Number.isSafeInteger(candidate.personalProfileId) &&
       candidate.personalSharingMode === 'friends' &&
-      (candidate.personalSharingExpiresAt === null ||
-        candidate.personalSharingExpiresAt > now) &&
+      Number.isFinite(candidate.personalSharingExpiresAt) &&
+      candidate.personalSharingExpiresAt > now &&
       candidate.emailVerified === true);
     if (!device || isBlockedBetween(requesterId, userId) ||
         !hasAcceptedFriendship(requesterId, userId)) continue;
@@ -282,7 +286,6 @@ function getNearbyStudents({
       orderKey: stableRadarOrderKey(sessionId, device.personalProfileId),
       student: {
         id: device.personalProfileId,
-        uid: userId,
         type: 'personal',
         roleBadge: 'Student',
         displayName: device.spot || device.username,

@@ -17,6 +17,8 @@ import BottomSheet from '../components/BottomSheet.jsx'
 import SharingControl from '../components/SharingControl.jsx'
 import { getErrorMessage, requestJson } from '../lib/api.js'
 import { filterNearbyUsers } from '../lib/nearbyFilter.js'
+import { getFriendsFilterEmptyState } from '../lib/friendsEmptyState.js'
+import { getMapSearchFeedback } from '../lib/mapSearchFeedback.js'
 import './Map.css'
 
 const RADAR_RATE_LIMIT_MESSAGE =
@@ -167,6 +169,9 @@ function Icon({ name, size = 24 }) {
     chat: <><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l-2 2v-6a7.5 7.5 0 1 1 17-3.5Z" /></>,
     profile: <><circle cx="12" cy="8" r="3.5" /><path d="M5 21a7 7 0 0 1 14 0" /></>,
     close: <><path d="m6 6 12 12M18 6 6 18" /></>,
+    eyeOff: <><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8" /><path d="M9.9 5.2A10.7 10.7 0 0 1 12 5c5.5 0 9 7 9 7a14.7 14.7 0 0 1-3.1 3.8M6.2 6.2C3.9 7.8 3 12 3 12s3.5 7 9 7a9.5 9.5 0 0 0 3-.5" /></>,
+    userPlus: <><circle cx="9" cy="8" r="3.5" /><path d="M3 20a6 6 0 0 1 12 0M19 8v6m-3-3h6" /></>,
+    refresh: <><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.5 9A7 7 0 0 1 18 6l2 2M4 16l2 2a7 7 0 0 0 12.5-3" /></>,
   }
 
   return <svg {...sharedProps}>{paths[name]}</svg>
@@ -212,12 +217,15 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
   const [mapFilter, setMapFilter] = useState('all')
   const [avatarPositions, setAvatarPositions] = useState({})
   const [locationNotice, setLocationNotice] = useState('')
+  const [radarFeedback, setRadarFeedback] = useState(null)
   const [selectedUser, setSelectedUser] = useState(null)
   const [reportingProfileId, setReportingProfileId] = useState(null)
   const [blockTarget, setBlockTarget] = useState(null)
   const [blockBusy, setBlockBusy] = useState(false)
   const [blockError, setBlockError] = useState('')
   const [pendingFriendRequests, setPendingFriendRequests] = useState(0)
+  const [friendCount, setFriendCount] = useState(null)
+  const [radarSearchCompleted, setRadarSearchCompleted] = useState(false)
   const [isProfileOpen, setIsProfileOpen] = useState(
     () => Boolean(location.state?.openProfile),
   )
@@ -242,12 +250,19 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
     return () => window.clearTimeout(timer)
   }, [availabilityNotice])
 
+  useEffect(() => {
+    if (!radarFeedback) return undefined
+    const timer = window.setTimeout(() => setRadarFeedback(null), 5000)
+    return () => window.clearTimeout(timer)
+  }, [radarFeedback])
+
   const refreshPendingFriendRequests = useCallback(async () => {
     if (user?.activeIdentity?.type !== 'personal' || user?.emailVerified !== true) {
       return
     }
     try {
       const data = await requestJson('/api/friends')
+      setFriendCount(Array.isArray(data?.friends) ? data.friends.length : null)
       setPendingFriendRequests(Array.isArray(data?.incomingRequests)
         ? data.incomingRequests.length
         : 0)
@@ -269,6 +284,7 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
     requestJson('/api/friends')
       .then((data) => {
         if (!active) return
+        setFriendCount(Array.isArray(data?.friends) ? data.friends.length : null)
         setPendingFriendRequests(Array.isArray(data?.incomingRequests)
           ? data.incomingRequests.length
           : 0)
@@ -328,7 +344,11 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
   useEffect(() => {
     fallbackRef.current = async (position) => {
       const now = Date.now()
-      if (now - lastFallbackAtRef.current < 6000) return
+      if (now - lastFallbackAtRef.current < 6000) {
+        setLocationNotice(RADAR_RATE_LIMIT_MESSAGE)
+        setIsSearching(false)
+        return
+      }
       lastFallbackAtRef.current = now
       radarSearchIdRef.current = null
       try {
@@ -351,6 +371,12 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
           setIsSearching(false)
           return
         }
+        if (response.status >= 500) {
+          setLocationNotice('')
+          setRadarFeedback({ status: 'network-error' })
+          setIsSearching(false)
+          return
+        }
         if (!response.ok || !Array.isArray(data?.photographers) ||
             !Array.isArray(data?.students) ||
             data.filter !== 'all') {
@@ -366,21 +392,28 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
           ? foundUsers.find((nearbyUser) => nearbyUser.id === selected.id) || null
           : selected)
         radarRadiusRef.current = data.radiusUsed || 200
-        setLocationNotice(foundUsers.length
-          ? `Showing ${foundUsers.length} nearby ${foundUsers.length === 1 ? 'person' : 'people'} within ${data.radiusUsed} m. Distances are rounded.`
-          : 'No one nearby yet')
+        setLocationNotice('')
+        setRadarFeedback(foundUsers.length
+          ? { status: 'success', count: foundUsers.length }
+          : { status: 'no-results' })
+        setRadarSearchCompleted(true)
         setIsSearching(false)
       } catch (error) {
-        setLocationNotice(error instanceof TypeError
-          ? 'Cannot reach the server. Check your connection and try again.'
-          : error.message)
+        if (error instanceof TypeError) {
+          setLocationNotice('')
+          setRadarFeedback({ status: 'network-error' })
+        } else {
+          setLocationNotice(error.message)
+        }
         setIsSearching(false)
       }
     }
 
     requestNextRadiusRef.current = (radius) => {
       if (radius >= 200) {
-        setLocationNotice('No one nearby yet')
+        setLocationNotice('')
+        setRadarFeedback({ status: 'no-results' })
+        setRadarSearchCompleted(true)
         setIsSearching(false)
         return
       }
@@ -416,9 +449,9 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         : selected)
       radarRadiusRef.current = data.radius
       if (foundUsers.length) {
-        setLocationNotice(
-          `Showing ${foundUsers.length} nearby ${foundUsers.length === 1 ? 'person' : 'people'} within ${data.radius} m. Distances are rounded.`,
-        )
+        setLocationNotice('')
+        setRadarFeedback({ status: 'success', count: foundUsers.length })
+        setRadarSearchCompleted(true)
         setIsSearching(false)
       } else {
         requestNextRadiusRef.current?.(data.radius)
@@ -444,8 +477,10 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         longitude: position.lng,
         accuracy: position.accuracy,
       }, (result) => {
-        if (result?.code === 'RATE_LIMITED') return
-        if (!result?.ok) {
+        // A throttled location update (5s server throttle) must not cancel
+        // the search: fall through and query with the last known socket
+        // location. Search-request errors (radar:error) handle failures.
+        if (!result?.ok && result?.code !== 'RATE_LIMITED') {
           setLocationNotice(result?.error || 'Could not update your location.')
           setIsSearching(false)
           return
@@ -585,6 +620,7 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
       setLocationNotice(data?.code === 'RATE_LIMITED'
         ? RADAR_RATE_LIMIT_MESSAGE
         : data?.error || 'Nearby search could not be completed.')
+      setRadarSearchCompleted(false)
       setIsSearching(false)
     })
 
@@ -658,12 +694,30 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
       setIsSearching(false)
       return
     }
-    // The location explanation is set before the watch starts, so it is
-    // on screen before the browser permission prompt appears.
+    // Replace any stale error with the location explanation (set before
+    // the watch starts, so it is on screen before the browser permission
+    // prompt appears); the searching feedback takes precedence over this
+    // notice while isSearching is true, so a previous attempt's message
+    // never shows after a tap.
     setLocationNotice('Your location is used only to calculate rounded nearby distances.')
     setCreators([])
     setSelectedUser(null)
     setIsSearching(true)
+    setRadarFeedback(null)
+    setRadarSearchCompleted(false)
+    if (locationConsentRef.current && positionRef.current) {
+      const position = positionRef.current
+      radarRadiusRef.current = null
+      radarSearchIdRef.current = null
+      lastFallbackAtRef.current = 0
+      if (socketRef.current?.connected) {
+        lastSentAtRef.current = 0
+        sendPositionRef.current?.()
+      } else {
+        fallbackRef.current?.(position)
+      }
+      return
+    }
     locationConsentRef.current = true
     positionRef.current = null
     radarRadiusRef.current = null
@@ -828,7 +882,10 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
   const activePhotoUrl = activeIdentity?.type === 'creator'
     ? user?.creatorProfile?.profilePhotoUrl || activeIdentity?.profilePhotoUrl
     : activeIdentity?.photoUrl
-  const personalVisible = user?.personalSharingMode === 'friends' && user?.emailVerified
+  const personalVisible = user?.personalSharingMode === 'friends' &&
+    user?.emailVerified === true &&
+    Number.isSafeInteger(user?.personalSharingExpiresAt) &&
+    user.personalSharingExpiresAt > Date.now()
   const sharingEndsAt = user?.personalSharingExpiresAt
     ? new Date(user.personalSharingExpiresAt)
       .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
@@ -847,6 +904,20 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
     : user?.activeIdentity?.type === 'creator'
       ? !creatorAvailable
       : false
+  const friendsEmptyState = user?.activeIdentity?.type === 'personal' &&
+    mapFilter === 'friends'
+    ? getFriendsFilterEmptyState({
+      isSharingActive: personalVisible,
+      friendCount,
+      nearbyFriendCount: filterNearbyUsers(creators, '', 'friends').length,
+      radarSearchCompleted,
+      isSearching,
+      isSearchActive: Boolean(query.trim()),
+    })
+    : null
+  const mapSearchFeedback = getMapSearchFeedback(
+    isSearching ? { status: 'searching' } : radarFeedback,
+  )
   return (
     <main
       className={`map-screen${selectedUser || isProfileOpen || isChatOpen
@@ -854,18 +925,20 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         : ''}${isFeedOpen ? ' map-screen--discovery-active' : ''}${isProfileOpen
           ? ' map-screen--profile-active'
           : ''}${isChatOpen ? ' map-screen--chat-active' : ''}${isPageHidden
-          ? ' map-screen--page-hidden' : ''}${hasTopBar ? ' map-screen--top-bar' : ''}${
-          hiddenStatus ? ' map-screen--header-extra' : ''}`}
+          ? ' map-screen--page-hidden' : ''}${hasTopBar ? ' map-screen--top-bar' : ''}`}
     >
       {hasTopBar && (
         <div className={`map-top-bar${creatorAvailable ? ' map-top-bar--available' : ''}`}>
           <span className="map-top-bar__dot" aria-hidden="true" />
           <p className="map-top-bar__text" role="status" aria-live="polite">
             {creatorAvailable
-              ? 'Available to people nearby'
-              : `Sharing with friends${sharingEndsAt ? ` · until ${sharingEndsAt}` : ''}`}
+              ? "You're visible to everyone as a creator"
+              : `You're visible to friends${sharingEndsAt ? ` · until ${sharingEndsAt}` : ''}`}
           </p>
           <button
+            aria-label={creatorAvailable
+              ? 'Hide Creator from the Map'
+              : 'Stop sharing with friends'}
             className="map-top-bar__stop"
             disabled={sharingBusy}
             onClick={() => {
@@ -877,9 +950,7 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
             }}
             type="button"
           >
-            Stop<span className="sr-only">
-              {creatorAvailable ? ' being available' : ' sharing with friends'}
-            </span>
+            Hide
           </button>
         </div>
       )}
@@ -978,10 +1049,12 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         </label>
         {hiddenStatus && (
           <button
+            aria-label="Visibility is hidden. Change who can see you."
             className="map-hidden-chip"
             onClick={() => setIsSharingOpen(true)}
             type="button"
           >
+            <span className="map-hidden-chip__dot" aria-hidden="true" />
             <span>Hidden</span>
             <span className="map-hidden-chip__action">Change</span>
           </button>
@@ -1007,24 +1080,54 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         {user?.needsEmailVerification && (
           <EmailVerificationNotice email={user.email} />
         )}
-        {user?.activeIdentity?.type === 'personal' &&
-          mapFilter === 'friends' && !personalVisible && (
-          <div className="map-friends-notice" role="status">
-            <span>Turn on sharing to see friends nearby</span>
+        {friendsEmptyState && (
+          <div className="map-friends-empty-card" role="status">
+            <p className="map-friends-empty-card__message">
+              <span className="map-friends-empty-card__icon">
+                <Icon name={friendsEmptyState.icon} size={20} />
+              </span>
+              <span>{friendsEmptyState.message}</span>
+            </p>
             <button
-              onClick={() => setIsSharingOpen(true)}
+              className="map-friends-empty-card__button"
+              onClick={() => {
+                if (friendsEmptyState.action === 'sharing') {
+                  setIsSharingOpen(true)
+                } else if (friendsEmptyState.action === 'find-friends') {
+                  navigate('/friends')
+                } else {
+                  findNearbyCreators()
+                }
+              }}
               type="button"
-            >Turn on sharing</button>
+            >
+              <Icon name={friendsEmptyState.icon} size={18} />
+              <span>{friendsEmptyState.buttonLabel}</span>
+            </button>
           </div>
         )}
         {sharingError && !isSharingOpen && (
           <p className="map-sharing-error" role="alert">{sharingError}</p>
         )}
-        <p className="map-find-status" role="status" aria-live="polite">
-          {locationNotice || (query && creators.length > 0 && visibleUsers.length === 0
-            ? 'No nearby profiles match that search.'
-            : '')}
+        <p
+          className={`map-find-status${mapSearchFeedback?.transient
+            ? ' map-find-status--transient'
+            : ''}`}
+          role="status"
+          aria-live="polite"
+        >
+          {mapSearchFeedback?.message || locationNotice ||
+            (query && creators.length > 0 && visibleUsers.length === 0
+              ? 'No nearby profiles match that search.'
+              : '')}
         </p>
+        {mapSearchFeedback?.retryable && (
+          <button
+            className="map-search-retry map-search-feedback--transient"
+            onClick={findNearbyCreators}
+            type="button"
+          >Retry</button>
+        )}
       </section>
 
       <button
@@ -1035,7 +1138,7 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         aria-busy={isSearching}
         aria-label={isSearching
           ? 'Searching for nearby people'
-          : locationNotice === 'No one nearby yet'
+          : radarFeedback?.status === 'no-results'
             ? 'Find nearby people again'
             : 'Find nearby people'}
         ref={findButtonRef}

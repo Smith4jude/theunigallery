@@ -73,8 +73,11 @@ export default function PostFeedPanel({
   const [matchError, setMatchError] = useState('')
   const [matchResults, setMatchResults] = useState(null)
   const [matchScannedCount, setMatchScannedCount] = useState(0)
+  const [isFaceConsentClosing, setIsFaceConsentClosing] = useState(false)
+  const [faceMatchNotice, setFaceMatchNotice] = useState('')
   const discoverFilterRefs = useRef([])
   const feedListRef = useRef(null)
+  const commentsListRef = useRef(null)
   const touchStartYRef = useRef(null)
 
   const visibleItems = useMemo(() => {
@@ -108,6 +111,17 @@ export default function PostFeedPanel({
     }
     return [...unique.values()]
   }, [items])
+
+  const openComments = commentOpenPostId ? commentsByPost[commentOpenPostId] : null
+
+  // Keep the newest comment in view, like a chat thread: on open and after a
+  // new comment is posted the list lands at the bottom instead of the top.
+  useEffect(() => {
+    if (!commentOpenPostId) return
+    const list = commentsListRef.current
+    if (!list) return
+    list.scrollTop = list.scrollHeight
+  }, [commentOpenPostId, openComments?.length])
 
   function refreshPosts() {
     if (isFeedLoading || isRefreshing) return
@@ -239,8 +253,10 @@ export default function PostFeedPanel({
       return
     }
     setCommentOpenPostId(item.id)
-    if (Object.prototype.hasOwnProperty.call(commentsByPost, item.id)) return
 
+    // Refetch every time the sheet opens so comments written by other people
+    // appear without a page reload. The cached thread stays on screen while
+    // the fresh copy loads.
     setActionError('')
     setCommentsLoadingPostId(item.id)
     try {
@@ -284,6 +300,8 @@ export default function PostFeedPanel({
           ? { ...entry, commentCount: entry.commentCount + 1 }
           : entry))
       form.reset()
+      const field = form.querySelector('textarea')
+      if (field) field.style.height = ''
     } catch (requestError) {
       setActionError(requestError instanceof Error
         ? requestError.message
@@ -323,9 +341,25 @@ export default function PostFeedPanel({
     setMatchSelfie('')
     setMatchConsent(false)
     setMatchScannedCount(0)
+    setIsFaceConsentClosing(false)
     setMatchCreatorId((current) =>
       current || (matchCreators[0] ? String(matchCreators[0].id) : ''))
     setIsFindPhotosOpen(true)
+  }
+
+  useEffect(() => {
+    if (!faceMatchNotice) return undefined
+    const timer = window.setTimeout(() => setFaceMatchNotice(''), 5000)
+    return () => window.clearTimeout(timer)
+  }, [faceMatchNotice])
+
+  function closeFaceConsent() {
+    if (isFaceConsentClosing) return
+    setIsFaceConsentClosing(true)
+    window.setTimeout(() => {
+      setIsFaceConsentOpen(false)
+      setIsFaceConsentClosing(false)
+    }, 150)
   }
 
   async function enableFaceMatch() {
@@ -337,7 +371,10 @@ export default function PostFeedPanel({
         body: JSON.stringify({ faceMatchOptIn: true }),
       })
       setFaceMatchOptIn(data.faceMatchOptIn === true)
-      return true
+      if (data.faceMatchOptIn === true) {
+        setFaceMatchNotice('Find My Photos is on. Add a selfie to scan.')
+      }
+      return data.faceMatchOptIn === true
     } catch (requestError) {
       setMatchError(requestError instanceof Error
         ? requestError.message
@@ -462,6 +499,20 @@ export default function PostFeedPanel({
           onClick={openFindPhotos}
           type="button"
         >
+          <svg aria-hidden="true" fill="none" height="16" viewBox="0 0 24 24" width="16">
+            <path
+              d="M4 8.5h3l1.5-2h7l1.5 2h3A1.5 1.5 0 0 1 21.5 10v9A1.5 1.5 0 0 1 20 20.5H4A1.5 1.5 0 0 1 2.5 19v-9A1.5 1.5 0 0 1 4 8.5Z"
+              stroke="currentColor"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth="2"
+            />
+            <circle cx="12" cy="14" r="4" stroke="currentColor" strokeWidth="2" />
+            <path
+              d="M19 2.5l.8 2.2 2.2.8-2.2.8L19 8.5l-.8-2.2-2.2-.8 2.2-.8L19 2.5Z"
+              fill="currentColor"
+            />
+          </svg>
           Find My Photos
         </button>
       </div>
@@ -497,9 +548,24 @@ export default function PostFeedPanel({
         {isFeedLoading && (
           <>
             <div className="post-feed__skeletons" aria-hidden="true">
-              <div className="post-feed__skeleton" />
-              <div className="post-feed__skeleton" />
-              <div className="post-feed__skeleton" />
+              {[0, 1, 2].map((index) => (
+                <div className="post-feed__skeleton" key={index}>
+                  <span className="post-feed__skeleton-head">
+                    <span className="post-feed__skeleton-avatar" />
+                    <span className="post-feed__skeleton-lines">
+                      <span />
+                      <span />
+                    </span>
+                  </span>
+                  <span className="post-feed__skeleton-photo" />
+                  <span className="post-feed__skeleton-actions">
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                  <span className="post-feed__skeleton-caption" />
+                </div>
+              ))}
             </div>
             <p className="post-feed__state" role="status">Loading posts…</p>
           </>
@@ -567,28 +633,83 @@ export default function PostFeedPanel({
                   alt="Shared post"
                   loading="lazy"
                 />
-                {item.caption && <p className="post-card__caption">{item.caption}</p>}
+                {item.caption && (
+                  <p className="post-card__caption">
+                    {item.identity?.username && (
+                      <strong>@{item.identity.username}</strong>
+                    )}{' '}
+                    {item.caption}
+                  </p>
+                )}
                 <div className="post-card__engagement">
+                  <div className="post-card__actions">
+                    <button
+                      aria-label={`${item.viewerLiked ? 'Unlike' : 'Like'} post by ${displayName(item.identity)}; ${item.likeCount} ${item.likeCount === 1 ? 'like' : 'likes'}`}
+                      aria-pressed={item.viewerLiked}
+                      className={`post-card__action${item.viewerLiked ? ' is-liked' : ''}`}
+                      disabled={!user?.emailVerified || pendingAction === `like-${item.id}`}
+                      onClick={() => void toggleLike(item)}
+                      type="button"
+                    >
+                      <svg aria-hidden="true" fill="none" height="26" viewBox="0 0 24 24" width="26">
+                        <path
+                          d="M12 20.4S4.6 15.9 4.6 10.6A4.3 4.3 0 0 1 12 7.7a4.3 4.3 0 0 1 7.4 2.9c0 5.3-7.4 9.8-7.4 9.8Z"
+                          fill={item.viewerLiked ? 'currentColor' : 'none'}
+                          stroke="currentColor"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="1.9"
+                        />
+                      </svg>
+                      <span className="post-card__action-count">{item.likeCount}</span>
+                    </button>
+                    <button
+                      aria-expanded={commentOpenPostId === item.id}
+                      aria-label={`Comments on post by ${displayName(item.identity)}; ${item.commentCount} ${item.commentCount === 1 ? 'comment' : 'comments'}`}
+                      className="post-card__action"
+                      onClick={() => void toggleComments(item)}
+                      type="button"
+                    >
+                      <svg aria-hidden="true" fill="none" height="26" viewBox="0 0 24 24" width="26">
+                        <path
+                          d="M20.6 11.6a8.1 8.1 0 0 1-8.4 8 8.6 8.6 0 0 1-3.4-.7L4 20.4l1.5-4.3a7.7 7.7 0 0 1-1.4-4.5 8.1 8.1 0 0 1 8.4-8 8.1 8.1 0 0 1 8.1 8Z"
+                          stroke="currentColor"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          strokeWidth="1.9"
+                        />
+                      </svg>
+                      <span className="post-card__action-count">{item.commentCount}</span>
+                    </button>
+                    {item.identity?.id !== user?.activeIdentity?.id && (
+                      <button
+                        aria-label="Report post"
+                        className="post-card__report"
+                        onClick={() => setReportedPostId(item.id)}
+                        type="button"
+                      >
+                        <svg aria-hidden="true" fill="none" height="22" viewBox="0 0 24 24" width="22">
+                          <path
+                            d="M6 21V4m0 .5h10.2l-1.7 3.4 1.7 3.4H6"
+                            stroke="currentColor"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            strokeWidth="1.9"
+                          />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
                   <button
-                    aria-label={`${item.viewerLiked ? 'Unlike' : 'Like'} post by ${displayName(item.identity)}; ${item.likeCount} likes`}
-                    aria-pressed={item.viewerLiked}
-                    disabled={!user?.emailVerified || pendingAction === `like-${item.id}`}
-                    onClick={() => void toggleLike(item)}
-                    type="button"
-                  >{item.viewerLiked ? 'LIKED' : 'LIKE'} · {item.likeCount}</button>
-                  <button
-                    aria-expanded={commentOpenPostId === item.id}
+                    className="post-card__comments-link"
                     onClick={() => void toggleComments(item)}
                     type="button"
-                  >{commentOpenPostId === item.id ? 'HIDE COMMENTS' : 'COMMENTS'} · {item.commentCount}</button>
+                  >
+                    {item.commentCount === 0
+                      ? 'Add a comment…'
+                      : `View all ${item.commentCount} comment${item.commentCount === 1 ? '' : 's'}`}
+                  </button>
                 </div>
-                {item.identity?.id !== user?.activeIdentity?.id && (
-                  <button
-                    className="post-card__report"
-                    onClick={() => setReportedPostId(item.id)}
-                    type="button"
-                  >REPORT POST</button>
-                )}
               </>
             )}
             {item.type === 'event' && (
@@ -679,60 +800,87 @@ export default function PostFeedPanel({
             <p className="comments-sheet__post-author">
               On {displayName(activeCommentItem.identity)}&apos;s post
             </p>
-            {commentsLoadingPostId === activeCommentItem.id && (
-              <p role="status">Loading comments…</p>
-            )}
-            {commentsByPost[activeCommentItem.id]?.length === 0 && (
-              <p>No comments yet. Start the conversation.</p>
-            )}
-            {commentsByPost[activeCommentItem.id]?.map((comment) => (
-              <article className="comments-sheet__comment" key={comment.id}>
-                <div>
-                  <strong>{displayName(comment.identity)}</strong>
-                  {usernameLabel(comment.identity) && (
-                    <small className="post-card__username">
-                      {usernameLabel(comment.identity)}
-                    </small>
-                  )}
-                  <time>{formatPostDate(comment.createdAt)}</time>
-                </div>
-                <p>{comment.body}</p>
-                {comment.canDelete ? (
-                  <button
-                    disabled={!user?.emailVerified ||
-                      pendingAction === `delete-comment-${comment.id}`}
-                    onClick={() => void deleteComment(activeCommentItem, comment)}
-                    type="button"
-                  >DELETE</button>
-                ) : (
-                  <button
-                    onClick={() => setReportedComment({
-                      id: comment.id,
-                      postId: activeCommentItem.id,
-                    })}
-                    type="button"
-                  >REPORT COMMENT</button>
-                )}
-              </article>
-            ))}
+            <div className="comments-sheet__list" ref={commentsListRef}>
+              {commentsLoadingPostId === activeCommentItem.id && (
+                <p className="comments-sheet__state" role="status">Loading comments…</p>
+              )}
+              {commentsByPost[activeCommentItem.id]?.length === 0 && (
+                <p className="comments-sheet__state">No comments yet. Start the conversation.</p>
+              )}
+              {commentsByPost[activeCommentItem.id]?.map((comment) => (
+                <article className="comments-sheet__comment" key={comment.id}>
+                  <Avatar identity={comment.identity} className="comments-sheet__avatar" />
+                  <div className="comments-sheet__comment-main">
+                    <p className="comments-sheet__comment-text">
+                      <strong>{displayName(comment.identity)}</strong>{' '}
+                      {comment.body}
+                    </p>
+                    <div className="comments-sheet__comment-meta">
+                      {usernameLabel(comment.identity) && (
+                        <small className="post-card__username">
+                          {usernameLabel(comment.identity)}
+                        </small>
+                      )}
+                      <time>{formatPostDate(comment.createdAt)}</time>
+                      {comment.canDelete ? (
+                        <button
+                          disabled={!user?.emailVerified ||
+                            pendingAction === `delete-comment-${comment.id}`}
+                          onClick={() => void deleteComment(activeCommentItem, comment)}
+                          type="button"
+                        >Delete</button>
+                      ) : (
+                        <button
+                          onClick={() => setReportedComment({
+                            id: comment.id,
+                            postId: activeCommentItem.id,
+                          })}
+                          type="button"
+                        >Report</button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
             {user?.emailVerified ? (
               <form
                 className="comments-sheet__form"
                 onSubmit={(event) => void createComment(event, activeCommentItem)}
               >
-                <label>
-                  Add a comment
-                  <textarea maxLength="1000" name="body" required rows="2" />
+                <Avatar identity={user?.activeIdentity} className="comments-sheet__avatar" />
+                <label className="comments-sheet__input">
+                  <span className="sr-only">Add a comment</span>
+                  <textarea
+                    autoComplete="off"
+                    enterKeyHint="send"
+                    maxLength="1000"
+                    name="body"
+                    onInput={(event) => {
+                      const field = event.currentTarget
+                      field.style.height = 'auto'
+                      field.style.height = `${Math.min(field.scrollHeight, 120)}px`
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter' || event.shiftKey ||
+                          event.nativeEvent.isComposing) return
+                      event.preventDefault()
+                      event.currentTarget.form?.requestSubmit()
+                    }}
+                    placeholder="Add a comment…"
+                    required
+                    rows="1"
+                  />
                 </label>
                 <button
                   disabled={pendingAction === `comment-${activeCommentItem.id}`}
                   type="submit"
                 >
-                  {pendingAction === `comment-${activeCommentItem.id}` ? 'POSTING…' : 'COMMENT'}
+                  {pendingAction === `comment-${activeCommentItem.id}` ? 'POSTING…' : 'Post'}
                 </button>
               </form>
             ) : (
-              <p>Verify your email to comment.</p>
+              <p className="comments-sheet__state">Verify your email to comment.</p>
             )}
           </div>
         </BottomSheet>
@@ -747,6 +895,29 @@ export default function PostFeedPanel({
           <form className="find-photos" onSubmit={(event) => void scanForPhotos(event)}>
             {!faceMatchOptIn ? (
               <div className="find-photos__consent-explainer">
+                <div className="find-photos__hero">
+                  <span aria-hidden="true" className="find-photos__hero-icon">
+                    <svg fill="none" height="24" viewBox="0 0 24 24" width="24">
+                      <path
+                        d="M4 8.5h3l1.5-2h7l1.5 2h3A1.5 1.5 0 0 1 21.5 10v9A1.5 1.5 0 0 1 20 20.5H4A1.5 1.5 0 0 1 2.5 19v-9A1.5 1.5 0 0 1 4 8.5Z"
+                        stroke="currentColor"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth="2"
+                      />
+                      <circle cx="12" cy="14" r="4" stroke="currentColor" strokeWidth="2" />
+                      <path
+                        d="M19 2.5l.8 2.2 2.2.8-2.2.8L19 8.5l-.8-2.2-2.2-.8 2.2-.8L19 2.5Z"
+                        fill="currentColor"
+                      />
+                    </svg>
+                  </span>
+                  <span className="find-photos__hero-title">
+                    your photos are out there.
+                    <br />
+                    let&apos;s find them.
+                  </span>
+                </div>
                 <p>
                   Find My Photos is off. Turning it on lets you search a
                   photographer&apos;s public gallery with a selfie.
@@ -780,7 +951,10 @@ export default function PostFeedPanel({
                 </button>
               </div>
             ) : (
-              <>
+              <div className="find-photos__panel">
+                {faceMatchNotice && (
+                  <p className="find-photos__notice" role="status">{faceMatchNotice}</p>
+                )}
             <p className="find-photos__intro">
               Choose a photographer, add a selfie showing exactly one face, and
               we&apos;ll look for you in their public gallery. Your selfie is
@@ -854,7 +1028,7 @@ export default function PostFeedPanel({
                 </button>
               </>
             )}
-              </>
+              </div>
             )}
             {matchError && (
               <p className="find-photos__error" role="alert">{matchError}</p>
@@ -901,10 +1075,11 @@ export default function PostFeedPanel({
       {isFaceConsentOpen && (
         <FaceMatchConsentDialog
           busy={isEnablingFaceMatch}
+          closing={isFaceConsentClosing}
           onAgree={async () => {
-            if (await enableFaceMatch()) setIsFaceConsentOpen(false)
+            if (await enableFaceMatch()) closeFaceConsent()
           }}
-          onClose={() => setIsFaceConsentOpen(false)}
+          onClose={closeFaceConsent}
         />
       )}
       {reportedPhotoFileName && (

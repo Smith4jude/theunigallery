@@ -1,10 +1,16 @@
 import ModalDialog from './ModalDialog.jsx'
 import { FACE_MATCH_CONSENT_PARAGRAPHS } from '../lib/faceMatchConsentText.js'
 
-export default function FaceMatchConsentDialog({ busy = false, onAgree, onClose }) {
+export default function FaceMatchConsentDialog({
+  busy = false,
+  closing = false,
+  onAgree,
+  onClose,
+}) {
   return (
     <ModalDialog
       busy={busy}
+      closing={closing}
       describedBy="face-match-consent-body"
       labelledBy="face-match-consent-title"
       onClose={onClose}
@@ -20,7 +26,7 @@ export default function FaceMatchConsentDialog({ busy = false, onAgree, onClose 
       <div className="modal-dialog__actions">
         <button
           className="modal-dialog__button"
-          disabled={busy}
+          disabled={busy || closing}
           onClick={onClose}
           type="button"
         >
@@ -28,7 +34,7 @@ export default function FaceMatchConsentDialog({ busy = false, onAgree, onClose 
         </button>
         <button
           className="modal-dialog__button modal-dialog__button--primary"
-          disabled={busy}
+          disabled={busy || closing}
           onClick={() => onAgree?.()}
           type="button"
         >

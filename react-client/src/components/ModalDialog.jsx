@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useEffect, useRef } from 'react'
 import './ModalDialog.css'
 
@@ -7,6 +8,7 @@ export default function ModalDialog({
   labelledBy,
   describedBy,
   busy = false,
+  closing = false,
   onClose,
   children,
   className = '',
@@ -17,8 +19,8 @@ export default function ModalDialog({
 
   useEffect(() => {
     onCloseRef.current = onClose
-    busyRef.current = busy
-  }, [onClose, busy])
+    busyRef.current = busy || closing
+  }, [onClose, busy, closing])
 
   useEffect(() => {
     const previouslyFocused = document.activeElement
@@ -59,11 +61,11 @@ export default function ModalDialog({
     }
   }, [])
 
-  return (
+  return createPortal(
     <div
-      className="modal-dialog__backdrop"
+      className={`modal-dialog__backdrop${closing ? ' modal-dialog__backdrop--closing' : ''}`}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose()
+        if (event.target === event.currentTarget && !busy && !closing) onClose()
       }}
     >
       <section
@@ -77,6 +79,7 @@ export default function ModalDialog({
       >
         {children}
       </section>
-    </div>
+    </div>,
+    document.body,
   )
 }

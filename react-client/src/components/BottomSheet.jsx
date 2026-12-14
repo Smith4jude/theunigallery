@@ -59,6 +59,35 @@ export default function BottomSheet({
     }
   }, [])
 
+  useEffect(() => {
+    const viewport = window.visualViewport
+    if (!viewport) return undefined
+    const applyKeyboardInset = () => {
+      const inset = Math.max(
+        0,
+        Math.round(window.innerHeight - viewport.height - viewport.offsetTop),
+      )
+      sheetRef.current?.style.setProperty('--keyboard-inset', `${inset}px`)
+    }
+    applyKeyboardInset()
+    viewport.addEventListener('resize', applyKeyboardInset)
+    viewport.addEventListener('scroll', applyKeyboardInset)
+    return () => {
+      viewport.removeEventListener('resize', applyKeyboardInset)
+      viewport.removeEventListener('scroll', applyKeyboardInset)
+    }
+  }, [])
+
+  function handleFocusIn(event) {
+    const target = event.target
+    if (!target?.matches?.('input, textarea, select')) return
+    // Wait for the on-screen keyboard to finish opening, then keep the field
+    // visible above it inside the sheet.
+    window.setTimeout(() => {
+      target.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+    }, 260)
+  }
+
   const root = document.querySelector('.map-screen') || document.body
 
   function handleDragStart(event) {
@@ -99,6 +128,7 @@ export default function BottomSheet({
         aria-labelledby={titleId}
         aria-modal="true"
         className={`bottom-sheet ${className}`.trim()}
+        onFocusIn={handleFocusIn}
         ref={sheetRef}
         role="dialog"
       >

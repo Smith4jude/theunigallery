@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useEffect, useId, useRef } from 'react'
 import ReportForm from './ReportForm.jsx'
 import './ReportDialog.css'
@@ -40,7 +41,7 @@ export default function ReportDialog({ targetType, targetId, onClose }) {
     }
   }, [])
 
-  return (
+  return createPortal(
     <div className="report-dialog__backdrop">
       <section
         aria-labelledby={titleId}
@@ -63,6 +64,7 @@ export default function ReportDialog({ targetType, targetId, onClose }) {
           targetType={targetType}
         />
       </section>
-    </div>
+    </div>,
+    document.body,
   )
 }

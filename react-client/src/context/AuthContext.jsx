@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import AuthContext from './authContext.js'
 const API_BASE = (import.meta.env.VITE_API_BASE || '').replace(/\/+$/, '')
 
@@ -29,17 +29,22 @@ async function requestSession() {
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
+  const userRef = useRef(null)
   const [loading, setLoading] = useState(true)
   const [sessionError, setSessionError] = useState('')
 
   const refreshSession = useCallback(async () => {
-    setLoading(true)
+    // Background refreshes (sharing/availability/identity changes) must
+    // not flip RequireAuth to its loading screen and blink the whole app.
+    if (!userRef.current) setLoading(true)
     setSessionError('')
     try {
       const data = await requestSession()
+      userRef.current = data.user
       setUser(data.user)
       return data
     } catch (error) {
+      userRef.current = null
       setUser(null)
       setSessionError(getSessionErrorMessage(error))
       return { authenticated: false, user: null }
@@ -53,6 +58,7 @@ export function AuthProvider({ children }) {
     requestSession()
       .then((data) => {
         if (active) {
+          userRef.current = data.user
           setUser(data.user)
           setSessionError('')
         }
@@ -117,6 +123,7 @@ export function AuthProvider({ children }) {
       throw new Error(data?.error || 'Could not log out.')
     }
 
+    userRef.current = null
     setUser(null)
     setSessionError('')
     return data

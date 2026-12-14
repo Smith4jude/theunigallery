@@ -1,11 +1,29 @@
 .report-dialog__backdrop {
   position: fixed;
-  z-index: 20;
+  z-index: 80;
   inset: 0;
   display: grid;
   place-items: center;
   padding: 18px;
   background: rgba(0, 0, 0, 0.72);
+  animation: report-dialog-fade-in 160ms ease-out both;
+}
+
+@keyframes report-dialog-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes report-dialog-pop {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.95);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .report-dialog {
@@ -18,6 +36,7 @@
   background: linear-gradient(155deg, #17120f, #4a2109 75%, #a84305);
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
   color: #fff;
+  animation: report-dialog-pop 240ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
 }
 
 .report-dialog__header {
@@ -201,6 +220,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .report-dialog__backdrop,
+  .report-dialog {
+    animation: none;
+  }
+
   .report-dialog button {
     transition: none;
   }

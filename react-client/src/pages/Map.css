@@ -53,6 +53,32 @@
   border-bottom: 1px solid rgba(255, 255, 255, 0.14);
   background: #171719;
   color: #fff;
+  animation: map-top-bar-in 240ms ease-out backwards;
+}
+
+@keyframes map-top-bar-in {
+  from {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Glide layout when the top bar appears/disappears (--map-top-extra). */
+.map-screen .post-feed,
+.map-screen .chat-panel,
+.map-screen .account-panel {
+  transition: padding-top 250ms ease;
+}
+
+.map-header,
+.map-find-panel,
+.map-notice {
+  transition: top 250ms ease;
 }
 
 .map-top-bar__dot {
@@ -458,6 +484,19 @@
   font-weight: 800;
   cursor: pointer;
   touch-action: manipulation;
+  animation: map-chip-pop 260ms cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+}
+
+@keyframes map-chip-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .map-hidden-chip__dot {
@@ -758,9 +797,10 @@
   justify-content: space-between;
   gap: var(--uni-space-2);
   padding: var(--uni-space-2) 18px;
+  border: 2px solid #201005;
   border-radius: 999px;
   background: #fff;
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.45), 0 16px 32px rgba(0, 0, 0, 0.35);
   transform: translateX(50%);
 }
 
@@ -782,13 +822,19 @@
   cursor: pointer;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
-  transition: transform 120ms ease;
+  transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), background-color 180ms ease;
+}
+
+.map-navigation__button > svg {
+  stroke-width: 2.4;
 }
 
 .map-navigation__label {
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 900;
+  letter-spacing: 0.01em;
   line-height: 1.2;
+  text-transform: lowercase;
 }
 
 .map-navigation__badge {
@@ -808,6 +854,7 @@
   font-weight: 900;
   line-height: 1;
   pointer-events: none;
+  animation: map-chip-pop 260ms cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
 }
 
 .block-dialog__confirm {
@@ -847,7 +894,7 @@
 }
 
 .map-screen--profile-active .map-navigation__button.is-active {
-  color: #8e3900;
+  color: #241003;
 }
 
 .map-screen--profile-active .bottom-sheet__eyebrow {
@@ -861,39 +908,38 @@
 }
 
 .map-screen--discovery-active .map-navigation__button.is-active {
-  color: #8e3900;
+  color: #241003;
 }
 
 .map-navigation__button.is-active {
-  color: #8e3900;
+  color: #241003;
+  background: linear-gradient(120deg, #ff6b00 0%, #ff8a3d 45%, #ffc46b 100%);
+  box-shadow: inset 0 0 0 2px #201005, 0 3px 0 #7c2d12;
 }
 
-/* Second cue besides colour: a filled orange pill behind the active icon.
-   The icon sits on orange in near-black (6.6:1); the label stays below the
-   pill on white in dark orange (7.7:1). Inactive labels are #27272a on
-   white (14.9:1), so every label keeps at least 4.5:1 contrast. */
-.map-navigation__button.is-active::before {
-  content: "";
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 36px;
-  height: 36px;
-  border-radius: 999px;
-  background: #ff6a00;
-  transform: translate(-50%, -75%);
+/* Active tab is a filled gradient pill behind icon + label (dark text on
+   the gradient, contrast fine) with a hard sticker shadow. Inactive labels
+   stay #27272a on white (14.9:1). */
+.map-navigation__button.is-active .map-navigation__label {
+  color: #241003;
+}
+
+.map-navigation__button.is-active {
+  animation: map-nav-pop 280ms cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+}
+
+@keyframes map-nav-pop {
+  from {
+    transform: scale(0.85);
+  }
+
+  to {
+    transform: scale(1);
+  }
 }
 
 .map-navigation__button.is-active > svg {
-  position: relative;
-  z-index: 1;
-  color: #111;
-}
-
-.map-navigation__button.is-active .map-navigation__label {
-  position: relative;
-  z-index: 1;
-  color: #8e3900;
+  color: #241003;
 }
 
 @keyframes map-tab-in {
@@ -908,15 +954,21 @@
 }
 
 .map-navigation__button--create {
-  flex: 0 0 48px;
-  width: 48px;
-  min-width: 48px;
-  height: 48px;
+  flex: 0 0 50px;
+  width: 50px;
+  min-width: 50px;
+  height: 50px;
   padding: 0;
+  border: 2px solid #201005;
   border-radius: 50%;
-  background: #ff6a00;
-  color: #111;
-  box-shadow: 0 6px 16px rgba(255, 106, 0, 0.35);
+  background: linear-gradient(135deg, #ff6b00 0%, #ff8a3d 45%, #ffc46b 100%);
+  box-shadow: 0 4px 0 #7c2d12, 0 10px 20px rgba(255, 107, 0, 0.4);
+  color: #241003;
+}
+
+.map-screen .map-navigation__button--create:active:not(:disabled) {
+  transform: translateY(3px) scale(0.97);
+  box-shadow: 0 1px 0 #7c2d12, 0 6px 14px rgba(255, 107, 0, 0.35);
 }
 
 .map-screen button {
@@ -1003,6 +1055,13 @@
 
   .map-radar__pulse {
     display: none;
+  }
+
+  .map-top-bar,
+  .map-hidden-chip,
+  .map-navigation__button.is-active,
+  .map-navigation__badge {
+    animation: none;
   }
 
   .map-screen--discovery-active .post-feed,

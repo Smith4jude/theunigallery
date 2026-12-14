@@ -18,7 +18,10 @@ import SharingControl from '../components/SharingControl.jsx'
 import { getErrorMessage, requestJson } from '../lib/api.js'
 import { filterNearbyUsers } from '../lib/nearbyFilter.js'
 import { getFriendsFilterEmptyState } from '../lib/friendsEmptyState.js'
-import { getMapSearchFeedback } from '../lib/mapSearchFeedback.js'
+import {
+  getMapSearchFeedback,
+  shouldShowMapSearchFeedback,
+} from '../lib/mapSearchFeedback.js'
 import './Map.css'
 
 const RADAR_RATE_LIMIT_MESSAGE =
@@ -210,6 +213,8 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
   const startWatchRef = useRef(null)
   const handleRadarResultsRef = useRef(null)
   const requestNextRadiusRef = useRef(null)
+  const searchFeedbackPendingRef = useRef(false)
+  const searchRecoveryPendingRef = useRef(false)
   const [query, setQuery] = useState('')
   const [isSearching, setIsSearching] = useState(false)
   const [isSearchFocused, setIsSearchFocused] = useState(false)
@@ -344,11 +349,7 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
   useEffect(() => {
     fallbackRef.current = async (position) => {
       const now = Date.now()
-      if (now - lastFallbackAtRef.current < 6000) {
-        setLocationNotice(RADAR_RATE_LIMIT_MESSAGE)
-        setIsSearching(false)
-        return
-      }
+      if (now - lastFallbackAtRef.current < 6000) return
       lastFallbackAtRef.current = now
       radarSearchIdRef.current = null
       try {
@@ -367,14 +368,22 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         })
         const data = await response.json().catch(() => null)
         if (response.status === 429) {
-          setLocationNotice(RADAR_RATE_LIMIT_MESSAGE)
-          setIsSearching(false)
+          if (searchFeedbackPendingRef.current) {
+            setLocationNotice(RADAR_RATE_LIMIT_MESSAGE)
+            setIsSearching(false)
+          }
+          searchFeedbackPendingRef.current = false
+          searchRecoveryPendingRef.current = false
           return
         }
         if (response.status >= 500) {
-          setLocationNotice('')
-          setRadarFeedback({ status: 'network-error' })
-          setIsSearching(false)
+          if (searchFeedbackPendingRef.current) {
+            setLocationNotice('')
+            setRadarFeedback({ status: 'network-error' })
+            setIsSearching(false)
+            searchFeedbackPendingRef.current = false
+            searchRecoveryPendingRef.current = true
+          }
           return
         }
         if (!response.ok || !Array.isArray(data?.photographers) ||
@@ -392,27 +401,48 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
           ? foundUsers.find((nearbyUser) => nearbyUser.id === selected.id) || null
           : selected)
         radarRadiusRef.current = data.radiusUsed || 200
-        setLocationNotice('')
-        setRadarFeedback(foundUsers.length
-          ? { status: 'success', count: foundUsers.length }
-          : { status: 'no-results' })
+        if (shouldShowMapSearchFeedback({
+          isSearchResult: true,
+          searchPending: searchFeedbackPendingRef.current,
+          recoveryPending: searchRecoveryPendingRef.current,
+        })) {
+          setLocationNotice('')
+          setRadarFeedback(foundUsers.length
+            ? { status: 'success', count: foundUsers.length }
+            : { status: 'no-results' })
+          searchFeedbackPendingRef.current = false
+          searchRecoveryPendingRef.current = false
+        }
         setRadarSearchCompleted(true)
         setIsSearching(false)
       } catch (error) {
-        if (error instanceof TypeError) {
+        if (error instanceof TypeError && searchFeedbackPendingRef.current) {
           setLocationNotice('')
           setRadarFeedback({ status: 'network-error' })
-        } else {
+          setIsSearching(false)
+          searchFeedbackPendingRef.current = false
+          searchRecoveryPendingRef.current = true
+        } else if (searchFeedbackPendingRef.current) {
           setLocationNotice(error.message)
+          setIsSearching(false)
+          searchFeedbackPendingRef.current = false
+          searchRecoveryPendingRef.current = false
         }
-        setIsSearching(false)
       }
     }
 
     requestNextRadiusRef.current = (radius) => {
       if (radius >= 200) {
-        setLocationNotice('')
-        setRadarFeedback({ status: 'no-results' })
+        if (shouldShowMapSearchFeedback({
+          isSearchResult: true,
+          searchPending: searchFeedbackPendingRef.current,
+          recoveryPending: searchRecoveryPendingRef.current,
+        })) {
+          setLocationNotice('')
+          setRadarFeedback({ status: 'no-results' })
+          searchFeedbackPendingRef.current = false
+          searchRecoveryPendingRef.current = false
+        }
         setRadarSearchCompleted(true)
         setIsSearching(false)
         return
@@ -428,12 +458,13 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
       })
     }
 
-    handleRadarResultsRef.current = (data) => {
+    handleRadarResultsRef.current = (data, isSearchResult = true) => {
       if (!data || !Array.isArray(data.creators) ||
           !Array.isArray(data.students) ||
           data.filter !== 'all' ||
           ![50, 100, 200].includes(data.radius)) return
-      if (data.radius === 50 && typeof data.searchId === 'string') {
+      if (isSearchResult && data.radius === 50 &&
+          typeof data.searchId === 'string') {
         radarSearchIdRef.current = data.searchId
       } else if (data.searchId !== radarSearchIdRef.current) {
         return
@@ -448,9 +479,18 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         ? foundUsers.find((nearbyUser) => nearbyUser.id === selected.id) || null
         : selected)
       radarRadiusRef.current = data.radius
+      if (!isSearchResult) return
       if (foundUsers.length) {
-        setLocationNotice('')
-        setRadarFeedback({ status: 'success', count: foundUsers.length })
+        if (shouldShowMapSearchFeedback({
+          isSearchResult: true,
+          searchPending: searchFeedbackPendingRef.current,
+          recoveryPending: searchRecoveryPendingRef.current,
+        })) {
+          setLocationNotice('')
+          setRadarFeedback({ status: 'success', count: foundUsers.length })
+          searchFeedbackPendingRef.current = false
+          searchRecoveryPendingRef.current = false
+        }
         setRadarSearchCompleted(true)
         setIsSearching(false)
       } else {
@@ -483,6 +523,8 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         if (!result?.ok && result?.code !== 'RATE_LIMITED') {
           setLocationNotice(result?.error || 'Could not update your location.')
           setIsSearching(false)
+          searchFeedbackPendingRef.current = false
+          searchRecoveryPendingRef.current = false
           return
         }
         if (radarRadiusRef.current === null) {
@@ -502,6 +544,8 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         locationConsentRef.current = false
         setLocationNotice('Location is not available in this browser. You can continue without radar.')
         setIsSearching(false)
+        searchFeedbackPendingRef.current = false
+        searchRecoveryPendingRef.current = false
         return
       }
 
@@ -529,6 +573,8 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
           socketRef.current?.emit('location:pause')
           setLocationNotice(message)
           setIsSearching(false)
+          searchFeedbackPendingRef.current = false
+          searchRecoveryPendingRef.current = false
         }, {
           enableHighAccuracy: true,
           maximumAge: 0,
@@ -540,6 +586,8 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
           ? `Location could not be started: ${error.message}`
           : 'Location could not be started. You can continue without radar.')
         setIsSearching(false)
+        searchFeedbackPendingRef.current = false
+        searchRecoveryPendingRef.current = false
       }
     }
 
@@ -603,8 +651,10 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         fallbackRef.current?.(positionRef.current)
       }
     })
-    socket.on('radar:results', (data) => handleRadarResultsRef.current?.(data))
-    socket.on('radar:update', (data) => handleRadarResultsRef.current?.(data))
+    socket.on('radar:results', (data) =>
+      handleRadarResultsRef.current?.(data, true))
+    socket.on('radar:update', (data) =>
+      handleRadarResultsRef.current?.(data, false))
     socket.on('availability:expired', () => {
       setAvailabilityNotice('Your Creator availability ended.')
       refreshSessionRef.current().catch((error) => {
@@ -622,6 +672,8 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
         : data?.error || 'Nearby search could not be completed.')
       setRadarSearchCompleted(false)
       setIsSearching(false)
+      searchFeedbackPendingRef.current = false
+      searchRecoveryPendingRef.current = false
     })
 
     function handleVisibilityChange() {
@@ -692,6 +744,8 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
     if (!user?.emailVerified) {
       setLocationNotice('Verify your email to use nearby radar. You can continue browsing.')
       setIsSearching(false)
+      searchFeedbackPendingRef.current = false
+      searchRecoveryPendingRef.current = false
       return
     }
     // Replace any stale error with the location explanation (set before
@@ -705,6 +759,8 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
     setIsSearching(true)
     setRadarFeedback(null)
     setRadarSearchCompleted(false)
+    searchFeedbackPendingRef.current = true
+    searchRecoveryPendingRef.current = false
     if (locationConsentRef.current && positionRef.current) {
       const position = positionRef.current
       radarRadiusRef.current = null

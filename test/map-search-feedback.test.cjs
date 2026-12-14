@@ -69,6 +69,31 @@ test('network failure shows the retryable server message', async () => {
   });
 });
 
+test('only an explicit search or first recovery result may show feedback', async () => {
+  const { shouldShowMapSearchFeedback } = await loadFeedback();
+
+  assert.equal(shouldShowMapSearchFeedback({
+    isSearchResult: false,
+    searchPending: true,
+    recoveryPending: false,
+  }), false);
+  assert.equal(shouldShowMapSearchFeedback({
+    isSearchResult: true,
+    searchPending: true,
+    recoveryPending: false,
+  }), true);
+  assert.equal(shouldShowMapSearchFeedback({
+    isSearchResult: true,
+    searchPending: false,
+    recoveryPending: true,
+  }), true);
+  assert.equal(shouldShowMapSearchFeedback({
+    isSearchResult: true,
+    searchPending: false,
+    recoveryPending: false,
+  }), false);
+});
+
 test('Map disables the search button and clears transient feedback after five seconds', () => {
   const mapSource = fs.readFileSync(
     path.join(__dirname, '..', 'react-client', 'src', 'pages', 'Map.jsx'),
@@ -84,6 +109,8 @@ test('Map disables the search button and clears transient feedback after five se
   assert.match(mapSource, /setTimeout\(\(\) => setRadarFeedback\(null\), 5000\)/);
   assert.match(mapSource, /className="map-search-retry[^"]*"[\s\S]*?onClick=\{findNearbyCreators\}/);
   assert.match(styles, /map-search-feedback-fade 300ms ease 4\.7s forwards/);
+  assert.match(mapSource, /radar:results', \(data\) =>[\s\S]*?current\?\.\(data, true\)/);
+  assert.match(mapSource, /radar:update', \(data\) =>[\s\S]*?current\?\.\(data, false\)/);
 
   // A throttled location update must not cancel the search or surface a
   // rate-limit error; only search-request errors may do that.
@@ -103,4 +130,19 @@ test('Map disables the search button and clears transient feedback after five se
   const searchingIndex = findBody.indexOf('setIsSearching(true)');
   assert.ok(clearIndex > -1 && searchingIndex > clearIndex);
   assert.match(findBody, /setRadarFeedback\(null\)/);
+});
+
+test('fallback cooldown does not overwrite search feedback with a rate-limit notice', () => {
+  const mapSource = fs.readFileSync(
+    path.join(__dirname, '..', 'react-client', 'src', 'pages', 'Map.jsx'),
+    'utf8',
+  );
+  const fallbackStart = mapSource.indexOf('fallbackRef.current = async (position) =>');
+  const cooldownEnd = mapSource.indexOf('lastFallbackAtRef.current = now', fallbackStart);
+
+  assert.ok(fallbackStart > 0 && cooldownEnd > fallbackStart);
+  assert.doesNotMatch(
+    mapSource.slice(fallbackStart, cooldownEnd),
+    /setLocationNotice|setIsSearching/,
+  );
 });

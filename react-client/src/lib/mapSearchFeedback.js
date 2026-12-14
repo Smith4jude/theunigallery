@@ -42,3 +42,12 @@ export function getMapSearchFeedback(feedback) {
 
   return null
 }
+
+export function shouldShowMapSearchFeedback({
+  isSearchResult,
+  searchPending,
+  recoveryPending,
+}) {
+  return isSearchResult === true &&
+    (searchPending === true || recoveryPending === true)
+}

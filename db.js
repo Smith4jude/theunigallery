@@ -1787,6 +1787,220 @@ function ensureCreatorTimedAvailabilitySchema() {
 
 ensureCreatorTimedAvailabilitySchema();
 
+function ensureCommentThreadsSchema() {
+  const migrationName = 'comment_threads_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const commentColumns = new Set(
+    db.pragma('table_info(post_comments)').map((column) => column.name),
+  );
+  const likeTableExists = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'post_comment_likes'
+  `).get();
+  if (applied && commentColumns.has('parent_comment_id') &&
+      commentColumns.has('pinned_at') && likeTableExists) {
+    return;
+  }
+
+  createDatabaseBackup('Comment threads migration');
+  db.transaction(() => {
+    if (!commentColumns.has('parent_comment_id')) {
+      db.exec(`
+        ALTER TABLE post_comments
+        ADD COLUMN parent_comment_id INTEGER
+          REFERENCES post_comments(id) ON DELETE CASCADE
+      `);
+    }
+    if (!commentColumns.has('pinned_at')) {
+      db.exec('ALTER TABLE post_comments ADD COLUMN pinned_at INTEGER');
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS post_comment_likes (
+        comment_id INTEGER NOT NULL REFERENCES post_comments(id) ON DELETE CASCADE,
+        account_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (comment_id, account_id)
+      );
+      CREATE INDEX IF NOT EXISTS post_comments_parent_idx
+        ON post_comments(parent_comment_id, created_at, id);
+      CREATE UNIQUE INDEX IF NOT EXISTS post_comments_one_pinned_idx
+        ON post_comments(post_id) WHERE pinned_at IS NOT NULL;
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Comment threads migration left invalid foreign-key references.');
+  }
+}
+
+ensureCommentThreadsSchema();
+
+function ensurePairingSchema() {
+  const migrationName = 'pairing_tokens_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const postColumns = new Set(
+    db.pragma('table_info(posts)').map((column) => column.name),
+  );
+  const pairingTableExists = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pairing_tokens'
+  `).get();
+  if (applied && postColumns.has('visibility') && pairingTableExists) {
+    return;
+  }
+
+  createDatabaseBackup('Pairing tokens migration');
+  db.transaction(() => {
+    if (!postColumns.has('visibility')) {
+      db.exec(`
+        ALTER TABLE posts
+        ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'
+          CHECK (visibility IN ('public', 'paired'))
+      `);
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS pairing_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        creator_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        student_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        code_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        claimed_at INTEGER,
+        revoked_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS pairing_tokens_creator_idx
+        ON pairing_tokens(creator_user_id, created_at DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS pairing_tokens_one_pending_idx
+        ON pairing_tokens(creator_user_id)
+        WHERE claimed_at IS NULL AND revoked_at IS NULL;
+      CREATE INDEX IF NOT EXISTS pairing_tokens_code_idx
+        ON pairing_tokens(code_hash);
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Pairing tokens migration left invalid foreign-key references.');
+  }
+}
+
+ensurePairingSchema();
+
+function ensurePairingBookingSchema() {
+  const migrationName = 'pairing_booking_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const pairingColumns = new Set(
+    db.pragma('table_info(pairing_tokens)').map((column) => column.name),
+  );
+  if (applied && pairingColumns.has('booking_id')) {
+    return;
+  }
+
+  createDatabaseBackup('Pairing booking migration');
+  db.transaction(() => {
+    if (!pairingColumns.has('booking_id')) {
+      db.exec('ALTER TABLE pairing_tokens ADD COLUMN booking_id INTEGER');
+    }
+    db.exec(`
+      DROP INDEX IF EXISTS pairing_tokens_one_pending_idx;
+      CREATE UNIQUE INDEX IF NOT EXISTS pairing_tokens_one_pending_manual_idx
+        ON pairing_tokens(creator_user_id)
+        WHERE booking_id IS NULL AND claimed_at IS NULL AND revoked_at IS NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS pairing_tokens_one_pending_booking_idx
+        ON pairing_tokens(booking_id)
+        WHERE booking_id IS NOT NULL AND claimed_at IS NULL AND revoked_at IS NULL;
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Pairing booking migration left invalid foreign-key references.');
+  }
+}
+
+ensurePairingBookingSchema();
+
+function ensureBookingPaymentSchema() {
+  const migrationName = 'booking_payment_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const bookingColumns = new Set(
+    db.pragma('table_info(bookings)').map((column) => column.name),
+  );
+  if (applied && bookingColumns.has('payment_status') && bookingColumns.has('paid_at')) {
+    return;
+  }
+
+  createDatabaseBackup('Booking payment migration');
+  db.transaction(() => {
+    if (!bookingColumns.has('payment_status')) {
+      db.exec(`
+        ALTER TABLE bookings
+        ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'unpaid'
+          CHECK (payment_status IN ('unpaid', 'paid'))
+      `);
+    }
+    if (!bookingColumns.has('paid_at')) {
+      db.exec('ALTER TABLE bookings ADD COLUMN paid_at INTEGER');
+    }
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Booking payment migration left invalid foreign-key references.');
+  }
+}
+
+ensureBookingPaymentSchema();
+
+function ensurePeopleYouMayKnowPrefsSchema() {
+  const migrationName = 'people_you_may_know_prefs_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const userColumns = new Set(
+    db.pragma('table_info(users)').map((column) => column.name),
+  );
+  if (applied && userColumns.has('hide_pymk') && userColumns.has('suggest_me')) {
+    return;
+  }
+
+  createDatabaseBackup('People you may know prefs migration');
+  db.transaction(() => {
+    if (!userColumns.has('hide_pymk')) {
+      db.exec('ALTER TABLE users ADD COLUMN hide_pymk INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!userColumns.has('suggest_me')) {
+      db.exec('ALTER TABLE users ADD COLUMN suggest_me INTEGER NOT NULL DEFAULT 1');
+    }
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('People you may know prefs migration left invalid foreign-key references.');
+  }
+}
+
+ensurePeopleYouMayKnowPrefsSchema();
+
 const statements = {
   insertUser: db.prepare(`
     INSERT INTO users (username, email, password_hash, role, spot, phone)
@@ -1795,6 +2009,56 @@ const statements = {
   hasAcceptedFriendship: db.prepare(`
     SELECT 1 FROM friendships
     WHERE user_low_id = ? AND user_high_id = ? AND status = 'accepted'
+  `),
+  updatePeopleYouMayKnowPrefs: db.prepare(`
+    UPDATE users SET hide_pymk = ?, suggest_me = ? WHERE id = ?
+  `),
+  acceptedFriendIds: db.prepare(`
+    SELECT CASE WHEN user_low_id = ? THEN user_high_id ELSE user_low_id END AS other_id
+    FROM friendships
+    WHERE status = 'accepted' AND (user_low_id = ? OR user_high_id = ?)
+  `),
+  pendingPeerIds: db.prepare(`
+    SELECT DISTINCT CASE WHEN user_low_id = ? THEN user_high_id ELSE user_low_id END AS other_id
+    FROM friendships
+    WHERE status = 'pending' AND (user_low_id = ? OR user_high_id = ?)
+  `),
+  hubPeersForCreators: db.prepare(`
+    SELECT client_id AS student_user_id, photographer_id AS creator_user_id FROM bookings
+    WHERE photographer_id IN (SELECT photographer_id FROM bookings WHERE client_id = ?)
+    UNION
+    SELECT student_user_id, creator_user_id FROM pairing_tokens
+    WHERE creator_user_id IN (
+      SELECT creator_user_id FROM pairing_tokens
+      WHERE student_user_id = ? AND claimed_at IS NOT NULL AND revoked_at IS NULL
+    ) AND claimed_at IS NOT NULL AND revoked_at IS NULL
+  `),
+  sharedCreatorIds: db.prepare(`
+    SELECT photographer_id AS creator_user_id FROM bookings
+    WHERE client_id = ?
+      AND photographer_id IN (SELECT photographer_id FROM bookings WHERE client_id = ?)
+    UNION
+    SELECT creator_user_id FROM pairing_tokens
+    WHERE student_user_id = ? AND claimed_at IS NOT NULL AND revoked_at IS NULL
+      AND creator_user_id IN (
+        SELECT creator_user_id FROM pairing_tokens
+        WHERE student_user_id = ? AND claimed_at IS NOT NULL AND revoked_at IS NULL
+      )
+  `),
+  upcomingEventPeers: db.prepare(`
+    SELECT DISTINCT rc.account_id AS student_user_id
+    FROM campus_event_rsvps rv
+    JOIN campus_event_rsvps rc ON rc.event_id = rv.event_id
+    JOIN campus_events e ON e.id = rv.event_id
+    WHERE rv.account_id = ? AND rc.account_id <> ? AND e.starts_at > ?
+  `),
+  sharedUpcomingEvents: db.prepare(`
+    SELECT e.title
+    FROM campus_event_rsvps rv
+    JOIN campus_event_rsvps rc ON rc.event_id = rv.event_id
+    JOIN campus_events e ON e.id = rv.event_id
+    WHERE rv.account_id = ? AND rc.account_id = ? AND e.starts_at > ?
+    ORDER BY e.starts_at ASC LIMIT 2
   `),
   setPersonalMapVisibility: db.prepare(`
     UPDATE profile_identities
@@ -2359,7 +2623,7 @@ const statements = {
   `),
   findById: db.prepare(`
     SELECT id, username, email, email_verified, role, spot, phone, bio, verified, allow_gemini,
-           hourly_rate, accept_bookings, face_match_opt_in,
+           hourly_rate, accept_bookings, face_match_opt_in, hide_pymk, suggest_me,
            (profile_photo <> '') AS has_profile_photo,
            created_at
     FROM users
@@ -2402,6 +2666,7 @@ const statements = {
            u.privacy_policy_accepted_at, u.privacy_policy_version,
            u.terms_accepted_at, u.terms_version,
            u.bio, u.verified, u.allow_gemini, u.face_match_opt_in,
+           u.hide_pymk, u.suggest_me,
            u.hourly_rate, u.accept_bookings,
            (u.profile_photo <> '') AS has_profile_photo, u.created_at,
            i.identity_type AS active_identity_type,
@@ -2539,10 +2804,10 @@ const statements = {
   `),
   insertPost: db.prepare(`
     INSERT INTO posts (
-      owner_id, identity_id, identity_type, photo_filename, caption, preset
+      owner_id, identity_id, identity_type, photo_filename, caption, preset, visibility
     )
     VALUES (
-      @owner_id, @identity_id, @identity_type, @photo_filename, @caption, @preset
+      @owner_id, @identity_id, @identity_type, @photo_filename, @caption, @preset, @visibility
     )
   `),
   getPostInteractionSummary: db.prepare(`
@@ -2589,9 +2854,17 @@ const statements = {
   `),
   listPostComments: db.prepare(`
     SELECT c.id, c.post_id, c.actor_identity_id, c.actor_identity_type,
-           c.body, c.created_at, actor.account_id
+           c.body, c.created_at, c.parent_comment_id, c.pinned_at,
+           actor.account_id, p.owner_id AS post_owner_id,
+           (SELECT COUNT(*) FROM post_comment_likes l
+            WHERE l.comment_id = c.id) AS like_count,
+           EXISTS(
+             SELECT 1 FROM post_comment_likes l
+             WHERE l.comment_id = c.id AND l.account_id = @viewer_id
+           ) AS viewer_liked
     FROM post_comments c
     JOIN profile_identities actor ON actor.id = c.actor_identity_id
+    JOIN posts p ON p.id = c.post_id
     WHERE c.post_id = @post_id
       AND NOT EXISTS (
         SELECT 1 FROM user_blocks b
@@ -2608,13 +2881,14 @@ const statements = {
   `),
   insertPostComment: db.prepare(`
     INSERT INTO post_comments (
-      post_id, actor_identity_id, actor_identity_type, body
+      post_id, actor_identity_id, actor_identity_type, body, parent_comment_id
     )
-    VALUES (@post_id, @identity_id, @identity_type, @body)
+    VALUES (@post_id, @identity_id, @identity_type, @body, @parent_comment_id)
   `),
   findPostComment: db.prepare(`
     SELECT c.id, c.post_id, c.actor_identity_id, c.actor_identity_type,
-           c.body, c.created_at, actor.account_id AS comment_owner_id,
+           c.body, c.created_at, c.parent_comment_id, c.pinned_at,
+           actor.account_id AS comment_owner_id,
            p.owner_id AS post_owner_id, p.caption AS post_caption,
            p.photo_filename, p.removed_at AS post_removed_at
     FROM post_comments c
@@ -2629,6 +2903,26 @@ const statements = {
     )
   `),
   deletePostComment: db.prepare('DELETE FROM post_comments WHERE id = ?'),
+  deletePostCommentReplies: db.prepare(
+    'DELETE FROM post_comments WHERE parent_comment_id = ?',
+  ),
+  insertPostCommentLike: db.prepare(`
+    INSERT OR IGNORE INTO post_comment_likes (comment_id, account_id, created_at)
+    VALUES (?, ?, ?)
+  `),
+  deletePostCommentLike: db.prepare(`
+    DELETE FROM post_comment_likes WHERE comment_id = ? AND account_id = ?
+  `),
+  countPostCommentLikes: db.prepare(`
+    SELECT COUNT(*) AS count FROM post_comment_likes WHERE comment_id = ?
+  `),
+  pinPostComment: db.prepare(`
+    UPDATE post_comments SET pinned_at = ? WHERE id = ?
+  `),
+  unpinPostComments: db.prepare(`
+    UPDATE post_comments SET pinned_at = NULL
+    WHERE post_id = ? AND pinned_at IS NOT NULL
+  `),
   insertCampusEvent: db.prepare(`
     INSERT INTO campus_events (
       owner_id, identity_id, identity_type, title, details, starts_at, venue, created_at
@@ -2863,7 +3157,7 @@ const statements = {
   `),
   deleteChatUpload: db.prepare('DELETE FROM chat_uploads WHERE file_name = ?'),
   findPostById: db.prepare(`
-    SELECT id, owner_id, identity_id, identity_type, photo_filename, caption, preset, created_at,
+    SELECT id, owner_id, identity_id, identity_type, photo_filename, caption, preset, visibility, created_at,
            removed_at, removed_reason, removed_file_purged_at
     FROM posts
     WHERE id = ?
@@ -2883,6 +3177,68 @@ const statements = {
            OR (b.blocker_id = posts.owner_id AND b.blocked_id = ?)
       ))
       AND (? IS NULL OR posts.identity_type = ?)
+      AND (posts.visibility = 'public' OR posts.owner_id = ? OR EXISTS (
+        SELECT 1 FROM pairing_tokens pt
+        WHERE pt.creator_user_id = posts.owner_id AND pt.student_user_id = ?
+          AND pt.claimed_at IS NOT NULL AND pt.revoked_at IS NULL
+      ))
+    ORDER BY created_at DESC, id DESC
+    LIMIT ?
+  `),
+  insertPairingToken: db.prepare(`
+    INSERT INTO pairing_tokens (creator_user_id, student_user_id, booking_id, token_hash, code_hash, created_at, expires_at)
+    VALUES (@creator_user_id, @student_user_id, @booking_id, @token_hash, @code_hash, @created_at, @expires_at)
+  `),
+  revokePendingManualPairings: db.prepare(`
+    UPDATE pairing_tokens SET revoked_at = ?
+    WHERE creator_user_id = ? AND booking_id IS NULL AND claimed_at IS NULL AND revoked_at IS NULL
+  `),
+  revokePendingPairingForBooking: db.prepare(`
+    UPDATE pairing_tokens SET revoked_at = ?
+    WHERE booking_id = ? AND claimed_at IS NULL AND revoked_at IS NULL
+  `),
+  findPairingByBookingId: db.prepare(`
+    SELECT * FROM pairing_tokens
+    WHERE booking_id = ? AND revoked_at IS NULL
+    ORDER BY created_at DESC LIMIT 1
+  `),
+  revokePairing: db.prepare(`
+    UPDATE pairing_tokens SET revoked_at = ?
+    WHERE id = ? AND creator_user_id = ? AND revoked_at IS NULL
+  `),
+  findPairingByTokenHash: db.prepare(
+    'SELECT * FROM pairing_tokens WHERE token_hash = ?',
+  ),
+  findPairingByCodeHash: db.prepare(`
+    SELECT * FROM pairing_tokens
+    WHERE code_hash = ? AND claimed_at IS NULL AND revoked_at IS NULL
+    ORDER BY created_at DESC LIMIT 1
+  `),
+  findPairingById: db.prepare('SELECT * FROM pairing_tokens WHERE id = ?'),
+  findActivePairingForCreator: db.prepare(`
+    SELECT * FROM pairing_tokens
+    WHERE creator_user_id = ? AND revoked_at IS NULL
+    ORDER BY created_at DESC LIMIT 1
+  `),
+  claimPairing: db.prepare(`
+    UPDATE pairing_tokens SET student_user_id = ?, claimed_at = ?
+    WHERE id = ? AND claimed_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+  `),
+  hasClaimedPairing: db.prepare(`
+    SELECT 1 FROM pairing_tokens
+    WHERE creator_user_id = ? AND student_user_id = ?
+      AND claimed_at IS NOT NULL AND revoked_at IS NULL
+    LIMIT 1
+  `),
+  listPairedPosts: db.prepare(`
+    SELECT id, identity_id, identity_type, photo_filename, caption, preset, created_at
+    FROM posts
+    WHERE owner_id = ? AND visibility = 'paired' AND removed_at IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM account_suspensions s
+        WHERE s.user_id = posts.owner_id AND s.status = 'active'
+          AND (s.ends_at IS NULL OR s.ends_at > ?)
+      )
     ORDER BY created_at DESC, id DESC
     LIMIT ?
   `),
@@ -2939,13 +3295,17 @@ const statements = {
   `),
   findBookingById: db.prepare(`
     SELECT id, client_id, photographer_id, event_date, event_time, details,
-           status, completed_at, created_at
+           status, completed_at, created_at, payment_status, paid_at
     FROM bookings
     WHERE id = ?
   `),
+  markBookingPaid: db.prepare(`
+    UPDATE bookings SET payment_status = 'paid', paid_at = @paid_at
+    WHERE id = @id AND client_id = @client_id AND payment_status = 'unpaid'
+  `),
   listBookingsForPhotographer: db.prepare(`
     SELECT b.id, b.client_id, b.photographer_id, b.event_date, b.event_time,
-           b.details, b.status, b.completed_at, b.created_at,
+           b.details, b.status, b.completed_at, b.created_at, b.payment_status, b.paid_at,
            c.spot AS client_spot, c.username AS client_username
     FROM bookings b
     JOIN users c ON c.id = b.client_id
@@ -2955,7 +3315,7 @@ const statements = {
   `),
   listBookingsForClient: db.prepare(`
     SELECT b.id, b.client_id, b.photographer_id, b.event_date, b.event_time,
-           b.details, b.status, b.completed_at, b.created_at,
+           b.details, b.status, b.completed_at, b.created_at, b.payment_status, b.paid_at,
            COALESCE(cp.business_name, p.spot) AS photographer_spot,
            p.username AS photographer_username
     FROM bookings b
@@ -3366,6 +3726,8 @@ function findSession(sessionId, now = Date.now()) {
       bio: row.bio,
       verified: row.verified === 1,
       allowGemini: row.allow_gemini === 1,
+      hidePeopleYouMayKnow: row.hide_pymk === 1,
+      suggestMe: row.suggest_me !== 0,
       faceMatchOptIn: row.face_match_opt_in === 1,
       hourly_rate: row.hourly_rate,
       accept_bookings: row.accept_bookings,
@@ -3842,6 +4204,86 @@ function areUsersBlocked(firstId, secondId) {
     secondId,
     firstId,
   ));
+}
+
+function listPeopleYouMayKnow(viewerUserId, now = Date.now()) {
+  if (!Number.isSafeInteger(viewerUserId) || viewerUserId <= 0) return [];
+  const friendIds = statements.acceptedFriendIds
+    .all(viewerUserId, viewerUserId, viewerUserId)
+    .map((row) => row.other_id);
+  const friendSet = new Set(friendIds);
+  const pendingSet = new Set(
+    statements.pendingPeerIds
+      .all(viewerUserId, viewerUserId, viewerUserId)
+      .map((row) => row.other_id),
+  );
+  const mutualByCandidate = new Map();
+  for (const friendId of friendIds) {
+    const friendsOfFriend = statements.acceptedFriendIds
+      .all(friendId, friendId, friendId)
+      .map((row) => row.other_id);
+    for (const candidateId of friendsOfFriend) {
+      if (candidateId === viewerUserId) continue;
+      mutualByCandidate.set(candidateId, (mutualByCandidate.get(candidateId) || 0) + 1);
+    }
+  }
+  const candidateIds = new Set([
+    ...mutualByCandidate.keys(),
+    ...statements.hubPeersForCreators
+      .all(viewerUserId, viewerUserId)
+      .map((row) => row.student_user_id),
+    ...statements.upcomingEventPeers
+      .all(viewerUserId, viewerUserId, now)
+      .map((row) => row.student_user_id),
+  ]);
+  const results = [];
+  for (const candidateId of candidateIds) {
+    if (candidateId === viewerUserId || friendSet.has(candidateId) ||
+        pendingSet.has(candidateId)) {
+      continue;
+    }
+    if (areUsersBlocked(viewerUserId, candidateId)) continue;
+    const account = findById(candidateId);
+    if (!account || account.role === 'admin' || account.suggest_me === 0 ||
+        account.email_verified !== 1 || isAccountSuspended(candidateId, now)) {
+      continue;
+    }
+    const mutualFriends = mutualByCandidate.get(candidateId) || 0;
+    const sharedCreatorIds = statements.sharedCreatorIds
+      .all(viewerUserId, candidateId, viewerUserId, candidateId)
+      .map((row) => row.creator_user_id);
+    const sharedEvents = statements.sharedUpcomingEvents
+      .all(viewerUserId, candidateId, now)
+      .map((row) => row.title);
+    // Creator hubs only boost ranking; they never surface someone on
+    // their own and creator names are never exposed to the viewer.
+    const eligible = mutualFriends >= 2 ||
+      sharedEvents.length >= 1 ||
+      (sharedCreatorIds.length >= 1 && mutualFriends >= 1);
+    if (!eligible) continue;
+    results.push({
+      userId: candidateId,
+      mutualFriends,
+      sharedCreatorCount: sharedCreatorIds.length,
+      sharedEvents,
+      score: mutualFriends * 2 + sharedCreatorIds.length * 3 + sharedEvents.length * 2,
+    });
+  }
+  return results
+    .sort((left, right) => right.score - left.score || left.userId - right.userId)
+    .slice(0, 12);
+}
+
+function updatePeopleYouMayKnowPrefs(userId, { hidePeopleYouMayKnow, suggestMe } = {}) {
+  const current = findById(userId);
+  if (!current) return 0;
+  const hide = hidePeopleYouMayKnow === undefined
+    ? current.hide_pymk === 1
+    : Boolean(hidePeopleYouMayKnow);
+  const suggest = suggestMe === undefined
+    ? current.suggest_me !== 0
+    : Boolean(suggestMe);
+  return statements.updatePeopleYouMayKnowPrefs.run(hide ? 1 : 0, suggest ? 1 : 0, userId).changes;
 }
 
 function hasAcceptedFriendship(firstId, secondId) {
@@ -4431,6 +4873,7 @@ function insertPost(post) {
   return statements.insertPost.run({
     ...post,
     preset: typeof post.preset === 'string' ? post.preset : '',
+    visibility: post.visibility === 'paired' ? 'paired' : 'public',
   }).lastInsertRowid;
 }
 
@@ -4470,7 +4913,11 @@ function listPostComments(postId, viewerId, now = Date.now()) {
 }
 
 function insertPostComment(comment) {
-  return Number(statements.insertPostComment.run(comment).lastInsertRowid);
+  const { parent_comment_id, ...rest } = comment
+  return Number(
+    statements.insertPostComment.run({ ...rest, parent_comment_id: parent_comment_id ?? null })
+      .lastInsertRowid,
+  )
 }
 
 function findPostComment(id) {
@@ -4483,6 +4930,37 @@ function deletePostCommentForAccount(id, accountId) {
 
 function deletePostComment(id) {
   return statements.deletePostComment.run(id).changes;
+}
+
+function deletePostCommentThread(id) {
+  return db.transaction(() => {
+    statements.deletePostCommentReplies.run(id);
+    return statements.deletePostComment.run(id).changes;
+  })();
+}
+
+function deletePost(id, actorId) {
+  return db.prepare(`DELETE FROM posts WHERE id = ? AND owner_id = ?`).run(id, actorId).changes;
+}
+
+function setPostCommentLike(commentId, accountId, liked) {
+  return liked
+    ? statements.insertPostCommentLike.run(commentId, accountId, Date.now()).changes
+    : statements.deletePostCommentLike.run(commentId, accountId).changes;
+}
+
+function countPostCommentLikes(commentId) {
+  return statements.countPostCommentLikes.get(commentId)?.count || 0;
+}
+
+function pinPostComment(postId, commentId, pinned) {
+  return db.transaction(() => {
+    if (pinned) {
+      statements.unpinPostComments.run(postId);
+      return statements.pinPostComment.run(Date.now(), commentId).changes;
+    }
+    return statements.pinPostComment.run(null, commentId).changes;
+  })();
 }
 
 function insertCampusEvent(event) {
@@ -4564,8 +5042,73 @@ function listPosts(limit = 50, now = Date.now(), viewerUserId = null, identityTy
     viewerUserId,
     identityType,
     identityType,
+    viewerUserId,
+    viewerUserId,
     limit,
   );
+}
+
+function createPairingToken({
+  creatorUserId,
+  studentUserId = null,
+  bookingId = null,
+  tokenHash,
+  codeHash,
+  createdAt,
+  expiresAt,
+}) {
+  return db.transaction(() => {
+    if (bookingId) {
+      statements.revokePendingPairingForBooking.run(createdAt, bookingId);
+    } else {
+      statements.revokePendingManualPairings.run(createdAt, creatorUserId);
+    }
+    return statements.insertPairingToken.run({
+      creator_user_id: creatorUserId,
+      student_user_id: studentUserId,
+      booking_id: bookingId,
+      token_hash: tokenHash,
+      code_hash: codeHash,
+      created_at: createdAt,
+      expires_at: expiresAt,
+    }).lastInsertRowid;
+  })();
+}
+
+function findPairingByBookingId(bookingId) {
+  return statements.findPairingByBookingId.get(bookingId);
+}
+
+function revokePairingForCreator(pairingId, creatorUserId, now = Date.now()) {
+  return statements.revokePairing.run(now, pairingId, creatorUserId).changes;
+}
+
+function findPairingByTokenHash(tokenHash) {
+  return statements.findPairingByTokenHash.get(tokenHash);
+}
+
+function findPairingByCodeHash(codeHash) {
+  return statements.findPairingByCodeHash.get(codeHash);
+}
+
+function findPairingById(id) {
+  return statements.findPairingById.get(id);
+}
+
+function findActivePairingForCreator(creatorUserId) {
+  return statements.findActivePairingForCreator.get(creatorUserId);
+}
+
+function claimPairing(id, studentUserId, now = Date.now()) {
+  return statements.claimPairing.run(studentUserId, now, id, now).changes;
+}
+
+function hasClaimedPairing(creatorUserId, studentUserId) {
+  return Boolean(statements.hasClaimedPairing.get(creatorUserId, studentUserId));
+}
+
+function listPairedPosts(creatorUserId, limit = 50, now = Date.now()) {
+  return statements.listPairedPosts.all(creatorUserId, now, limit);
 }
 
 function listPostsForIdentity(identityId, limit = 50, now = Date.now()) {
@@ -4587,6 +5130,10 @@ function insertBooking(booking) {
 
 function findBookingById(id) {
   return statements.findBookingById.get(id);
+}
+
+function markBookingPaid(id, clientId, paidAt = Date.now()) {
+  return statements.markBookingPaid.run({ id, client_id: clientId, paid_at: paidAt }).changes;
 }
 
 function listBookingsForPhotographer(photographerId) {
@@ -4802,6 +5349,8 @@ module.exports = {
   listBlockedUsers,
   areUsersBlocked,
   hasAcceptedFriendship,
+  listPeopleYouMayKnow,
+  updatePeopleYouMayKnowPrefs,
   hasAcceptedBookingBetween,
   hasFutureAcceptedBooking,
   listOwnedFilesForAccount,
@@ -4858,6 +5407,16 @@ module.exports = {
   setCreatorProfilePhoto,
   getProfilePhoto,
   insertPost,
+  createPairingToken,
+  findPairingByBookingId,
+  revokePairingForCreator,
+  findPairingByTokenHash,
+  findPairingByCodeHash,
+  findPairingById,
+  findActivePairingForCreator,
+  claimPairing,
+  hasClaimedPairing,
+  listPairedPosts,
   setPersonalMapVisibility,
   getPostInteractionSummary,
   setPostLike,
@@ -4866,6 +5425,10 @@ module.exports = {
   findPostComment,
   deletePostCommentForAccount,
   deletePostComment,
+  deletePostCommentThread,
+  setPostCommentLike,
+  countPostCommentLikes,
+  pinPostComment,
   insertCampusEvent,
   findCampusEvent,
   listCampusEvents,
@@ -4899,6 +5462,7 @@ module.exports = {
   countPostsForIdentity,
   getProfilePostCounts,
   insertBooking,
+  markBookingPaid,
   findBookingById,
   listBookingsForPhotographer,
   listBookingsForClient,

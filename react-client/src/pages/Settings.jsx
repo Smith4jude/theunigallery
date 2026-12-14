@@ -1,11 +1,19 @@
 import { useEffect, useState } from 'react'
+import QRCode from 'qrcode'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import Brand from '../components/Brand.jsx'
 import SocialIcon from '../components/SocialIcon.jsx'
 import { getErrorMessage, requestJson } from '../lib/api.js'
 import { useAuth } from '../context/useAuth.js'
 import Avatar from '../components/Avatar.jsx'
+import BecomeCreatorSheet from '../components/BecomeCreatorSheet.jsx'
+import {
+  applyThemePreference,
+  getStoredThemePreference,
+  THEME_PREFERENCES,
+} from '../lib/theme.js'
 import FaceMatchConsentDialog from '../components/FaceMatchConsentDialog.jsx'
+import LogoutConfirmDialog from '../components/LogoutConfirmDialog.jsx'
 import ModalDialog from '../components/ModalDialog.jsx'
 import {
   completeGoogleAuthorization,
@@ -26,6 +34,12 @@ const NOTIFICATION_ITEMS = [
   ['likes', 'Likes'],
   ['comments', 'Comments'],
 ]
+
+const THEME_LABELS = {
+  dark: 'Dark',
+  light: 'White',
+  system: 'System',
+}
 
 const MESSAGE_POLICIES = [
   ['everyone', 'Everyone'],
@@ -52,6 +66,13 @@ export default function Settings() {
   const viewParam = searchParams.get('section')
   const view = Object.hasOwn(VIEW_TITLES, viewParam) ? viewParam : 'account'
   const creatorActive = user?.activeIdentity?.type === 'creator'
+  const visibilityLabel = creatorActive
+    ? (user?.creatorProfile?.available ? 'Creators Available' : 'Hidden')
+    : (user?.personalSharingMode === 'friends' ? 'Friends' : 'Hidden')
+  const hasCreatorProfile = user?.creatorProfileExists === true || creatorActive
+  const hasLegacyCreatorData = !hasCreatorProfile &&
+    user?.role === 'client' &&
+    Boolean(user?.acceptBookings || user?.verified)
   const [settings, setSettings] = useState(null)
   const [settingsError, setSettingsError] = useState('')
   const [settingsAttempt, setSettingsAttempt] = useState(0)
@@ -64,13 +85,31 @@ export default function Settings() {
   const [googleActionError, setGoogleActionError] = useState('')
   const [googleActionBusy, setGoogleActionBusy] = useState(false)
   const [googleReauthPassword, setGoogleReauthPassword] = useState('')
+  const [isGoogleDialogOpen, setIsGoogleDialogOpen] = useState(false)
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmNewPassword, setConfirmNewPassword] = useState('')
   const [deletePassword, setDeletePassword] = useState('')
   const [deleteConfirmation, setDeleteConfirmation] = useState('')
+  const [isBecomeCreatorSheetOpen, setIsBecomeCreatorSheetOpen] = useState(false)
+  const [themePreference, setThemePreference] = useState(() =>
+    getStoredThemePreference())
+  const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false)
+  const [pairing, setPairing] = useState(null)
+  const [pairingCode, setPairingCode] = useState('')
+  const [pairingQrUrl, setPairingQrUrl] = useState('')
+  const [pairingBusy, setPairingBusy] = useState(false)
   const [isFaceConsentOpen, setIsFaceConsentOpen] = useState(false)
   const [faceConfirmAction, setFaceConfirmAction] = useState(null)
+
+  useEffect(() => {
+    if (!creatorActive) return undefined
+    let active = true
+    requestJson('/api/settings/pairing')
+      .then((data) => { if (active) setPairing(data.pairing || null) })
+      .catch(() => { if (active) setPairing(null) })
+    return () => { active = false }
+  }, [creatorActive])
 
   useEffect(() => {
     let active = true
@@ -153,6 +192,101 @@ export default function Settings() {
       setActionNotice(available ? 'Map visibility is on.' : 'Map visibility is off.')
     } catch (error) {
       setActionError(getErrorMessage(error, 'Could not update map visibility.'))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function generatePairing() {
+    setActionError('')
+    setActionNotice('')
+    setPairingBusy(true)
+    try {
+      const data = await requestJson('/api/settings/pairing', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+      setPairing({
+        id: data.pairingId,
+        status: 'waiting',
+        claimedByName: null,
+        expiresAt: data.expiresAt,
+        createdAt: Date.now(),
+      })
+      setPairingCode(data.code || '')
+      try {
+        setPairingQrUrl(await QRCode.toDataURL(
+          `${window.location.origin}/pair/${data.token}`,
+          { width: 240, margin: 1 },
+        ))
+      } catch {
+        setPairingQrUrl('')
+      }
+      setActionNotice('QR pairing created. Show it to your student — it expires in 24 hours.')
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not create QR pairing.'))
+    } finally {
+      setPairingBusy(false)
+    }
+  }
+
+  async function revokePairing() {
+    setActionError('')
+    setActionNotice('')
+    setPairingBusy(true)
+    try {
+      await requestJson('/api/settings/pairing/revoke', {
+        method: 'POST',
+        body: JSON.stringify({ pairingId: pairing?.id }),
+      })
+      setPairing(null)
+      setPairingCode('')
+      setPairingQrUrl('')
+      setActionNotice('QR pairing cancelled.')
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not cancel QR pairing.'))
+    } finally {
+      setPairingBusy(false)
+    }
+  }
+
+  async function updatePeopleYouMayKnow(next) {
+    setActionError('')
+    setActionNotice('')
+    setPendingAction('people-you-may-know')
+    try {
+      await requestJson('/api/settings/people-you-may-know', {
+        method: 'POST',
+        body: JSON.stringify(next),
+      })
+      setSettings((current) => (current ? { ...current, ...next } : current))
+      const session = await refreshSession()
+      if (!session.authenticated) throw new Error('Could not refresh your settings.')
+      setActionNotice('People you may know settings saved.')
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not update People you may know settings.'))
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function updateGeminiMatching() {
+    const allowGeminiPhotoMatching = user?.allowGemini !== true
+    setActionError('')
+    setActionNotice('')
+    setPendingAction('gemini-matching')
+    try {
+      await requestJson('/api/settings/gemini-matching', {
+        method: 'POST',
+        body: JSON.stringify({ allowGeminiPhotoMatching }),
+      })
+      const session = await refreshSession()
+      if (!session.authenticated) throw new Error('Could not refresh your settings.')
+      setActionNotice(allowGeminiPhotoMatching
+        ? 'Gemini photo matching is on. Clients can search your gallery with Find My Photos.'
+        : 'Gemini photo matching is off. Clients can no longer search your gallery.')
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not update Gemini photo matching.'))
     } finally {
       setPendingAction('')
     }
@@ -335,6 +469,19 @@ export default function Settings() {
     }
   }
 
+  function openGoogleDialog() {
+    setGoogleActionError('')
+    setGoogleReauthPassword('')
+    setIsGoogleDialogOpen(true)
+  }
+
+  function closeGoogleDialog() {
+    if (googleActionBusy) return
+    setIsGoogleDialogOpen(false)
+    setGoogleReauthPassword('')
+    setGoogleActionError('')
+  }
+
   async function linkGoogleAccount() {
     setGoogleActionError('')
     setGoogleActionBusy(true)
@@ -349,6 +496,7 @@ export default function Settings() {
       setGoogleReauthPassword('')
       setSettings((current) => ({ ...current, googleLinked: true }))
       setActionNotice('Google account linked.')
+      setIsGoogleDialogOpen(false)
     } catch (error) {
       setGoogleActionError(getErrorMessage(error, 'Could not link Google.'))
     } finally {
@@ -372,6 +520,7 @@ export default function Settings() {
       setGoogleReauthPassword('')
       setSettings((current) => ({ ...current, googleLinked: false }))
       setActionNotice('Google account unlinked.')
+      setIsGoogleDialogOpen(false)
     } catch (error) {
       setGoogleActionError(getErrorMessage(error, 'Could not unlink Google.'))
     } finally {
@@ -399,6 +548,7 @@ export default function Settings() {
       setSettings((current) => ({ ...current, passwordLoginEnabled: true }))
       await refreshSession()
       setActionNotice('Password set. Other sessions were signed out.')
+      setIsGoogleDialogOpen(false)
     } catch (error) {
       setGoogleActionError(getErrorMessage(error, 'Could not set your password.'))
     } finally {
@@ -449,8 +599,10 @@ export default function Settings() {
     try {
       await logout()
       navigate('/login', { replace: true })
+      return true
     } catch (error) {
       setActionError(getErrorMessage(error, 'Could not log out.'))
+      return false
     } finally {
       setPendingAction('')
     }
@@ -465,9 +617,9 @@ export default function Settings() {
       <div className="settings-shell">
         <header className="settings-header">
           <button
-            aria-label={view === 'account' ? 'Back to home' : 'Back to settings'}
+            aria-label={view === 'account' ? 'Back to profile' : 'Back to settings'}
             className="settings-header__back settings-header__back--label"
-            onClick={() => view === 'account' ? navigate('/home') : openSection('account')}
+            onClick={() => view === 'account' ? navigate('/home', { state: { openProfile: true } }) : openSection('account')}
             type="button"
           >
             {'‹ Back'}
@@ -570,19 +722,12 @@ export default function Settings() {
 
                 <section className="settings-card" aria-labelledby="settings-linked-title">
                   <p className="settings-card__eyebrow" id="settings-linked-title">LINKED ACCOUNTS</p>
-                  {settings.passwordLoginEnabled && (
-                    <label className="settings-google-reauth">
-                      Confirm your password before changing linked accounts
-                      <input
-                        autoComplete="current-password"
-                        disabled={googleActionBusy}
-                        onChange={(event) => setGoogleReauthPassword(event.target.value)}
-                        type="password"
-                        value={googleReauthPassword}
-                      />
-                    </label>
-                  )}
-                  <div className="settings-provider-row">
+                  <button
+                    aria-haspopup="dialog"
+                    className="settings-provider-row"
+                    onClick={openGoogleDialog}
+                    type="button"
+                  >
                     <span className="settings-provider-icon" aria-hidden="true">
                       <SocialIcon provider="google" />
                     </span>
@@ -594,92 +739,45 @@ export default function Settings() {
                           : 'Linked · set a password to enable unlinking'
                         : 'Not linked'}
                     </span>
-                    {settings.googleLinked
-                      ? settings.passwordLoginEnabled && (
-                        <button
-                          aria-label="Unlink Google account"
-                          disabled={googleActionBusy ||
-                            (settings.passwordLoginEnabled && !googleReauthPassword)}
-                          onClick={() => void unlinkGoogleAccount()}
-                          type="button"
-                        >
-                          Unlink
-                        </button>
-                      )
-                      : (
-                        <button
-                          aria-label="Link Google account"
-                          disabled={googleActionBusy ||
-                            (settings.passwordLoginEnabled && !googleReauthPassword)}
-                          onClick={() => void linkGoogleAccount()}
-                          type="button"
-                        >
-                          {googleActionBusy ? 'Wait…' : 'Link'}
-                        </button>
-                      )}
-                    {settings.googleLinked && !settings.passwordLoginEnabled && (
-                      <form
-                        className="settings-form"
-                        onSubmit={(submitEvent) => void setPasswordWithGoogle(submitEvent)}
-                      >
-                        <p className="settings-help">
-                          Confirm with Google, then choose a password for this account.
-                          Other sessions will be signed out.
-                        </p>
-                        <label>
-                          <span>New password</span>
-                          <input
-                            autoComplete="new-password"
-                            maxLength={128}
-                            minLength={8}
-                            onChange={(event) => setNewPassword(event.target.value)}
-                            required
-                            type="password"
-                            value={newPassword}
-                          />
-                        </label>
-                        <label>
-                          <span>Confirm new password</span>
-                          <input
-                            autoComplete="new-password"
-                            maxLength={128}
-                            minLength={8}
-                            onChange={(event) => setConfirmNewPassword(event.target.value)}
-                            required
-                            type="password"
-                            value={confirmNewPassword}
-                          />
-                        </label>
-                        <button
-                          className="settings-pill"
-                          disabled={googleActionBusy}
-                          type="submit"
-                        >
-                          {googleActionBusy ? 'CONFIRMING…' : 'CONFIRM WITH GOOGLE AND SET PASSWORD'}
-                        </button>
-                      </form>
-                    )}
-                  </div>
-                  {googleActionError && (
-                    <div className="settings-google-error">
-                      <p role="alert">{googleActionError}</p>
-                      {!settings.googleLinked && (
-                        <button
-                          className="settings-pill"
-                          disabled={googleActionBusy ||
-                            (settings.passwordLoginEnabled && !googleReauthPassword)}
-                          onClick={() => void linkGoogleAccount()}
-                          type="button"
-                        >
-                          Retry Google link
-                        </button>
-                      )}
-                    </div>
-                  )}
+                    <span className="settings-provider-chevron" aria-hidden="true">
+                      ›
+                    </span>
+                  </button>
                 </section>
 
                 <section className="settings-card" aria-labelledby="settings-profile-title">
                   <p className="settings-card__eyebrow" id="settings-profile-title">PROFILE</p>
+                  {!hasCreatorProfile ? (
+                    <SettingsRow
+                      detail="Portfolio, bookings and a custom map pin"
+                      action={(
+                        <button
+                          className="settings-link-pill"
+                          onClick={() => setIsBecomeCreatorSheetOpen(true)}
+                          type="button"
+                        >
+                          Set up
+                        </button>
+                      )}
+                    >
+                      {hasLegacyCreatorData ? 'Finish creator setup' : 'Become a Creator'}
+                    </SettingsRow>
+                  ) : (
+                    <SettingsRow
+                      detail="Business name, category, prices and portfolio"
+                      action={(
+                        <button
+                          className="settings-link-pill"
+                          onClick={() => navigate('/creator-setup')}
+                          type="button"
+                        >
+                          Edit
+                        </button>
+                      )}
+                    >
+                      Edit Creator Profile
+                    </SettingsRow>
+                  )}
                   {user?.creatorProfileExists && (
                     <SettingsRow
                       detail="Choose which profile is active"
@@ -702,11 +800,41 @@ export default function Settings() {
                   <button
                     className="settings-row-button settings-row-button--danger"
                     disabled={pendingAction === 'logout'}
-                    onClick={() => void handleLogout()}
+                    onClick={() => setIsLogoutConfirmOpen(true)}
                     type="button"
                   >
-                    {pendingAction === 'logout' ? 'LOGGING OUT…' : 'LOG OUT'}
+                    {pendingAction === 'logout' ? 'Logging out…' : 'Log out'}
                   </button>
+                </section>
+
+                <section className="settings-card" aria-labelledby="settings-saved-title">
+                  <p className="settings-card__eyebrow" id="settings-saved-title">SAVED / BOOKMARKED</p>
+                  <p className="settings-help">
+                    No saved posts yet. Saved posts, events and galleries will appear here.
+                  </p>
+                </section>
+
+                <section className="settings-card" aria-labelledby="settings-appearance-title">
+                  <p className="settings-card__eyebrow" id="settings-appearance-title">APPEARANCE</p>
+                  <SettingsRow detail="Dark is the classic look. White is bright and clean. System follows your phone.">
+                    Theme
+                  </SettingsRow>
+                  <div className="settings-theme-options" role="group" aria-label="Theme">
+                    {THEME_PREFERENCES.map((preference) => (
+                      <button
+                        aria-pressed={themePreference === preference}
+                        className={themePreference === preference ? 'is-active' : ''}
+                        key={preference}
+                        onClick={() => {
+                          setThemePreference(preference)
+                          applyThemePreference(preference)
+                        }}
+                        type="button"
+                      >
+                        {THEME_LABELS[preference]}
+                      </button>
+                    ))}
+                  </div>
                 </section>
 
                 <nav className="settings-card settings-section-nav" aria-label="Settings sections">
@@ -725,6 +853,66 @@ export default function Settings() {
 
             {view === 'privacy' && (
               <>
+                <section className="settings-card" aria-labelledby="settings-radar-title">
+                  <p className="settings-card__eyebrow" id="settings-radar-title">RADAR & LOCATION DEFAULTS</p>
+                  <SettingsRow
+                    detail={`Current visibility: ${visibilityLabel}. People only ever see which ring you're in — 50 m, 100 m or 200 m — never your exact location.`}
+                    action={(
+                      <button
+                        className="settings-link-pill"
+                        onClick={() => navigate('/home', { state: { openProfile: true } })}
+                        type="button"
+                      >
+                        Map sharing
+                      </button>
+                    )}
+                  >
+                    Radar & location defaults
+                  </SettingsRow>
+                </section>
+
+                <section className="settings-card" aria-labelledby="settings-pymk-title">
+                  <p className="settings-card__eyebrow" id="settings-pymk-title">PEOPLE YOU MAY KNOW</p>
+                  <SettingsRow
+                    detail="When off, the People you may know rail is hidden from your Discover."
+                    action={(
+                      <button
+                        aria-label={`Show people you may know ${settings.hidePeopleYouMayKnow === true ? 'off' : 'on'}`}
+                        aria-pressed={settings.hidePeopleYouMayKnow !== true}
+                        className={`settings-switch${settings.hidePeopleYouMayKnow === true ? '' : ' is-on'}`}
+                        disabled={pendingAction === 'people-you-may-know'}
+                        onClick={() => void updatePeopleYouMayKnow({
+                          hidePeopleYouMayKnow: settings.hidePeopleYouMayKnow !== true,
+                        })}
+                        type="button"
+                      >
+                        <span />
+                      </button>
+                    )}
+                  >
+                    Show people you may know
+                  </SettingsRow>
+                  <SettingsRow
+                    detail="When off, other students will not see you in their People you may know. Your location, friends, and bookings stay private either way."
+                    action={(
+                      <button
+                        aria-label={`Suggest me to others ${settings.suggestMe === false ? 'off' : 'on'}`}
+                        aria-pressed={settings.suggestMe !== false}
+                        className={`settings-switch${settings.suggestMe === false ? '' : ' is-on'}`}
+                        disabled={pendingAction === 'people-you-may-know'}
+                        onClick={() => void updatePeopleYouMayKnow({
+                          suggestMe: settings.suggestMe === false,
+                        })}
+                        type="button"
+                      >
+                        <span />
+                      </button>
+                    )}
+                  >
+                    Suggest me to others
+                  </SettingsRow>
+                </section>
+
                 {creatorActive && (
                   <section className="settings-card" aria-labelledby="settings-creator-visibility">
                     <p className="settings-card__eyebrow" id="settings-creator-visibility">CREATOR VISIBILITY</p>
@@ -747,6 +935,23 @@ export default function Settings() {
                     >
                       Show me on the map
                     </SettingsRow>
+                    <SettingsRow
+                      detail="Clients can search your public gallery with Find My Photos. Your photos are sent to Google's Gemini service for matching."
+                      action={(
+                        <button
+                          aria-label={`Gemini photo matching ${user?.allowGemini ? 'on' : 'off'}`}
+                          aria-pressed={user?.allowGemini === true}
+                          className={`settings-switch${user?.allowGemini ? ' is-on' : ''}`}
+                          disabled={pendingAction === 'gemini-matching'}
+                          onClick={() => void updateGeminiMatching()}
+                          type="button"
+                        >
+                          <span />
+                        </button>
+                      )}
+                    >
+                      Gemini photo matching
+                    </SettingsRow>
                     <div className="settings-field">
                       <label htmlFor="settings-message-policy">Who can message me</label>
                       <select
@@ -762,6 +967,82 @@ export default function Settings() {
                       </select>
                       <span className="settings-help">This applies to messages sent to your Creator identity.</span>
                     </div>
+                  </section>
+                )}
+
+                {creatorActive && (
+                  <section className="settings-card" aria-labelledby="settings-pairing-title">
+                    <p className="settings-card__eyebrow" id="settings-pairing-title">QR STUDENT PAIRING</p>
+                    <p className="settings-help">
+                      Show a student your QR code (or give them the 6-digit code). When they
+                      connect, only that student can see photos you share as "Only my paired
+                      student". The QR expires in 24 hours.
+                    </p>
+                    {pairing?.status === 'claimed' ? (
+                      <>
+                        <p className="settings-help">
+                          Paired with <strong>{pairing.claimedByName || 'a student'}</strong>.
+                          Only this student can see your paired photos.
+                        </p>
+                        <button
+                          className="settings-outline-button settings-outline-button--danger"
+                          disabled={pairingBusy}
+                          onClick={() => void revokePairing()}
+                          type="button"
+                        >
+                          {pairingBusy ? 'Cancelling…' : 'Cancel pairing'}
+                        </button>
+                      </>
+                    ) : pairingQrUrl ? (
+                      <>
+                        <img
+                          alt="QR code for student pairing"
+                          className="settings-pairing__qr"
+                          src={pairingQrUrl}
+                        />
+                        {pairingCode && (
+                          <p className="settings-pairing__code">{pairingCode}</p>
+                        )}
+                        <p className="settings-help">
+                          Ask the student to scan this QR code or enter the code above.
+                          {pairing?.expiresAt
+                            ? ` Expires ${new Date(pairing.expiresAt).toLocaleString()}.`
+                            : ''}
+                        </p>
+                        <button
+                          className="settings-outline-button settings-outline-button--danger"
+                          disabled={pairingBusy}
+                          onClick={() => void revokePairing()}
+                          type="button"
+                        >
+                          {pairingBusy ? 'Cancelling…' : 'Cancel QR code'}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        {pairing && (
+                          <p className="settings-help">
+                            {pairing.bookingId && pairing.studentName
+                              ? `Generated for your booking with ${pairing.studentName}. `
+                              : ''}
+                            You have a QR code waiting for a student. Generate a new one to
+                            show it again — the old one stops working.
+                          </p>
+                        )}
+                        <button
+                          className="settings-pill"
+                          disabled={pairingBusy}
+                          onClick={() => void generatePairing()}
+                          type="button"
+                        >
+                          {pairingBusy
+                            ? 'Creating…'
+                            : pairing
+                              ? 'Generate new QR code'
+                              : 'Generate QR code'}
+                        </button>
+                      </>
+                    )}
                   </section>
                 )}
 
@@ -797,7 +1078,7 @@ export default function Settings() {
                     onClick={() => setFaceConfirmAction('delete')}
                     type="button"
                   >
-                    {pendingAction === 'face-data' ? 'DELETING…' : 'DELETE MY FACE DATA'}
+                    {pendingAction === 'face-data' ? 'Deleting…' : 'Delete my face data'}
                   </button>
                 </section>
 
@@ -1022,6 +1303,148 @@ export default function Settings() {
           <Brand compact />
         </footer>
       </div>
+      {isBecomeCreatorSheetOpen && !hasCreatorProfile && (
+        <BecomeCreatorSheet
+          hasLegacyCreatorData={hasLegacyCreatorData}
+          onClose={() => setIsBecomeCreatorSheetOpen(false)}
+          onContinue={() => {
+            setIsBecomeCreatorSheetOpen(false)
+            navigate('/creator-setup')
+          }}
+        />
+      )}
+      {isGoogleDialogOpen && (
+        <ModalDialog
+          busy={googleActionBusy}
+          describedBy="google-dialog-body"
+          labelledBy="google-dialog-title"
+          onClose={closeGoogleDialog}
+        >
+          <h2 className="modal-dialog__title" id="google-dialog-title">
+            Google account
+          </h2>
+          <div className="modal-dialog__body" id="google-dialog-body">
+            <p>
+              {settings.googleLinked
+                ? settings.passwordLoginEnabled
+                  ? 'Your Google account is linked. Confirm your password to unlink it.'
+                  : 'Your Google account is linked. Set a password to enable unlinking.'
+                : 'Link your Google account to sign in with Google.'}
+            </p>
+            {settings.passwordLoginEnabled && (
+              <label className="settings-google-reauth">
+                Confirm your password before changing linked accounts
+                <input
+                  autoComplete="current-password"
+                  disabled={googleActionBusy}
+                  onChange={(event) => setGoogleReauthPassword(event.target.value)}
+                  type="password"
+                  value={googleReauthPassword}
+                />
+              </label>
+            )}
+            {settings.googleLinked && !settings.passwordLoginEnabled && (
+              <form
+                className="settings-form"
+                onSubmit={(submitEvent) => void setPasswordWithGoogle(submitEvent)}
+              >
+                <p className="settings-help">
+                  Confirm with Google, then choose a password for this account.
+                  Other sessions will be signed out.
+                </p>
+                <label>
+                  <span>New password</span>
+                  <input
+                    autoComplete="new-password"
+                    maxLength={128}
+                    minLength={8}
+                    onChange={(event) => setNewPassword(event.target.value)}
+                    required
+                    type="password"
+                    value={newPassword}
+                  />
+                </label>
+                <label>
+                  <span>Confirm new password</span>
+                  <input
+                    autoComplete="new-password"
+                    maxLength={128}
+                    minLength={8}
+                    onChange={(event) => setConfirmNewPassword(event.target.value)}
+                    required
+                    type="password"
+                    value={confirmNewPassword}
+                  />
+                </label>
+                <button
+                  className="settings-pill"
+                  disabled={googleActionBusy}
+                  type="submit"
+                >
+                  {googleActionBusy ? 'Confirming…' : 'Confirm with Google and set password'}
+                </button>
+              </form>
+            )}
+            {googleActionError && (
+              <div className="settings-google-error">
+                <p role="alert">{googleActionError}</p>
+                {!settings.googleLinked && (
+                  <button
+                    className="settings-pill"
+                    disabled={googleActionBusy ||
+                      (settings.passwordLoginEnabled && !googleReauthPassword)}
+                    onClick={() => void linkGoogleAccount()}
+                    type="button"
+                  >
+                    Retry Google link
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="modal-dialog__actions">
+            <button
+              className="modal-dialog__button"
+              disabled={googleActionBusy}
+              onClick={closeGoogleDialog}
+              type="button"
+            >
+              Cancel
+            </button>
+            {settings.googleLinked ? (
+              settings.passwordLoginEnabled && (
+                <button
+                  aria-label="Unlink Google account"
+                  className="modal-dialog__button modal-dialog__button--danger"
+                  disabled={googleActionBusy || !googleReauthPassword}
+                  onClick={() => void unlinkGoogleAccount()}
+                  type="button"
+                >
+                  {googleActionBusy ? 'Wait…' : 'Unlink'}
+                </button>
+              )
+            ) : (
+              <button
+                aria-label="Link Google account"
+                className="modal-dialog__button modal-dialog__button--primary"
+                disabled={googleActionBusy ||
+                  (settings.passwordLoginEnabled && !googleReauthPassword)}
+                onClick={() => void linkGoogleAccount()}
+                type="button"
+              >
+                {googleActionBusy ? 'Wait…' : 'Link'}
+              </button>
+            )}
+          </div>
+        </ModalDialog>
+      )}
+      {isLogoutConfirmOpen && (
+        <LogoutConfirmDialog
+          busy={pendingAction === 'logout'}
+          onClose={() => setIsLogoutConfirmOpen(false)}
+          onConfirm={handleLogout}
+        />
+      )}
       {isFaceConsentOpen && (
         <FaceMatchConsentDialog
           busy={pendingAction === 'face-match'}

@@ -14,6 +14,11 @@
   --uni-surface: #171719;
   --uni-surface-raised: #202023;
   --uni-border: rgba(255, 255, 255, 0.14);
+  --uni-border-strong: rgba(255, 255, 255, 0.28);
+  --uni-fill: rgba(255, 255, 255, 0.08);
+  --uni-accent-text: #ffb36b;
+  --uni-danger-text: #f87171;
+  --uni-grid-line: rgba(255, 255, 255, 0.035);
   --uni-text: #f5f5f5;
   --uni-muted: #a1a1aa;
   --uni-accent: #ff6b00;
@@ -34,6 +39,23 @@
   --uni-card-background: #171719;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --uni-background: #f3f3f4;
+  --uni-surface: #ffffff;
+  --uni-surface-raised: #ececee;
+  --uni-border: rgba(23, 23, 25, 0.12);
+  --uni-border-strong: rgba(23, 23, 25, 0.24);
+  --uni-fill: rgba(23, 23, 25, 0.06);
+  --uni-accent-text: #c2410c;
+  --uni-danger-text: #b91c1c;
+  --uni-grid-line: rgba(23, 23, 25, 0.055);
+  --uni-text: #171719;
+  --uni-muted: #52525b;
+  --uni-accent: #ff6b00;
+  --uni-card-background: #ffffff;
 }
 
 * { box-sizing: border-box; }
@@ -156,7 +178,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 
 .uni-splash .brand {
   align-self: center;
-  color: #fff;
+  color: var(--uni-text);
   text-transform: uppercase;
 }
 
@@ -416,7 +438,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 }
 
 .uni-auth__form .uni-input {
-  border-color: rgba(255, 255, 255, 0.32);
+  border-color: var(--uni-border-strong);
   box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.24);
 }
 
@@ -561,7 +583,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
   margin: 16px 0 8px;
   padding: 8px 0;
   background: transparent;
-  color: #fff;
+  color: var(--uni-text);
   font-size: 13px;
   font-weight: 900;
   text-transform: uppercase;
@@ -662,10 +684,10 @@ button, a { -webkit-tap-highlight-color: transparent; }
   min-width: 64px;
   min-height: 44px;
   padding: 8px 12px;
-  border: 1px solid #fff;
+  border: 1px solid var(--uni-border-strong);
   border-radius: 999px;
   background: transparent;
-  color: #fff;
+  color: var(--uni-text);
   font: inherit;
   font-weight: 700;
   cursor: pointer;
@@ -673,7 +695,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 
 .uni-google-onboarding__email {
   margin: -4px 0 8px;
-  color: #fff;
+  color: var(--uni-text);
   font-size: 14px;
   overflow-wrap: anywhere;
 }
@@ -1121,7 +1143,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 }
 
 .uni-home .glass-card .brand { color: var(--uni-text); }
-.uni-home .glass-card > p:not(.uni-home__error) { color: #fff; }
+.uni-home .glass-card > p:not(.uni-home__error) { color: var(--uni-text); }
 
 .uni-home__error {
   min-height: 1.4em;
@@ -1151,7 +1173,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
   white-space: nowrap;
 }
 
-.status-text { color: #fff; }
+.status-text { color: var(--uni-text); }
 
 .pill-button:active:not(:disabled) {
   transform: scale(0.95);
@@ -1202,4 +1224,68 @@ button, a { -webkit-tap-highlight-color: transparent; }
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
+}
+
+/* White (light) theme refinements. Surfaces and text mostly follow the
+   --uni-* variables flipped above; these rules cover hard-coded colours
+   that need a darker light-mode counterpart. The comments sheet stays
+   dark in both themes by design; Find My Photos follows the theme. */
+:root[data-theme='light'] body,
+:root[data-theme='light'] .uni-screen {
+  background:
+    radial-gradient(circle at 50% 108%, rgba(255, 107, 0, 0.16) 0%, transparent 62%),
+    var(--uni-background);
+}
+
+:root[data-theme='light'] .bottom-sheet.comments-sheet {
+  background: #171719;
+  color: #f5f5f5;
+}
+
+:root[data-theme='light'] .profile-edit-card__error,
+:root[data-theme='light'] .creator-tools__error,
+:root[data-theme='light'] .account-panel__error,
+:root[data-theme='light'] .friends-error,
+:root[data-theme='light'] .settings-google-error {
+  color: #991b1b;
+}
+
+:root[data-theme='light'] .verification-notice__error {
+  color: #b91c1c;
+}
+
+:root[data-theme='light'] .map-search-retry:focus-visible,
+:root[data-theme='light'] .post-feed__find-photos:focus-visible,
+:root[data-theme='light'] .map-filter-chips button:focus-visible,
+:root[data-theme='light'] .sharing-control__primary:focus-visible,
+:root[data-theme='light'] .creator-availability-control__actions button:focus-visible,
+:root[data-theme='light'] .creator-availability-control__duration select:focus-visible {
+  outline-color: #c2410c;
+}
+
+/* Light and Dark must read differently on the Map: Dark keeps the
+   black-to-orange radar scene; White gets the pale version of the
+   same gradient (white top to orange bottom) with dark rings. */
+:root[data-theme='light'] .campus-map-bg {
+  background-color: #fff7ee;
+  background-image:
+    linear-gradient(var(--uni-grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--uni-grid-line) 1px, transparent 1px),
+    linear-gradient(180deg, #ffffff 0%, #fff3e4 42%, #ffd9ae 72%, #ffb36b 100%);
+}
+
+:root[data-theme='light'] .map-radar__ring {
+  border-color: rgba(23, 23, 25, 0.35);
+}
+
+:root[data-theme='light'] .map-radar__ring--inner {
+  border-color: rgba(23, 23, 25, 0.55);
+}
+
+:root[data-theme='light'] .map-radar__pulse {
+  border-color: rgba(23, 23, 25, 0.5);
+}
+
+:root[data-theme='light'] .account-panel__identity-copy .account-panel__username {
+  color: var(--uni-muted);
 }

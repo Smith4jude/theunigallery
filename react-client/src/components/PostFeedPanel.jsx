@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { requestJson } from '../lib/api.js'
+import { useNavigate } from 'react-router-dom'
+import { getErrorMessage, requestJson } from '../lib/api.js'
 import { compressPostPhoto } from '../photographerImageCompression.js'
 import Avatar from './Avatar.jsx'
 import FaceMatchConsentDialog from './FaceMatchConsentDialog.jsx'
 import BottomSheet from './BottomSheet.jsx'
+import ModalDialog from './ModalDialog.jsx'
 import ReportDialog from './ReportDialog.jsx'
 import './PostFeedPanel.css'
 
@@ -39,11 +41,30 @@ function formatPostDate(value) {
   }).format(date)
 }
 
+// Short, Instagram-style age for comment threads: now / 5m / 2h / 3d / 2w.
+function formatCommentAge(value) {
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  const seconds = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000))
+  if (seconds < 60) return 'now'
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours}h`
+  const days = Math.floor(hours / 24)
+  if (days < 7) return `${days}d`
+  const weeks = Math.floor(days / 7)
+  if (weeks < 5) return `${weeks}w`
+  return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
+    .format(date)
+}
+
 export default function PostFeedPanel({
   user,
   onCreatePost,
   refreshTrigger = 0,
 }) {
+  const navigate = useNavigate()
   const [items, setItems] = useState([])
   const [error, setError] = useState('')
   const [isLoading, setIsLoading] = useState(true)
@@ -56,6 +77,9 @@ export default function PostFeedPanel({
   const [commentsByPost, setCommentsByPost] = useState({})
   const [commentOpenPostId, setCommentOpenPostId] = useState(null)
   const [commentsLoadingPostId, setCommentsLoadingPostId] = useState(null)
+  const [commentSort, setCommentSort] = useState('newest')
+  const [expandedReplyIds, setExpandedReplyIds] = useState([])
+  const [replyTarget, setReplyTarget] = useState(null)
   const [query, setQuery] = useState('')
   const [activeTab, setActiveTab] = useState('for-you')
   const [roleFilter, setRoleFilter] = useState('all')
@@ -67,6 +91,12 @@ export default function PostFeedPanel({
   const [isDeletingFaceData, setIsDeletingFaceData] = useState(false)
   const [reportedPhotoFileName, setReportedPhotoFileName] = useState(null)
   const [matchCreatorId, setMatchCreatorId] = useState('')
+  const [matchBookings, setMatchBookings] = useState([])
+  const [pymkPeople, setPymkPeople] = useState([])
+  const [pymkRequested, setPymkRequested] = useState([])
+  const [pymkBusyId, setPymkBusyId] = useState(null)
+  const [pymkConfirmPerson, setPymkConfirmPerson] = useState(null)
+  const [pymkConfirmError, setPymkConfirmError] = useState('')
   const [matchSelfie, setMatchSelfie] = useState('')
   const [matchConsent, setMatchConsent] = useState(false)
   const [isMatching, setIsMatching] = useState(false)
@@ -78,6 +108,8 @@ export default function PostFeedPanel({
   const discoverFilterRefs = useRef([])
   const feedListRef = useRef(null)
   const commentsListRef = useRef(null)
+  const commentInputRef = useRef(null)
+  const photoTapRef = useRef(null)
   const touchStartYRef = useRef(null)
 
   const visibleItems = useMemo(() => {
@@ -101,6 +133,30 @@ export default function PostFeedPanel({
     (loadedRoleFilter !== roleFilter && !error)
   const activeCommentItem = items.find((item) =>
     item.type === 'photo' && item.id === commentOpenPostId)
+  const openComments = commentOpenPostId ? commentsByPost[commentOpenPostId] : null
+  const commentThreads = useMemo(() => {
+    const list = openComments || []
+    const roots = []
+    const repliesByParent = new Map()
+    for (const comment of list) {
+      if (comment.parentId === null || comment.parentId === undefined) {
+        roots.push(comment)
+      } else {
+        const group = repliesByParent.get(comment.parentId) || []
+        group.push(comment)
+        repliesByParent.set(comment.parentId, group)
+      }
+    }
+    const pinned = roots.find((comment) => comment.pinned) || null
+    const ordered = roots.filter((comment) => comment !== pinned)
+    ordered.sort((a, b) => {
+      if (commentSort === 'top' && b.likeCount !== a.likeCount) {
+        return b.likeCount - a.likeCount
+      }
+      return a.createdAt < b.createdAt ? 1 : -1
+    })
+    return { pinned, ordered, repliesByParent }
+  }, [openComments, commentSort])
   const matchCreators = useMemo(() => {
     const unique = new Map()
     for (const item of items) {
@@ -111,17 +167,36 @@ export default function PostFeedPanel({
     }
     return [...unique.values()]
   }, [items])
+  const selectedMatchCreator = matchCreators.find(
+    (creator) => String(creator.id) === String(matchCreatorId),
+  ) || null
+  const selectedMatchBooking = matchBookings.find(
+    (booking) => String(booking.creatorId) === String(matchCreatorId),
+  ) || null
 
-  const openComments = commentOpenPostId ? commentsByPost[commentOpenPostId] : null
+  // Bring a just-posted comment (or reply) into view without jumping the
+  // whole sheet: adjust the thread's own scroll position only.
+  function scrollCommentIntoView(commentId) {
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+      const list = commentsListRef.current
+      const target = list?.querySelector(`[data-comment-id="${commentId}"]`)
+      if (!list || !target) return
+      const listRect = list.getBoundingClientRect()
+      const rect = target.getBoundingClientRect()
+      if (rect.bottom > listRect.bottom) {
+        list.scrollTop += rect.bottom - listRect.bottom + 8
+      } else if (rect.top < listRect.top) {
+        list.scrollTop -= listRect.top - rect.top + 8
+      }
+    }))
+  }
 
-  // Keep the newest comment in view, like a chat thread: on open and after a
-  // new comment is posted the list lands at the bottom instead of the top.
-  useEffect(() => {
-    if (!commentOpenPostId) return
-    const list = commentsListRef.current
-    if (!list) return
-    list.scrollTop = list.scrollHeight
-  }, [commentOpenPostId, openComments?.length])
+  function resetCommentsScroll() {
+    window.requestAnimationFrame(() => {
+      const list = commentsListRef.current
+      if (list) list.scrollTop = 0
+    })
+  }
 
   function refreshPosts() {
     if (isFeedLoading || isRefreshing) return
@@ -247,12 +322,42 @@ export default function PostFeedPanel({
     }
   }
 
+  async function deletePost(item) {
+    setActionError('')
+    setPendingAction(`delete-post-${item.id}`)
+    try {
+      const result = await requestJson(`/api/posts`, {
+        method: 'DELETE',
+        body: JSON.stringify({ postId: item.id }),
+      })
+      if (result.ok) {
+        setItems(current => current.filter(entry => entry.id !== item.id))
+      }
+    } catch (requestError) {
+      setActionError(requestError instanceof Error
+        ? requestError.message
+        : 'Could not delete the post.')
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function loadPostComments(postId) {
+    const result = await requestJson(`/api/posts/${postId}/comments`)
+    if (!Array.isArray(result.comments)) {
+      throw new Error('The comments response was invalid.')
+    }
+    setCommentsByPost((current) => ({ ...current, [postId]: result.comments }))
+  }
+
   async function toggleComments(item) {
     if (commentOpenPostId === item.id) {
       setCommentOpenPostId(null)
+      setReplyTarget(null)
       return
     }
     setCommentOpenPostId(item.id)
+    setReplyTarget(null)
 
     // Refetch every time the sheet opens so comments written by other people
     // appear without a page reload. The cached thread stays on screen while
@@ -260,11 +365,7 @@ export default function PostFeedPanel({
     setActionError('')
     setCommentsLoadingPostId(item.id)
     try {
-      const result = await requestJson(`/api/posts/${item.id}/comments`)
-      if (!Array.isArray(result.comments)) {
-        throw new Error('The comments response was invalid.')
-      }
-      setCommentsByPost((current) => ({ ...current, [item.id]: result.comments }))
+      await loadPostComments(item.id)
     } catch (requestError) {
       setActionError(requestError instanceof Error
         ? requestError.message
@@ -274,19 +375,117 @@ export default function PostFeedPanel({
     }
   }
 
+  function toggleReplies(commentId) {
+    setExpandedReplyIds((current) => current.includes(commentId)
+      ? current.filter((id) => id !== commentId)
+      : [...current, commentId])
+  }
+
+  function startReply(item, comment) {
+    setReplyTarget({
+      postId: item.id,
+      commentId: comment.id,
+      username: comment.identity?.username || '',
+    })
+    window.requestAnimationFrame(() => {
+      const field = commentInputRef.current
+      if (!field) return
+      const mention = comment.identity?.username
+        ? `@${comment.identity.username} `
+        : ''
+      if (!field.value.trim()) field.value = mention
+      field.focus()
+      field.setSelectionRange(field.value.length, field.value.length)
+      field.style.height = 'auto'
+      field.style.height = `${Math.min(field.scrollHeight, 120)}px`
+    })
+  }
+
+  function cancelReply() {
+    const mention = replyTarget?.username ? `@${replyTarget.username} ` : ''
+    const field = commentInputRef.current
+    if (field && mention && field.value.startsWith(mention)) {
+      field.value = field.value.slice(mention.length)
+      field.style.height = ''
+    }
+    setReplyTarget(null)
+  }
+
+  async function toggleCommentLike(item, comment) {
+    const action = `comment-like-${comment.id}`
+    if (pendingAction === action) return
+    const liked = !comment.viewerLiked
+    setActionError('')
+    setPendingAction(action)
+    try {
+      const result = await requestJson(
+        `/api/posts/${item.id}/comments/${comment.id}/like`,
+        { method: liked ? 'POST' : 'DELETE' },
+      )
+      setCommentsByPost((current) => ({
+        ...current,
+        [item.id]: (current[item.id] || []).map((entry) =>
+          entry.id === comment.id
+            ? {
+                ...entry,
+                viewerLiked: result.liked === true,
+                likeCount: Number(result.likeCount) || 0,
+              }
+            : entry),
+      }))
+    } catch (requestError) {
+      setActionError(requestError instanceof Error
+        ? requestError.message
+        : 'Could not update the comment like.')
+    } finally {
+      setPendingAction('')
+    }
+  }
+
+  async function toggleCommentPin(item, comment) {
+    const action = `pin-comment-${comment.id}`
+    if (pendingAction === action) return
+    const pinned = !comment.pinned
+    setActionError('')
+    setPendingAction(action)
+    try {
+      const result = await requestJson(
+        `/api/posts/${item.id}/comments/${comment.id}/pin`,
+        { method: pinned ? 'POST' : 'DELETE' },
+      )
+      setCommentsByPost((current) => ({
+        ...current,
+        [item.id]: (current[item.id] || []).map((entry) => {
+          if (entry.id === comment.id) {
+            return { ...entry, pinned: result.pinned === true }
+          }
+          return result.pinned === true ? { ...entry, pinned: false } : entry
+        }),
+      }))
+      resetCommentsScroll()
+    } catch (requestError) {
+      setActionError(requestError instanceof Error
+        ? requestError.message
+        : 'Could not pin the comment.')
+    } finally {
+      setPendingAction('')
+    }
+  }
+
   async function createComment(event, item) {
     event.preventDefault()
     const form = event.currentTarget
     const formData = new FormData(form)
     const body = String(formData.get('body') || '').trim()
     if (!body) return
+    const reply = replyTarget?.postId === item.id ? replyTarget : null
 
     setActionError('')
     setPendingAction(`comment-${item.id}`)
     try {
       const result = await requestJson(`/api/posts/${item.id}/comments`, {
         method: 'POST',
-        body: JSON.stringify({ body }),
+        body: JSON.stringify(reply ? { body, parentId: reply.commentId } : { body }),
       })
       if (!result.comment || typeof result.comment.id !== 'number') {
         throw new Error('The comment response was invalid.')
@@ -302,6 +501,13 @@ export default function PostFeedPanel({
       form.reset()
       const field = form.querySelector('textarea')
       if (field) field.style.height = ''
+      if (reply) {
+        setExpandedReplyIds((current) => current.includes(reply.commentId)
+          ? current
+          : [...current, reply.commentId])
+        setReplyTarget(null)
+      }
+      scrollCommentIntoView(result.comment.id)
     } catch (requestError) {
       setActionError(requestError instanceof Error
         ? requestError.message
@@ -314,18 +520,22 @@ export default function PostFeedPanel({
   async function deleteComment(item, comment) {
     setActionError('')
     setPendingAction(`delete-comment-${comment.id}`)
+    const removedCount = 1 + (commentsByPost[item.id] || [])
+      .filter((entry) => entry.parentId === comment.id).length
     try {
       await requestJson(`/api/posts/${item.id}/comments/${comment.id}`, {
         method: 'DELETE',
       })
       setCommentsByPost((current) => ({
         ...current,
-        [item.id]: (current[item.id] || []).filter((entry) => entry.id !== comment.id),
+        [item.id]: (current[item.id] || []).filter((entry) =>
+          entry.id !== comment.id && entry.parentId !== comment.id),
       }))
       setItems((current) => current.map((entry) =>
         entry.type === 'photo' && entry.id === item.id
-          ? { ...entry, commentCount: Math.max(0, entry.commentCount - 1) }
+          ? { ...entry, commentCount: Math.max(0, entry.commentCount - removedCount) }
           : entry))
+      if (replyTarget?.commentId === comment.id) setReplyTarget(null)
     } catch (requestError) {
       setActionError(requestError instanceof Error
         ? requestError.message
@@ -333,6 +543,191 @@ export default function PostFeedPanel({
     } finally {
       setPendingAction('')
     }
+  }
+
+  function renderComment(comment, isReply = false) {
+    const replies = commentThreads.repliesByParent.get(comment.id) || []
+    const repliesOpen = expandedReplyIds.includes(comment.id)
+    const likeAction = `comment-like-${comment.id}`
+    return (
+      <article
+        className={`comments-sheet__comment${isReply ? ' comments-sheet__comment--reply' : ''}`}
+        data-comment-id={comment.id}
+        key={comment.id}
+      >
+        <Avatar identity={comment.identity} className="comments-sheet__avatar" />
+        <div className="comments-sheet__comment-main">
+          {comment.pinned && (
+            <p className="comments-sheet__pinned">Pinned</p>
+          )}
+          <p className="comments-sheet__comment-text">
+            <strong>{displayName(comment.identity)}</strong>{' '}
+            {comment.body}
+          </p>
+          <div className="comments-sheet__comment-meta">
+            <time dateTime={comment.createdAt}>
+              {formatCommentAge(comment.createdAt)}
+            </time>
+            {user?.emailVerified && !isReply && (
+              <button
+                onClick={() => startReply(activeCommentItem, comment)}
+                type="button"
+              >
+                Reply
+              </button>
+            )}
+            {comment.canDelete ? (
+              <button
+                disabled={!user?.emailVerified ||
+                  pendingAction === `delete-comment-${comment.id}`}
+                onClick={() => void deleteComment(activeCommentItem, comment)}
+                type="button"
+              >
+                Delete
+              </button>
+            ) : (
+              <button
+                onClick={() => setReportedComment({
+                  id: comment.id,
+                  postId: activeCommentItem.id,
+                })}
+                type="button"
+              >
+                Report
+              </button>
+            )}
+            {comment.canPin && (
+              <button
+                disabled={!user?.emailVerified ||
+                  pendingAction === `pin-comment-${comment.id}`}
+                onClick={() => void toggleCommentPin(activeCommentItem, comment)}
+                type="button"
+              >
+                {comment.pinned ? 'Unpin' : 'Pin'}
+              </button>
+            )}
+          </div>
+          {!isReply && replies.length > 0 && (
+            <button
+              aria-expanded={repliesOpen}
+              className="comments-sheet__replies-toggle"
+              onClick={() => toggleReplies(comment.id)}
+              type="button"
+            >
+              {repliesOpen
+                ? 'Hide replies'
+                : `View ${replies.length} ${replies.length === 1 ? 'reply' : 'replies'}`}
+            </button>
+          )}
+          {!isReply && repliesOpen && (
+            <div className="comments-sheet__replies">
+              {replies.map((reply) => renderComment(reply, true))}
+            </div>
+          )}
+        </div>
+        <button
+          aria-label={`${comment.viewerLiked ? 'Unlike' : 'Like'} comment by ${displayName(comment.identity)}; ${comment.likeCount} ${comment.likeCount === 1 ? 'like' : 'likes'}`}
+          aria-pressed={comment.viewerLiked}
+          className={`comments-sheet__like${comment.viewerLiked ? ' is-liked' : ''}`}
+          disabled={!user?.emailVerified || pendingAction === likeAction}
+          onClick={() => void toggleCommentLike(activeCommentItem, comment)}
+          type="button"
+        >
+          <svg aria-hidden="true" fill="none" height="18" viewBox="0 0 24 24" width="18">
+            <path
+              d="M12 20.4S4.6 15.9 4.6 10.6A4.3 4.3 0 0 1 12 7.7a4.3 4.3 0 0 1 7.4 2.9c0 5.3-7.4 9.8-7.4 9.8Z"
+              fill={comment.viewerLiked ? 'currentColor' : 'none'}
+              stroke="currentColor"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth="1.9"
+            />
+          </svg>
+          {comment.likeCount > 0 && (
+            <span className="comments-sheet__like-count">{comment.likeCount}</span>
+          )}
+        </button>
+      </article>
+    )
+  }
+
+  // Double-tap on a photo card likes/unlikes the post (same as the heart).
+  function handlePhotoTap(item) {
+    const now = Date.now()
+    const last = photoTapRef.current
+    if (!last || last.id !== item.id || now - last.last > 320) {
+      photoTapRef.current = { id: item.id, last: now }
+      return
+    }
+    photoTapRef.current = null
+    void toggleLike(item)
+  }
+
+  function suggestedReason(person) {
+    const parts = []
+    if (person.mutualFriends >= 2) {
+      parts.push('2+ mutual friends')
+    } else if (person.mutualFriends === 1) {
+      parts.push('1 mutual friend')
+    }
+    if (person.sharedEvents?.length > 0) {
+      parts.push(`Going to ${person.sharedEvents[0]}`)
+    }
+    return parts.join(' · ')
+  }
+
+  async function addSuggestedPerson(person) {
+    setActionError('')
+    setPymkBusyId(person.id)
+    try {
+      await requestJson('/api/friends/requests', {
+        method: 'POST',
+        body: JSON.stringify({ username: person.username }),
+      })
+      setPymkRequested((current) =>
+        current.includes(person.id) ? current : [...current, person.id])
+    } catch (addError) {
+      setActionError(getErrorMessage(addError, 'Could not send the friend request.'))
+    } finally {
+      setPymkBusyId(null)
+    }
+  }
+
+  async function removeSuggestedPerson(person) {
+    setPymkConfirmError('')
+    setPymkBusyId(person.id)
+    try {
+      await requestJson(`/api/friends/requests/${person.id}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+      setPymkRequested((current) => current.filter((id) => id !== person.id))
+      setPymkConfirmPerson(null)
+    } catch (removeError) {
+      setPymkConfirmError(getErrorMessage(removeError, 'Could not remove the friend request.'))
+    } finally {
+      setPymkBusyId(null)
+    }
+  }
+
+  async function connectBookingPairing(booking) {
+    setMatchError('')
+    try {
+      const data = await requestJson('/api/pair/claim', {
+        method: 'POST',
+        body: JSON.stringify({ bookingId: booking.id }),
+      })
+      setIsFindPhotosOpen(false)
+      navigate(`/connected/${data.pairingId}`)
+    } catch (connectError) {
+      setMatchError(getErrorMessage(connectError, 'Could not connect with this creator.'))
+    }
+  }
+
+  function viewCreatorPhotos() {
+    setIsFindPhotosOpen(false)
+    setActiveTab('for-you')
+    setRoleFilter('creator')
   }
 
   function openFindPhotos() {
@@ -345,7 +740,31 @@ export default function PostFeedPanel({
     setMatchCreatorId((current) =>
       current || (matchCreators[0] ? String(matchCreators[0].id) : ''))
     setIsFindPhotosOpen(true)
+    if (user?.activeIdentity?.type === 'personal') {
+      requestJson('/bookings?includePairing=1')
+        .then((data) => {
+          const list = Array.isArray(data.bookings) ? data.bookings : []
+          setMatchBookings(list)
+          const latest = list.find((booking) =>
+            booking.creatorId &&
+            matchCreators.some((creator) =>
+              String(creator.id) === String(booking.creatorId)))
+          if (latest) setMatchCreatorId(String(latest.creatorId))
+        })
+        .catch(() => setMatchBookings([]))
+    }
   }
+
+  useEffect(() => {
+    if (user?.emailVerified !== true || user?.hidePeopleYouMayKnow === true) return undefined
+    let active = true
+    requestJson('/api/suggestions/people')
+      .then((data) => {
+        if (active) setPymkPeople(Array.isArray(data.people) ? data.people : [])
+      })
+      .catch(() => { if (active) setPymkPeople([]) })
+    return () => { active = false }
+  }, [user?.emailVerified, user?.hidePeopleYouMayKnow])
 
   useEffect(() => {
     if (!faceMatchNotice) return undefined
@@ -583,7 +1002,9 @@ export default function PostFeedPanel({
             </button>
           </div>
         )}
-        {actionError && <p className="post-feed__error" role="alert">{actionError}</p>}
+        {actionError && !activeCommentItem && (
+          <p className="post-feed__error" role="alert">{actionError}</p>
+        )}
         {!isFeedLoading && !error && activeTab === 'nearby' && (
           <p className="post-feed__state">Nearby posts aren&apos;t available yet. Posts from people near you will appear here.</p>
         )}
@@ -612,6 +1033,53 @@ export default function PostFeedPanel({
           visibleItems.length === 0 && query.trim() && (
             <p className="post-feed__state">No posts match your search.</p>
           )}
+        {pymkPeople.length > 0 && activeTab === 'for-you' && roleFilter === 'all' && (
+          <section className="pymk" aria-label="People you may know">
+            <div className="pymk__header">
+              <h3>People you may know</h3>
+            </div>
+            <div className="pymk__rail">
+              {pymkPeople.map((person) => {
+                const requested = pymkRequested.includes(person.id)
+                return (
+                  <article className="pymk__card" key={person.id}>
+                    <Avatar
+                      className="pymk__avatar"
+                      identity={person}
+                      name={person.name}
+                      role="student"
+                    />
+                    <strong>{person.name}</strong>
+                    <span className="pymk__username">@{person.username}</span>
+                    <span className="pymk__reason">{suggestedReason(person)}</span>
+                    <button
+                      aria-label={requested
+                        ? `Request sent to ${person.name}. Activate to remove.`
+                        : undefined}
+                      className={requested ? 'pymk__card-button--sent' : undefined}
+                      disabled={pymkBusyId === person.id}
+                      onClick={() => {
+                        if (requested) {
+                          setPymkConfirmError('')
+                          setPymkConfirmPerson(person)
+                        } else {
+                          void addSuggestedPerson(person)
+                        }
+                      }}
+                      type="button"
+                    >
+                      {requested
+                        ? 'Request sent'
+                        : pymkBusyId === person.id
+                          ? 'Adding…'
+                          : 'Add'}
+                    </button>
+                  </article>
+                )
+              })}
+            </div>
+          </section>
+        )}
         {visibleItems.map((item) => (
           <article className="post-card" key={`${item.type}:${item.id}`}>
             <header className="post-card__author">
@@ -632,6 +1100,7 @@ export default function PostFeedPanel({
                   src={item.photoUrl}
                   alt="Shared post"
                   loading="lazy"
+                  onClick={() => handlePhotoTap(item)}
                 />
                 {item.caption && (
                   <p className="post-card__caption">
@@ -663,6 +1132,16 @@ export default function PostFeedPanel({
                       </svg>
                       <span className="post-card__action-count">{item.likeCount}</span>
                     </button>
+                    {item.identity?.id === user?.activeIdentity?.id && (
+                      <button
+                        aria-label={`Delete post by ${displayName(item.identity)}`}
+                        className="post-card__action post-card__action--danger"
+                        onClick={() => void deletePost(item)}
+                        type="button"
+                      >
+                        Delete
+                      </button>
+                    )}
                     <button
                       aria-expanded={commentOpenPostId === item.id}
                       aria-label={`Comments on post by ${displayName(item.identity)}; ${item.commentCount} ${item.commentCount === 1 ? 'comment' : 'comments'}`}
@@ -793,56 +1272,78 @@ export default function PostFeedPanel({
         <BottomSheet
           className="comments-sheet"
           eyebrow="CONVERSATION"
-          onClose={() => setCommentOpenPostId(null)}
+          onClose={() => {
+            setCommentOpenPostId(null)
+            setReplyTarget(null)
+          }}
           title="Comments"
         >
           <div className="comments-sheet__body" id={`post-comments-${activeCommentItem.id}`}>
-            <p className="comments-sheet__post-author">
-              On {displayName(activeCommentItem.identity)}&apos;s post
-            </p>
+            <div className="comments-sheet__caption">
+              <Avatar
+                identity={activeCommentItem.identity}
+                className="comments-sheet__avatar"
+              />
+              <p className="comments-sheet__caption-text">
+                <strong>{displayName(activeCommentItem.identity)}</strong>{' '}
+                {activeCommentItem.caption || 'Shared a photo'}
+              </p>
+            </div>
+            <div
+              aria-label="Sort comments"
+              className="comments-sheet__sort"
+              role="group"
+            >
+              <button
+                aria-pressed={commentSort === 'newest'}
+                className={commentSort === 'newest' ? 'is-active' : ''}
+                onClick={() => {
+                  setCommentSort('newest')
+                  resetCommentsScroll()
+                }}
+                type="button"
+              >
+                Newest
+              </button>
+              <button
+                aria-pressed={commentSort === 'top'}
+                className={commentSort === 'top' ? 'is-active' : ''}
+                onClick={() => {
+                  setCommentSort('top')
+                  resetCommentsScroll()
+                }}
+                type="button"
+              >
+                Top
+              </button>
+            </div>
             <div className="comments-sheet__list" ref={commentsListRef}>
+              {actionError && (
+                <p className="comments-sheet__error" role="alert">{actionError}</p>
+              )}
               {commentsLoadingPostId === activeCommentItem.id && (
                 <p className="comments-sheet__state" role="status">Loading comments…</p>
               )}
               {commentsByPost[activeCommentItem.id]?.length === 0 && (
                 <p className="comments-sheet__state">No comments yet. Start the conversation.</p>
               )}
-              {commentsByPost[activeCommentItem.id]?.map((comment) => (
-                <article className="comments-sheet__comment" key={comment.id}>
-                  <Avatar identity={comment.identity} className="comments-sheet__avatar" />
-                  <div className="comments-sheet__comment-main">
-                    <p className="comments-sheet__comment-text">
-                      <strong>{displayName(comment.identity)}</strong>{' '}
-                      {comment.body}
-                    </p>
-                    <div className="comments-sheet__comment-meta">
-                      {usernameLabel(comment.identity) && (
-                        <small className="post-card__username">
-                          {usernameLabel(comment.identity)}
-                        </small>
-                      )}
-                      <time>{formatPostDate(comment.createdAt)}</time>
-                      {comment.canDelete ? (
-                        <button
-                          disabled={!user?.emailVerified ||
-                            pendingAction === `delete-comment-${comment.id}`}
-                          onClick={() => void deleteComment(activeCommentItem, comment)}
-                          type="button"
-                        >Delete</button>
-                      ) : (
-                        <button
-                          onClick={() => setReportedComment({
-                            id: comment.id,
-                            postId: activeCommentItem.id,
-                          })}
-                          type="button"
-                        >Report</button>
-                      )}
-                    </div>
-                  </div>
-                </article>
-              ))}
+              {commentThreads.pinned && renderComment(commentThreads.pinned)}
+              {commentThreads.ordered.map((comment) => renderComment(comment))}
             </div>
+            {replyTarget && replyTarget.postId === activeCommentItem.id && (
+              <div className="comments-sheet__reply-chip">
+                <span>
+                  Replying to <strong>@{replyTarget.username}</strong>
+                </span>
+                <button
+                  aria-label="Cancel reply"
+                  onClick={cancelReply}
+                  type="button"
+                >
+                  ×
+                </button>
+              </div>
+            )}
             {user?.emailVerified ? (
               <form
                 className="comments-sheet__form"
@@ -868,6 +1369,7 @@ export default function PostFeedPanel({
                       event.currentTarget.form?.requestSubmit()
                     }}
                     placeholder="Add a comment…"
+                    ref={commentInputRef}
                     required
                     rows="1"
                   />
@@ -962,6 +1464,13 @@ export default function PostFeedPanel({
               30 days. Matching uses Google&apos;s Gemini service. Results are
               shown only to you.
             </p>
+            {selectedMatchBooking && (
+              <p className="find-photos__notice" role="status">
+                From your booking with{' '}
+                {selectedMatchCreator?.businessName || 'this creator'} — we picked
+                this creator first.
+              </p>
+            )}
             {matchCreators.length === 0 ? (
               <p className="find-photos__empty">
                 No photographer galleries are available in this feed yet. Try again
@@ -1036,6 +1545,40 @@ export default function PostFeedPanel({
             {matchResults && (
               matchResults.length > 0 ? (
                 <div className="find-photos__results">
+                  {selectedMatchCreator && (
+                    <div className="find-photos__creator-first">
+                      <p>
+                        Your original creator:{' '}
+                        <strong>
+                          {selectedMatchCreator.businessName || selectedMatchCreator.username}
+                        </strong>
+                      </p>
+                      <div className="find-photos__result-actions">
+                        <button onClick={viewCreatorPhotos} type="button">
+                          See their photos
+                        </button>
+                        {selectedMatchBooking?.pairing?.status === 'waiting' && (
+                          <button
+                            onClick={() => void connectBookingPairing(selectedMatchBooking)}
+                            type="button"
+                          >
+                            Connect with this creator
+                          </button>
+                        )}
+                        {selectedMatchBooking?.pairing?.status === 'claimed' && (
+                          <button
+                            onClick={() => {
+                              setIsFindPhotosOpen(false)
+                              navigate(`/connected/${selectedMatchBooking.pairing.id}`)
+                            }}
+                            type="button"
+                          >
+                            View shared photos
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   <p role="status">
                     Found {matchResults.length} match
                     {matchResults.length === 1 ? '' : 'es'} in {matchScannedCount}
@@ -1071,6 +1614,45 @@ export default function PostFeedPanel({
             )}
           </form>
         </BottomSheet>
+      )}
+      {pymkConfirmPerson && (
+        <ModalDialog
+          busy={pymkBusyId === pymkConfirmPerson.id}
+          describedBy="pymk-remove-body"
+          labelledBy="pymk-remove-title"
+          onClose={() => setPymkConfirmPerson(null)}
+        >
+          <h2 className="modal-dialog__title" id="pymk-remove-title">
+            Remove friend request?
+          </h2>
+          <div className="modal-dialog__body" id="pymk-remove-body">
+            <p>
+              {pymkConfirmPerson.name} won't be notified that you cancelled
+              this request.
+            </p>
+            {pymkConfirmError && (
+              <p className="find-photos__error" role="alert">{pymkConfirmError}</p>
+            )}
+          </div>
+          <div className="modal-dialog__actions">
+            <button
+              className="modal-dialog__button"
+              disabled={pymkBusyId === pymkConfirmPerson.id}
+              onClick={() => setPymkConfirmPerson(null)}
+              type="button"
+            >
+              Cancel
+            </button>
+            <button
+              className="modal-dialog__button modal-dialog__button--danger"
+              disabled={pymkBusyId === pymkConfirmPerson.id}
+              onClick={() => void removeSuggestedPerson(pymkConfirmPerson)}
+              type="button"
+            >
+              Remove
+            </button>
+          </div>
+        </ModalDialog>
       )}
       {isFaceConsentOpen && (
         <FaceMatchConsentDialog

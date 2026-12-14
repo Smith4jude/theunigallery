@@ -364,6 +364,7 @@ const accountDeletionUserRequestTimes = new Map();
 const accountDeletionIpRequestTimes = new Map();
 const accountExportUserRequestTimes = new Map();
 const postCreationUserRequestTimes = new Map();
+const pairingClaimAttemptTimes = new Map();
 const portfolioUploadUserRequestTimes = new Map();
 const matchRequestTimes = new Map();
 const faceMatchScanTimes = new Map();
@@ -597,6 +598,9 @@ function toAccountUser(user) {
     needsEmailVerification: !emailVerified,
     faceMatchOptIn: hasCurrentFaceMatchConsent(user.id),
     faceMatchConsentStale: faceMatchConsentState(user.id).stale,
+    hidePeopleYouMayKnow: user.hidePeopleYouMayKnow === true ||
+      user.hide_pymk === 1,
+    suggestMe: user.suggestMe !== false && user.suggest_me !== 0,
     personalMapVisible: user.personal_map_visible === 1,
     personalSharingMode: activeIdentityType === 'personal'
       ? personalSharingIsActive ? 'friends' : 'ghost'
@@ -665,6 +669,54 @@ function toAccountUser(user) {
         }
       : null,
   };
+}
+
+function pairingCreatorSummary(creatorUserId) {
+  const profile = db.findCreatorProfileByUserId(creatorUserId);
+  const account = db.findById(creatorUserId);
+  return {
+    businessName: profile?.business_name || account?.spot || account?.username || 'Creator',
+    username: account?.username || '',
+    category: profile?.category || '',
+    photoUrl: profile?.profile_photo
+      ? `/photographer/${profile.identity_id}/photo`
+      : null,
+  };
+}
+
+function bookingPairingSummary(bookingId, viewerId) {
+  const pairing = db.findPairingByBookingId(bookingId);
+  if (!pairing) return null;
+  const student = pairing.student_user_id
+    ? db.findById(pairing.student_user_id)
+    : null;
+  return {
+    id: pairing.id,
+    bookingId: pairing.booking_id,
+    status: pairing.claimed_at ? 'claimed' : 'waiting',
+    studentName: student ? (student.spot || student.username) : null,
+    claimedByMe: Boolean(pairing.claimed_at && pairing.student_user_id === viewerId),
+    expiresAt: pairing.expires_at,
+  };
+}
+
+function createBookingPairing(booking) {
+  const now = Date.now();
+  const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
+  return db.createPairingToken({
+    creatorUserId: booking.photographer_id,
+    studentUserId: booking.client_id,
+    bookingId: booking.id,
+    tokenHash: hash(crypto.randomBytes(32).toString('base64url')),
+    codeHash: hash(String(crypto.randomInt(100000, 1000000))),
+    createdAt: now,
+    expiresAt: now + 30 * 24 * 60 * 60 * 1000,
+  });
+}
+
+function bookingHourlyRate(row) {
+  const creator = db.findCreatorProfileByUserId(row.photographer_id);
+  return creator?.hourly_rate ? creator.hourly_rate / 100 : null;
 }
 
 function publicIdentity(identityId) {
@@ -2978,6 +3030,112 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (pathname === '/api/suggestions/people') {
+      const user = requireSession(req);
+      requireVerifiedEmail(user);
+      if (user.hidePeopleYouMayKnow === true) {
+        sendJSON(res, 200, { people: [] });
+        return;
+      }
+      const people = db.listPeopleYouMayKnow(user.id).map((person) => {
+        const account = db.findById(person.userId);
+        const personal = db.findPersonalIdentityByAccountId(person.userId);
+        return {
+          id: person.userId,
+          identityId: personal?.id || null,
+          username: account?.username || '',
+          name: account?.spot || account?.username || 'Student',
+          photoUrl: personal?.profile_photo
+            ? `/identity/${personal.id}/photo`
+            : null,
+          mutualFriends: person.mutualFriends,
+          sharedCreatorCount: person.sharedCreatorCount,
+          sharedEvents: person.sharedEvents,
+        };
+      });
+      sendJSON(res, 200, { people });
+      return;
+    }
+
+    if (pathname === '/api/settings/pairing') {
+      const creator = requireActiveCreator(req);
+      const active = db.findActivePairingForCreator(creator.id);
+      if (!active) {
+        sendJSON(res, 200, { pairing: null });
+        return;
+      }
+      const student = active.student_user_id
+        ? db.findById(active.student_user_id)
+        : null;
+      const studentName = student ? (student.spot || student.username) : null;
+      sendJSON(res, 200, {
+        pairing: {
+          id: active.id,
+          status: active.claimed_at ? 'claimed' : 'waiting',
+          claimedByName: active.claimed_at ? studentName : null,
+          studentName,
+          bookingId: active.booking_id || null,
+          expiresAt: active.expires_at,
+          createdAt: active.created_at,
+        },
+      });
+      return;
+    }
+
+    const pairPreviewMatch = pathname.match(/^\/api\/pair\/([^/]+)\/preview$/);
+    if (pairPreviewMatch) {
+      const hash = crypto.createHash('sha256')
+        .update(decodeURIComponent(pairPreviewMatch[1]))
+        .digest('hex');
+      const pairing = db.findPairingByTokenHash(hash);
+      if (!pairing) {
+        throw new HttpError(404, 'That QR link was not found.');
+      }
+      let viewerId = null;
+      try {
+        viewerId = requireSession(req).id;
+      } catch {
+        viewerId = null;
+      }
+      const status = pairing.revoked_at
+        ? 'revoked'
+        : pairing.claimed_at
+          ? 'claimed'
+          : pairing.expires_at <= Date.now()
+            ? 'expired'
+            : 'waiting';
+      sendJSON(res, 200, {
+        status,
+        pairingId: pairing.id,
+        expiresAt: pairing.expires_at,
+        claimedByMe: viewerId !== null && pairing.student_user_id === viewerId,
+        creator: pairingCreatorSummary(pairing.creator_user_id),
+      });
+      return;
+    }
+
+    const pairPhotosMatch = pathname.match(/^\/api\/pair\/([0-9]+)\/photos$/);
+    if (pairPhotosMatch) {
+      const user = requireSession(req);
+      const pairing = db.findPairingById(Number(pairPhotosMatch[1]));
+      if (!pairing || pairing.revoked_at ||
+          pairing.student_user_id !== user.id) {
+        throw new HttpError(404, 'Paired photos not found.');
+      }
+      const posts = db.listPairedPosts(pairing.creator_user_id, 50);
+      sendJSON(res, 200, {
+        creator: pairingCreatorSummary(pairing.creator_user_id),
+        posts: posts.map((post) => ({
+          id: post.id,
+          caption: post.caption,
+          preset: post.preset,
+          createdAt: post.created_at,
+          photoUrl: `/api/posts/${post.id}/photo`,
+        })),
+      });
+      return;
+    }
+
     if (pathname === '/api/settings') {
       const user = requireSession(req);
       const creator = db.findCreatorProfileByUserId(user.id);
@@ -2986,6 +3144,8 @@ async function handleRequest(req, res) {
         email: user.email || null,
         emailVerified: isEmailVerified(user),
         ...authMethods,
+        hidePeopleYouMayKnow: user.hidePeopleYouMayKnow === true,
+        suggestMe: user.suggestMe !== false,
         faceMatchOptIn: hasCurrentFaceMatchConsent(user.id),
         faceMatchConsentStale: faceMatchConsentState(user.id).stale,
         faceMatchConsentAt: db.getFaceMatchState(user.id)?.consentAt || null,
@@ -3271,6 +3431,22 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (pathname === '/api/posts' && req.method === 'DELETE') {
+      requireVerifiedEmail(user);
+      const body = await readJSON(req, MAX_POST_REQUEST_BYTES);
+      const { postId } = body
+      if (typeof postId !== 'number' || !Number.isInteger(postId) || postId < 1) {
+        throw new HttpError(400, 'Invalid post ID');
+      }
+      const post = db.findPostById(postId);
+      if (!post) throw new HttpError(404, 'Post not found.');
+      if (post.owner_id !== user.id) throw new HttpError(403, 'Not your post.');
+      const removed = statements.deletePost.run(postId, user.id);
+      if (removed !== 1) throw new HttpError(409, 'Post could not be deleted.');
+      sendJSON(res, 200, { ok: true });
+      return;
+    }
+
     if (pathname === '/api/feed' && req.method === 'GET') {
       const user = requireBrowseIdentity(req);
       const roleFilter = new URL(req.url, 'http://localhost').searchParams.get('role') ?? 'all';
@@ -3372,7 +3548,14 @@ async function handleRequest(req, res) {
           identity: publicIdentity(comment.actor_identity_id),
           body: comment.body,
           createdAt: comment.created_at,
-          canDelete: comment.account_id === user.id,
+          parentId: comment.parent_comment_id,
+          pinned: comment.pinned_at !== null,
+          likeCount: comment.like_count,
+          viewerLiked: comment.viewer_liked === 1,
+          canDelete: comment.account_id === user.id ||
+            comment.post_owner_id === user.id,
+          canPin: comment.post_owner_id === user.id &&
+            comment.parent_comment_id === null,
         })),
       });
       return;
@@ -3386,6 +3569,8 @@ async function handleRequest(req, res) {
       if (!post || post.removed_at !== null ||
           db.isAccountSuspended(post.owner_id) ||
           db.areUsersBlocked(user.id, post.owner_id) ||
+          (post.visibility === 'paired' && post.owner_id !== user.id &&
+            !db.hasClaimedPairing(post.owner_id, user.id)) ||
           !/^[a-f0-9-]{36}\.jpg$/.test(post.photo_filename)) {
         throw new HttpError(404, 'Post photo not found');
       }
@@ -3633,14 +3818,26 @@ async function handleRequest(req, res) {
 
     if (pathname === '/bookings') {
       const user = requireMemberIdentity(req);
+      const includePairing = new URL(req.url, 'http://localhost')
+        .searchParams.get('includePairing') === '1';
+      const withPairing = (row) => (includePairing
+        ? {
+            pairing: bookingPairingSummary(row.id, user.id),
+            paymentStatus: row.payment_status || 'unpaid',
+            paidAt: row.paid_at || null,
+            hourlyRate: bookingHourlyRate(row),
+          }
+        : {});
       const bookings = user.activeIdentityType === 'creator'
         ? db.listBookingsForPhotographer(user.id).map((row) => ({
             ...publicBooking(row),
+            ...withPairing(row),
             clientName: row.client_spot || row.client_username || 'Client',
             clientUsername: row.client_username,
           }))
         : db.listBookingsForClient(user.id).map((row) => ({
             ...publicBooking(row),
+            ...withPairing(row),
             photographerName: row.photographer_spot || row.photographer_username || 'Photographer',
             photographerUsername: row.photographer_username,
           }));
@@ -5030,11 +5227,26 @@ async function handleRequest(req, res) {
     if (commentBody.length < 1 || commentBody.length > 1000) {
       throw new HttpError(400, 'Comment must be between 1 and 1000 characters.');
     }
+    let parentCommentId = null;
+    if (body.parentId !== undefined && body.parentId !== null) {
+      const requestedParent = Number(body.parentId);
+      const parent = isValidId(requestedParent)
+        ? db.findPostComment(requestedParent)
+        : null;
+      if (!parent || parent.post_id !== postId || parent.post_removed_at !== null) {
+        throw new HttpError(404, 'The comment you are replying to is not available.');
+      }
+      if (parent.parent_comment_id !== null) {
+        throw new HttpError(400, 'Replies can only be added to top-level comments.');
+      }
+      parentCommentId = parent.id;
+    }
     const commentId = db.insertPostComment({
       post_id: postId,
       identity_id: actor.activeIdentityId,
       identity_type: actor.activeIdentityType,
       body: commentBody,
+      parent_comment_id: parentCommentId,
     });
     const comment = db.findPostComment(commentId);
     sendJSON(res, 201, {
@@ -5044,7 +5256,12 @@ async function handleRequest(req, res) {
         identity: publicIdentity(comment.actor_identity_id),
         body: comment.body,
         createdAt: comment.created_at,
+        parentId: comment.parent_comment_id,
+        pinned: false,
+        likeCount: 0,
+        viewerLiked: false,
         canDelete: true,
+        canPin: post.owner_id === actor.id && comment.parent_comment_id === null,
       },
     });
     return;
@@ -5061,11 +5278,67 @@ async function handleRequest(req, res) {
     const post = isValidId(postId) ? db.findPostById(postId) : null;
     const comment = isValidId(commentId) ? db.findPostComment(commentId) : null;
     if (!post || post.removed_at !== null || !comment || comment.post_id !== postId ||
-        comment.comment_owner_id !== actor.id) {
+        comment.post_removed_at !== null) {
       throw new HttpError(404, 'Comment not found.');
     }
-    db.deletePostCommentForAccount(commentId, actor.id);
+    // The comment author and the post owner can both remove a comment.
+    if (comment.comment_owner_id !== actor.id && post.owner_id !== actor.id) {
+      throw new HttpError(404, 'Comment not found.');
+    }
+    if (comment.parent_comment_id === null) {
+      db.deletePostCommentThread(commentId);
+    } else {
+      db.deletePostComment(commentId);
+    }
     sendJSON(res, 200, { ok: true });
+    return;
+  }
+
+  const postCommentLikeMatch = pathname.match(
+    /^\/api\/posts\/([0-9]+)\/comments\/([0-9]+)\/like$/,
+  );
+  if ((req.method === 'POST' || req.method === 'DELETE') && postCommentLikeMatch) {
+    requireSameOriginMutation(req);
+    const actor = requireMemberIdentity(req);
+    const postId = Number(postCommentLikeMatch[1]);
+    const commentId = Number(postCommentLikeMatch[2]);
+    const post = isValidId(postId) ? db.findPostById(postId) : null;
+    const comment = isValidId(commentId) ? db.findPostComment(commentId) : null;
+    if (!post || post.removed_at !== null ||
+        db.isAccountSuspended(post.owner_id) ||
+        db.areUsersBlocked(actor.id, post.owner_id) ||
+        !comment || comment.post_id !== postId || comment.post_removed_at !== null) {
+      throw new HttpError(404, 'Comment not found.');
+    }
+    db.setPostCommentLike(commentId, actor.id, req.method === 'POST');
+    sendJSON(res, 200, {
+      ok: true,
+      liked: req.method === 'POST',
+      likeCount: db.countPostCommentLikes(commentId),
+    });
+    return;
+  }
+
+  const postCommentPinMatch = pathname.match(
+    /^\/api\/posts\/([0-9]+)\/comments\/([0-9]+)\/pin$/,
+  );
+  if ((req.method === 'POST' || req.method === 'DELETE') && postCommentPinMatch) {
+    requireSameOriginMutation(req);
+    const actor = requireMemberIdentity(req);
+    const postId = Number(postCommentPinMatch[1]);
+    const commentId = Number(postCommentPinMatch[2]);
+    const post = isValidId(postId) ? db.findPostById(postId) : null;
+    if (!post || post.removed_at !== null || post.owner_id !== actor.id) {
+      throw new HttpError(404, 'Comment not found.');
+    }
+    const comment = isValidId(commentId) ? db.findPostComment(commentId) : null;
+    if (!comment || comment.post_id !== postId ||
+        comment.post_removed_at !== null ||
+        comment.parent_comment_id !== null) {
+      throw new HttpError(404, 'Comment not found.');
+    }
+    db.pinPostComment(postId, commentId, req.method === 'POST');
+    sendJSON(res, 200, { ok: true, pinned: req.method === 'POST' });
     return;
   }
 
@@ -5715,6 +5988,165 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (pathname === '/api/settings/gemini-matching') {
+      const creator = requireActiveCreator(req);
+      const body = await readJSON(req);
+      if (typeof body.allowGeminiPhotoMatching !== 'boolean') {
+        throw new HttpError(400, 'allowGeminiPhotoMatching must be a boolean');
+      }
+      db.updateUserAllowGemini(creator.id, body.allowGeminiPhotoMatching);
+      ensureDevice(creator.id).allowGeminiPhotoMatching =
+        body.allowGeminiPhotoMatching;
+      sendJSON(res, 200, {
+        ok: true,
+        allowGeminiPhotoMatching: body.allowGeminiPhotoMatching,
+      });
+      return;
+    }
+
+    if (pathname === '/api/settings/pairing') {
+      const creator = requireActiveCreator(req);
+      const now = Date.now();
+      const token = crypto.randomBytes(32).toString('base64url');
+      const code = String(crypto.randomInt(100000, 1000000));
+      const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
+      const expiresAt = now + 24 * 60 * 60 * 1000;
+      const pairingId = db.createPairingToken({
+        creatorUserId: creator.id,
+        tokenHash: hash(token),
+        codeHash: hash(code),
+        createdAt: now,
+        expiresAt,
+      });
+      sendJSON(res, 200, { ok: true, pairingId, token, code, expiresAt });
+      return;
+    }
+
+    if (pathname === '/api/settings/pairing/revoke') {
+      const creator = requireActiveCreator(req);
+      const body = await readJSON(req);
+      const now = Date.now();
+      let changes = 0;
+      const pairingId = Number(body.pairingId);
+      if (Number.isSafeInteger(pairingId) && pairingId > 0) {
+        changes = db.revokePairingForCreator(pairingId, creator.id, now);
+      } else {
+        const active = db.findActivePairingForCreator(creator.id);
+        if (active) {
+          changes = db.revokePairingForCreator(active.id, creator.id, now);
+        }
+      }
+      sendJSON(res, 200, { ok: true, revoked: changes === 1 });
+      return;
+    }
+
+    if (pathname === '/api/pair/claim') {
+      requireVerifiedEmail(user);
+      if (user.role === 'admin') {
+        throw new HttpError(403, 'Admin accounts cannot pair with a creator.');
+      }
+      if (!takeRateLimit(pairingClaimAttemptTimes, user.id, 10, 15 * 60 * 1000)) {
+        throw new HttpError(429, 'Too many pairing attempts. Try again later.');
+      }
+      const body = await readJSON(req);
+      const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
+      let pairing = null;
+      const claimBookingId = Number(body.bookingId);
+      if (Number.isSafeInteger(claimBookingId) && claimBookingId > 0) {
+        pairing = db.findPairingByBookingId(claimBookingId);
+      } else if (typeof body.token === 'string' && body.token) {
+        pairing = db.findPairingByTokenHash(hash(body.token));
+      } else if (typeof body.code === 'string' && /^\d{6}$/.test(body.code.trim())) {
+        pairing = db.findPairingByCodeHash(hash(body.code.trim()));
+      } else {
+        throw new HttpError(400, 'Scan the QR code or enter the 6-digit code.');
+      }
+      if (!pairing) {
+        throw new HttpError(404, 'That code or QR link was not found.');
+      }
+      if (pairing.revoked_at) {
+        throw new HttpError(400, 'This QR code was cancelled by the creator.');
+      }
+      if (pairing.claimed_at) {
+        if (pairing.student_user_id === user.id) {
+          sendJSON(res, 200, {
+            ok: true,
+            alreadyClaimed: true,
+            pairingId: pairing.id,
+            creator: pairingCreatorSummary(pairing.creator_user_id),
+          });
+          return;
+        }
+        throw new HttpError(400, 'This QR code has already been used by another student.');
+      }
+      if (pairing.student_user_id && pairing.student_user_id !== user.id) {
+        throw new HttpError(400, 'This QR code is for a different student.');
+      }
+      if (pairing.expires_at <= Date.now()) {
+        throw new HttpError(400, 'This code has expired. Ask the creator for a new QR code.');
+      }
+      if (pairing.creator_user_id === user.id) {
+        throw new HttpError(400, 'You cannot pair with your own QR code.');
+      }
+      if (db.claimPairing(pairing.id, user.id) !== 1) {
+        throw new HttpError(409, 'This QR code was just used. Try again.');
+      }
+      sendJSON(res, 200, {
+        ok: true,
+        alreadyClaimed: false,
+        pairingId: pairing.id,
+        creator: pairingCreatorSummary(pairing.creator_user_id),
+      });
+      return;
+    }
+
+    if (pathname === '/api/settings/pairing/booking') {
+      const creator = requireActiveCreator(req);
+      const body = await readJSON(req);
+      const bookingId = Number(body.bookingId);
+      const booking = Number.isSafeInteger(bookingId) && bookingId > 0
+        ? db.findBookingById(bookingId)
+        : null;
+      if (!booking || booking.photographer_id !== creator.id) {
+        throw new HttpError(404, 'Booking not found.');
+      }
+      const existing = db.findPairingByBookingId(booking.id);
+      if (existing?.claimed_at && !existing.revoked_at) {
+        throw new HttpError(409, 'This student is already connected.');
+      }
+      const now = Date.now();
+      const token = crypto.randomBytes(32).toString('base64url');
+      const code = String(crypto.randomInt(100000, 1000000));
+      const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
+      const expiresAt = now + 30 * 24 * 60 * 60 * 1000;
+      const pairingId = db.createPairingToken({
+        creatorUserId: creator.id,
+        studentUserId: booking.client_id,
+        bookingId: booking.id,
+        tokenHash: hash(token),
+        codeHash: hash(code),
+        createdAt: now,
+        expiresAt,
+      });
+      sendJSON(res, 200, { ok: true, pairingId, token, code, expiresAt });
+      return;
+    }
+
+    if (pathname === '/api/settings/people-you-may-know') {
+      const body = await readJSON(req);
+      const valid = (value) => value === undefined || typeof value === 'boolean';
+      if (!valid(body.hidePeopleYouMayKnow) || !valid(body.suggestMe) ||
+          (body.hidePeopleYouMayKnow === undefined && body.suggestMe === undefined)) {
+        throw new HttpError(400, 'Choose a People you may know setting to update.');
+      }
+      db.updatePeopleYouMayKnowPrefs(user.id, {
+        hidePeopleYouMayKnow: body.hidePeopleYouMayKnow,
+        suggestMe: body.suggestMe,
+      });
+      sendJSON(res, 200, { ok: true });
+      return;
+    }
+
     if (pathname === '/api/account/email') {
       const body = await readJSON(req);
       const email = normalizeEmail(body.email);
@@ -5838,6 +6270,13 @@ async function handleRequest(req, res) {
           (typeof body.preset !== 'string' || !PHOTO_PRESET_IDS.has(body.preset))) {
         throw new HttpError(400, 'Choose a valid photo preset.');
       }
+      const visibility = body.visibility === undefined ? 'public' : body.visibility;
+      if (!['public', 'paired'].includes(visibility)) {
+        throw new HttpError(400, 'Choose who can see this photo.');
+      }
+      if (visibility === 'paired' && user.activeIdentityType !== 'creator') {
+        throw new HttpError(400, 'Only creators can share photos with a paired student.');
+      }
       const caption = typeof body.caption === 'string' ? body.caption.trim() : '';
       const preset = typeof body.preset === 'string' ? body.preset : '';
       if (caption.length > 280) {
@@ -5862,6 +6301,7 @@ async function handleRequest(req, res) {
           photo_filename: photoFilename,
           caption,
           preset,
+          visibility,
         });
       } catch (error) {
         try {
@@ -5881,6 +6321,7 @@ async function handleRequest(req, res) {
           identity: publicIdentity(post.identity_id),
           caption: post.caption,
           preset: post.preset,
+          visibility: post.visibility || 'public',
           createdAt: post.created_at,
           photoUrl: `/api/posts/${post.id}/photo`,
         },
@@ -6483,6 +6924,9 @@ async function handleRequest(req, res) {
         details,
       });
       const booking = db.findBookingById(Number(bookingId));
+      // The booking's pairing QR/code is auto-generated when the student
+      // pays (see POST /bookings/:id/pay-demo). Real payments will plug
+      // into that same point (provider webhook marks the booking paid).
       const clientUser = db.findById(client.id);
       const clientName = clientUser?.spot || clientUser?.username || 'Client';
       pushMessage({
@@ -6496,6 +6940,42 @@ async function handleRequest(req, res) {
         text: `📅 Booking request: ${date} at ${time} — ${details.slice(0, 200)}`,
       });
       sendJSON(res, 201, { ok: true, booking: publicBooking(booking) });
+      return;
+    }
+
+    const bookingPayDemoMatch = pathname.match(/^\/bookings\/([0-9]+)\/pay-demo$/);
+    if (bookingPayDemoMatch) {
+      const client = requirePersonalIdentity(req);
+      requireVerifiedEmail(client);
+      const bookingId = Number(bookingPayDemoMatch[1]);
+      const booking = isValidId(bookingId) ? db.findBookingById(bookingId) : null;
+      if (!booking || booking.client_id !== client.id) {
+        throw new HttpError(404, 'Booking not found.');
+      }
+      if (db.isAccountSuspended(booking.client_id) ||
+          db.isAccountSuspended(booking.photographer_id)) {
+        throw new HttpError(409, 'This booking is currently unavailable.');
+      }
+      // Demo payment: no real money moves and no provider is charged.
+      // Real payments plug in here (provider webhook marks the booking paid).
+      if (booking.payment_status !== 'paid') {
+        if (db.markBookingPaid(booking.id, client.id) !== 1) {
+          throw new HttpError(409, 'This booking could not be marked paid.');
+        }
+        if (!db.findPairingByBookingId(booking.id)) {
+          try {
+            createBookingPairing(booking);
+          } catch (pairingError) {
+            console.error('[BOOKINGS] Could not create pairing token:', pairingError);
+          }
+        }
+      }
+      sendJSON(res, 200, {
+        ok: true,
+        demo: true,
+        paymentStatus: 'paid',
+        pairing: bookingPairingSummary(booking.id, client.id),
+      });
       return;
     }
 

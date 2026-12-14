@@ -8,14 +8,14 @@
   height: min(896px, 100dvh);
   min-width: 320px;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--uni-border);
   border-radius: 46px;
   outline: 0;
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.65);
   background:
     radial-gradient(circle at 50% 108%, rgba(255, 107, 0, 0.22) 0%, transparent 62%),
-    #0e0e10;
-  color: #fff;
+    var(--uni-background);
+  color: var(--uni-text);
   transform: translate(-50%, -50%);
 }
 
@@ -50,9 +50,9 @@
     max(12px, env(safe-area-inset-right))
     0
     max(12px, env(safe-area-inset-left));
-  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
-  background: #171719;
-  color: #fff;
+  border-bottom: 1px solid var(--uni-border);
+  background: var(--uni-surface);
+  color: var(--uni-text);
   animation: map-top-bar-in 240ms ease-out backwards;
 }
 
@@ -99,7 +99,7 @@
   min-width: 0;
   flex: 1;
   margin: 0;
-  color: #fff;
+  color: var(--uni-text);
   font-size: 12px;
   font-weight: 700;
   line-height: 1.3;
@@ -114,10 +114,10 @@
   min-height: 44px;
   flex: 0 0 auto;
   padding: 0 14px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  border: 1px solid var(--uni-border-strong);
   border-radius: 999px;
   background: transparent;
-  color: #ffd2ad;
+  color: var(--uni-accent-text);
   font: inherit;
   font-size: 12px;
   font-weight: 800;
@@ -151,14 +151,16 @@
   overflow: hidden;
 }
 
+/* Dark-mode radar scene: black top to burnt orange bottom (the
+   sketch). Light mode gets the pale version of the same gradient —
+   see the data-theme='light' override in index.css. */
 .campus-map-bg {
-  background-color: #111114;
+  background-color: #000;
   background-image:
-    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-    radial-gradient(circle at 50% 52%, rgba(255, 107, 0, 0.08), transparent 62%),
-    radial-gradient(circle at 50% 108%, rgba(255, 107, 0, 0.22), transparent 62%);
-  background-size: 30px 30px, 30px 30px, 100% 100%, 100% 100%;
+    linear-gradient(var(--uni-grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--uni-grid-line) 1px, transparent 1px),
+    linear-gradient(180deg, #000 0%, #160a02 30%, #4a1c02 58%, #9a3d03 80%, #dd5f06 100%);
+  background-size: 30px 30px, 30px 30px, 100% 100%;
 }
 .map-radar {
   position: absolute;
@@ -238,6 +240,23 @@
   100% { opacity: 0; transform: translate(-50%, -50%) scale(2.5); }
 }
 
+.map-selected-link {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.map-selected-link path {
+  fill: none;
+  stroke: var(--uni-accent-text);
+  stroke-width: 1.5;
+  opacity: 0.6;
+}
+
 .map-you {
   position: absolute;
   z-index: 3;
@@ -251,8 +270,8 @@
   place-items: center;
   border-radius: 50%;
   border: 2px solid rgba(255, 107, 0, 0.9);
-  background: #222226;
-  box-shadow: 0 0 0 7px rgba(255, 107, 0, 0.11);
+  background: var(--uni-surface);
+  box-shadow: none;
   transform: translate(-50%, -50%);
 }
 
@@ -286,10 +305,10 @@
   min-height: 44px;
   place-items: center;
   padding: 0;
-  border: 2px solid #ff6b00;
+  border: 2px solid var(--uni-border-strong);
   border-radius: 50%;
-  background: #17110e;
-  color: #fff;
+  background: var(--uni-surface);
+  color: var(--uni-text);
   cursor: pointer;
   touch-action: manipulation;
 }
@@ -297,22 +316,6 @@
 .map-filter-chips button:focus-visible {
   outline: 3px solid #ffd2ad;
   outline-offset: 2px;
-}
-
-.map-avatar__distance {
-  position: absolute;
-  top: calc(100% + 2px);
-  left: 50%;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.9);
-  color: #fff;
-  font-size: 12px;
-  font-weight: 800;
-  line-height: 1.3;
-  white-space: nowrap;
-  pointer-events: none;
-  transform: translateX(-50%);
 }
 
 .map-avatar__badge {
@@ -335,14 +338,6 @@
   box-shadow: 0 0 0 3px rgba(255, 106, 0, 0.4);
 }
 
-.map-avatar--creator {
-  border-color: #ff6b00;
-}
-
-.map-avatar--student {
-  border-color: #ff6b00;
-}
-
 .map-header {
   position: absolute;
   z-index: 5;
@@ -363,10 +358,10 @@
   align-items: center;
   gap: 8px;
   padding: 0 12px;
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  border: 1px solid var(--uni-border-strong);
   border-radius: 999px;
   background: var(--uni-surface);
-  color: #fff;
+  color: var(--uni-text);
 }
 
 .map-search:focus-within {
@@ -382,13 +377,13 @@
   border: 0;
   outline: 0;
   background: transparent;
-  color: #fff;
-  font-size: 13px;
-  font-weight: 700;
+  color: var(--uni-text);
+  font-size: 15px;
+  font-weight: 400;
 }
 
 .map-search input::placeholder {
-  color: rgba(255, 255, 255, 0.94);
+  color: var(--uni-muted);
   opacity: 1;
 }
 
@@ -429,40 +424,26 @@
   min-width: 44px;
   min-height: 44px;
   flex: 1;
-  padding: 0 8px 0 16px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  padding: 0 8px;
+  border: 1px solid var(--uni-border-strong);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #f4f4f5;
-  font-size: 12px;
-  font-weight: 800;
+  background: var(--uni-surface);
+  color: var(--uni-text);
+  font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
 .map-filter-chips button.is-active {
-  border-color: #ff6b00;
-  background: rgba(255, 107, 0, 0.14);
-  color: #ffd2ad;
-  box-shadow: inset 0 0 0 1px rgba(255, 107, 0, 0.16);
-}
-
-.map-filter-chips button.is-active::before {
-  position: absolute;
-  top: 50%;
-  left: 10px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #ff8a3d;
-  box-shadow: 0 0 0 3px rgba(255, 107, 0, 0.16);
-  content: '';
-  transform: translateY(-50%);
+  border-color: transparent;
+  background: var(--uni-accent);
+  color: #111;
 }
 
 .map-find-panel p {
   margin: 0;
-  color: #fff;
+  color: var(--uni-text);
   font-size: 12px;
   line-height: 1.35;
 }
@@ -476,10 +457,10 @@
   justify-content: center;
   gap: 6px;
   padding: 0 14px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid var(--uni-border);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #fff;
+  background: var(--uni-fill);
+  color: var(--uni-text);
   font-size: 12px;
   font-weight: 800;
   cursor: pointer;
@@ -508,7 +489,7 @@
 }
 
 .map-hidden-chip__action {
-  color: #ffd2ad;
+  color: var(--uni-accent-text);
   text-decoration: underline;
   text-underline-offset: 2px;
 }
@@ -536,7 +517,7 @@
   border-radius: 16px;
   background: var(--uni-surface, rgba(17, 17, 17, 0.96));
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
-  color: #fff;
+  color: var(--uni-text);
 }
 
 .map-friends-empty-card__message {
@@ -544,7 +525,7 @@
   align-items: flex-start;
   gap: 10px;
   margin: 0;
-  color: #f4f4f5;
+  color: var(--uni-text);
   font-size: 13px;
   font-weight: 700;
   line-height: 1.45;
@@ -735,14 +716,27 @@
   animation: map-search-feedback-fade 300ms ease 4.7s forwards;
 }
 
+.map-pymk-hint {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--uni-border-strong);
+  border-radius: 999px;
+  background: var(--uni-surface);
+  color: var(--uni-accent-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .map-search-retry {
   min-width: 88px;
   min-height: 44px;
   padding: 0 16px;
-  border: 1px solid rgba(255, 255, 255, 0.3);
+  border: 1px solid var(--uni-border-strong);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
+  background: var(--uni-fill);
+  color: var(--uni-text);
   font: inherit;
   font-size: 12px;
   font-weight: 800;
@@ -869,7 +863,7 @@
   border: 1px solid rgba(255, 107, 0, 0.5);
   border-radius: 12px;
   background: rgba(255, 107, 0, 0.12);
-  color: #ffd2ad;
+  color: var(--uni-accent-text);
   font-size: 13px;
 }
 

@@ -33,9 +33,9 @@
   width: 100%;
   min-height: 44px;
   padding: 0 10px;
-  border: 1px solid rgba(255, 255, 255, 0.3);
+  border: 1px solid var(--uni-border-strong);
   border-radius: 10px;
-  background: #171719;
+  background: var(--uni-surface-raised);
   color: inherit;
   font: inherit;
 }
@@ -64,7 +64,7 @@
 }
 
 .creator-availability-control__secondary {
-  border-color: rgba(255, 255, 255, 0.35) !important;
+  border-color: var(--uni-border-strong) !important;
   background: transparent;
   color: inherit;
 }

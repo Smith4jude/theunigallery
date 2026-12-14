@@ -7,7 +7,7 @@
   gap: 12px;
   padding: calc(18px + env(safe-area-inset-top))
     max(16px, env(safe-area-inset-right))
-    var(--uni-bottom-clearance)
+    calc(var(--uni-bottom-clearance) + 20px)
     max(16px, env(safe-area-inset-left));
   overflow: auto;
   overscroll-behavior-y: contain;
@@ -15,9 +15,9 @@
   border-radius: inherit;
   background:
     radial-gradient(circle at 50% 108%, rgba(255, 107, 0, 0.22) 0%, transparent 62%),
-    #0e0e10;
+    var(--uni-background);
   box-shadow: none;
-  color: #fff;
+  color: var(--uni-text);
   font-size: 12px;
 }
 
@@ -38,38 +38,42 @@
 .account-panel__header h2,
 .chat-panel__header h2 {
   margin: 0;
+  font-family: var(--uni-display-font);
   font-size: 20px;
+  font-weight: 900;
+  color: var(--uni-text);
 }
 
 .account-panel__eyebrow {
   margin: 0 0 3px;
-  color: #fff0e5;
+  color: var(--uni-accent-text);
   font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
 }
 
-.account-panel__settings {
+.account-panel__menu-button {
   display: grid;
   width: 44px;
   min-width: 44px;
   height: 44px;
   place-items: center;
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  border: 1px solid var(--uni-border-strong);
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.08);
-  color: #fff;
+  background: var(--uni-fill);
+  color: var(--uni-text);
   font-size: 21px;
   cursor: pointer;
 }
 
-.account-panel__settings:focus-visible {
+.account-panel__menu-button:focus-visible {
   outline: 3px solid #fff;
   outline-offset: 3px;
 }
 
-.account-panel__settings:active {
-  transform: scale(0.95);
+.account-panel__menu-button:active {
+  transform: scale(0.96);
 }
 
 .account-panel__identity {
@@ -77,10 +81,10 @@
   grid-template-columns: auto minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
-  padding: 12px;
-  border: 1px solid #2a2a2a;
-  border-radius: 18px;
-  background: var(--uni-surface);
+  padding: 14px;
+  border: 1px solid var(--uni-border);
+  border-radius: 22px;
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02)), var(--uni-surface);
   color: var(--uni-text);
 }
 
@@ -114,7 +118,7 @@
   border: 1px solid var(--uni-accent);
   border-radius: 999px;
   background: transparent;
-  color: #ffb36b;
+  color: var(--uni-accent-text);
   font-size: 12px;
   font-weight: 900;
 }
@@ -158,6 +162,8 @@
 .account-panel__identity-copy strong {
   overflow: hidden;
   font-size: 15px;
+  font-weight: 900;
+  color: var(--uni-text);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -182,27 +188,39 @@
   overflow-wrap: anywhere;
 }
 
-.account-panel__friends-row {
+.account-panel__identity-actions {
   display: flex;
-  width: 100%;
-  min-height: 48px;
-  align-items: center;
+  grid-column: 1 / -1;
   gap: 8px;
-  padding: 0 14px;
-  border: 1px solid #2a2a2a;
-  border-radius: 14px;
-  background: var(--uni-surface);
-  color: var(--uni-text);
-  font-size: 13px;
-  font-weight: 800;
-  text-align: left;
-  cursor: pointer;
 }
 
-.account-panel__friends-row > span:last-child {
-  margin-left: auto;
-  color: #ffb36b;
-  font-size: 20px;
+.account-panel__friends-chip {
+  display: inline-flex;
+  min-width: 44px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 14px;
+  border: 1px solid var(--uni-border-strong);
+  border-radius: 999px;
+  background: var(--uni-fill);
+  color: var(--uni-text);
+  font-family: var(--uni-display-font);
+  font-size: 12px;
+  font-weight: 900;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.account-panel__friends-chip > span:last-child {
+  color: var(--uni-accent-text);
+  font-size: 16px;
+}
+
+.account-panel__friends-chip:disabled {
+  opacity: 0.55;
 }
 
 .account-panel__friends-badge {
@@ -221,13 +239,13 @@
 
 .account-panel__friends-hint {
   margin: -5px 2px 0;
-  color: #f1e7df;
+  color: var(--uni-muted);
   font-size: 12px;
   line-height: 1.4;
 }
 
 .account-panel__edit-button {
-  grid-column: 1 / -1;
+  flex: 1;
   min-height: 44px;
   padding: 0 14px;
   border: 0;
@@ -263,7 +281,7 @@
   display: flex;
   gap: 4px;
   padding: 4px;
-  border: 1px solid #2a2a2a;
+  border: 1px solid var(--uni-border);
   border-radius: 999px;
   background: var(--uni-surface-raised);
 }
@@ -292,17 +310,16 @@
   gap: 8px;
   padding: 5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--uni-fill);
 }
 
 .account-panel__switcher button,
 .account-panel__primary,
-.personal-profile-actions button,
-.account-panel__logout {
+.personal-profile-actions button {
   min-width: 44px;
   min-height: 44px;
   padding: 0 14px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  border: 1px solid var(--uni-border-strong);
   border-radius: 999px;
   background: var(--uni-surface-raised);
   color: var(--uni-text);
@@ -310,13 +327,13 @@
   font-size: 12px;
   font-weight: 900;
   cursor: pointer;
-  transition: transform 120ms ease;
+  transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .account-panel__switcher button {
   flex: 1;
   background: transparent;
-  color: #fff;
+  color: var(--uni-text);
 }
 
 .account-panel__switcher button.is-selected {
@@ -339,14 +356,15 @@
 .personal-profile-actions {
   display: grid;
   gap: 10px;
-  padding: 12px;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.08);
+  padding: 14px;
+  border: 1px solid var(--uni-border);
+  border-radius: 22px;
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02)), var(--uni-surface);
 }
 
 .personal-profile-actions p {
   margin: 0;
-  color: #f0e9e4;
+  color: var(--uni-muted);
   font-size: 12px;
   line-height: 1.45;
 }
@@ -360,9 +378,9 @@
   display: grid;
   gap: 11px;
   padding: 14px;
-  border: 1px solid #2a2a2a;
-  border-radius: 19px;
-  background: var(--uni-surface);
+  border: 1px solid var(--uni-border);
+  border-radius: 22px;
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02)), var(--uni-surface);
   color: var(--uni-text);
 }
 
@@ -377,7 +395,9 @@
 .become-creator-card h3 {
   margin: 0;
   color: var(--uni-text);
+  font-family: var(--uni-display-font);
   font-size: 14px;
+  font-weight: 900;
 }
 
 .profile-section-heading span {
@@ -411,9 +431,9 @@
   display: grid;
   gap: 10px;
   padding: 14px;
-  border: 1px solid #2a2a2a;
-  border-radius: 18px;
-  background: var(--uni-surface);
+  border: 1px solid var(--uni-border);
+  border-radius: 22px;
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02)), var(--uni-surface);
   color: var(--uni-text);
 }
 
@@ -421,7 +441,9 @@
 .profile-content-card h3 {
   margin: 0;
   color: var(--uni-text);
+  font-family: var(--uni-display-font);
   font-size: 14px;
+  font-weight: 900;
 }
 
 .profile-edit-card label {
@@ -437,7 +459,7 @@
   width: 100%;
   min-height: 44px;
   padding: 10px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  border: 1px solid var(--uni-border-strong);
   border-radius: 10px;
   background: var(--uni-surface-raised);
   color: var(--uni-text);
@@ -484,7 +506,7 @@
 
 .profile-edit-card__actions button {
   min-height: 44px;
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  border: 1px solid var(--uni-border);
   border-radius: 999px;
   background: var(--uni-surface-raised);
   color: var(--uni-text);
@@ -524,7 +546,7 @@
   min-width: 44px;
   min-height: 44px;
   padding: 0 14px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  border: 1px solid var(--uni-border-strong);
   border-radius: 999px;
   background: var(--uni-surface-raised);
   color: var(--uni-text);
@@ -587,7 +609,7 @@
   height: 44px;
   flex: 0 0 54px;
   padding: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  border: 1px solid var(--uni-border-strong);
   border-radius: 999px;
   background: var(--uni-surface-raised);
   cursor: pointer;
@@ -599,7 +621,7 @@
   height: 26px;
   border-radius: 50%;
   background: #a1a1aa;
-  transition: transform 120ms ease;
+  transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .profile-switch.is-on {
@@ -628,7 +650,7 @@
 }
 
 .become-creator-card__top .account-panel__eyebrow {
-  color: #ffb36b;
+  color: var(--uni-accent-text);
 }
 
 .become-creator-card__camera {
@@ -652,12 +674,13 @@
 }
 
 .become-creator-card li {
-  min-height: 36px;
+  min-height: 44px;
+  min-width: 44px;
   padding: 8px 10px;
   align-content: center;
   border-radius: 999px;
-  background: var(--uni-surface-raised);
-  color: #ffd2ad;
+  background: var(--uni-fill);
+  color: var(--uni-accent-text);
   font-size: 12px;
   font-weight: 800;
 }
@@ -670,17 +693,40 @@
 .creator-tools__section {
   display: grid;
   gap: 10px;
-  padding: 12px;
-  border: 1px solid #2a2a2a;
-  border-radius: 17px;
-  background: var(--uni-surface);
+  padding: 14px;
+  border: 1px solid var(--uni-border);
+  border-radius: 22px;
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02)), var(--uni-surface);
   color: var(--uni-text);
+}
+
+/* Empty personal bookings collapse to one slim row. */
+.profile-bookings--compact {
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 16px;
+}
+
+.profile-bookings--compact h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.profile-bookings__empty {
+  text-align: right;
 }
 
 .creator-availability > h3 {
   margin: 0;
   color: var(--uni-text);
+  font-family: var(--uni-display-font);
   font-size: 14px;
+  font-weight: 900;
 }
 
 .creator-tools__heading {
@@ -693,7 +739,9 @@
 .creator-tools__heading h3 {
   margin: 0 0 3px;
   color: var(--uni-text);
+  font-family: var(--uni-display-font);
   font-size: 14px;
+  font-weight: 900;
 }
 
 .creator-tools__heading p,
@@ -714,7 +762,7 @@
   align-items: center;
   justify-content: center;
   padding: 0 12px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  border: 1px solid var(--uni-border-strong);
   border-radius: 999px;
   background: var(--uni-surface-raised);
   color: var(--uni-text);
@@ -754,6 +802,56 @@
   border-radius: 12px;
   background: var(--uni-surface-raised);
   object-fit: cover;
+}
+
+.my-posts-sheet {
+  max-height: calc(96% - var(--keyboard-inset, 0px));
+  background: var(--uni-surface);
+  color: var(--uni-text);
+}
+
+.my-posts-sheet .bottom-sheet__handle::before {
+  background: rgba(255, 255, 255, 0.35);
+}
+
+.bottom-sheet.my-posts-sheet .bottom-sheet__eyebrow {
+  color: var(--uni-accent-text);
+}
+
+.bottom-sheet.my-posts-sheet .bottom-sheet__close {
+  background: var(--uni-surface-raised);
+  color: var(--uni-text);
+}
+
+.my-posts-sheet__count {
+  margin: 0 0 10px;
+  color: var(--uni-muted);
+  font-size: 12px;
+}
+
+.my-posts-sheet__detail {
+  margin: 0 0 12px;
+  color: var(--uni-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.profile-posts__toggle {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 16px;
+  border: 1px solid rgba(255, 179, 107, 0.45);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--uni-accent-text);
+  font-family: var(--uni-display-font);
+  font-size: 12px;
+  font-weight: 900;
+  cursor: pointer;
+  transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .creator-tools__error {
@@ -819,7 +917,7 @@
   padding: 4px;
   border-radius: 999px;
   background: rgba(0, 0, 0, 0.78);
-  color: #fff;
+  color: var(--uni-text);
   font-family: var(--uni-display-font);
   font-size: 12px;
   font-weight: 900;
@@ -830,8 +928,8 @@
   display: grid;
   gap: 5px;
   padding: 10px;
-  border: 1px solid #2a2a2a;
-  border-radius: 13px;
+  border: 1px solid var(--uni-border);
+  border-radius: 18px;
   background: var(--uni-surface-raised);
   color: var(--uni-text);
   font-size: 12px;
@@ -867,13 +965,36 @@
   min-width: 44px;
   min-height: 44px;
   flex: 1;
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  border: 1px solid var(--uni-border-strong);
   border-radius: 999px;
   background: var(--uni-surface);
   color: var(--uni-text);
   font-size: 12px;
   font-weight: 800;
   cursor: pointer;
+}
+
+.booking-card__qr {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+}
+
+.booking-card__qr img {
+  width: 160px;
+  max-width: 100%;
+  aspect-ratio: 1;
+  padding: 8px;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.booking-card__qr p {
+  margin: 0;
+  color: var(--uni-text);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
 }
 
 .booking-card__actions button:disabled {
@@ -885,7 +1006,7 @@
 .account-panel__notice {
   margin: 0;
   padding: 10px 12px;
-  border-radius: 12px;
+  border-radius: 14px;
   font-size: 12px;
   font-weight: 700;
   line-height: 1.4;
@@ -898,14 +1019,21 @@
 
 .account-panel__notice {
   background: rgba(255, 106, 0, 0.18);
-  color: #fff;
+  color: var(--uni-text);
 }
 
-.account-panel__logout {
+.account-panel__secondary {
   width: 100%;
-  border: 1px solid rgba(255, 255, 255, 0.35);
-  background: transparent;
-  color: #fff;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: #ff6a00;
+  color: #111;
+  font-family: var(--uni-display-font);
+  font-size: 12px;
+  font-weight: 900;
+  cursor: pointer;
 }
 
 .account-panel button:focus-visible,
@@ -915,11 +1043,26 @@
 }
 
 .account-panel button:active:not(:disabled) {
-  transform: scale(0.95);
+  transform: scale(0.96);
+}
+
+.account-panel button:not(:disabled):hover:not(:active) {
+  transform: translateY(-1px);
 }
 
 .account-panel button:disabled {
   cursor: not-allowed;
+}
+
+/* Gen-Z accent: neon orange gradient on the primary action buttons */
+.account-panel__edit-button,
+.account-panel__switch-profile,
+.account-panel__primary,
+.account-panel__secondary,
+.profile-edit-card__actions .profile-edit-card__save,
+.availability-toggle.is-on,
+.profile-map-sharing__row > button.is-active {
+  background: linear-gradient(120deg, #ff6b00 0%, #ff8a3d 45%, #ffc46b 100%);
 }
 
 .verification-notice {
@@ -936,12 +1079,13 @@
 .verification-notice__title {
   font-size: 12px;
   font-weight: 800;
+  color: var(--uni-text);
 }
 
 .verification-notice__email,
 .verification-notice__status,
 .verification-notice__error {
-  color: #f1e7df;
+  color: var(--uni-muted);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -958,7 +1102,7 @@
   align-items: center;
   justify-content: center;
   padding: 0 10px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  border: 1px solid var(--uni-border-strong);
   border-radius: 999px;
   background: var(--uni-surface-raised);
   color: var(--uni-text);
@@ -993,5 +1137,6 @@
   .account-panel *::before,
   .account-panel *::after {
     transition: none !important;
+    animation: none !important;
   }
 }

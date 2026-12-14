@@ -81,8 +81,6 @@ export default function BottomSheet({
   function handleFocusIn(event) {
     const target = event.target
     if (!target?.matches?.('input, textarea, select')) return
-    // Wait for the on-screen keyboard to finish opening, then keep the field
-    // visible above it inside the sheet.
     window.setTimeout(() => {
       target.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
     }, 260)

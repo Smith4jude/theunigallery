@@ -22,6 +22,8 @@ import TermsOfService from './pages/TermsOfService.jsx'
 import GoogleOnboarding from './pages/GoogleOnboarding.jsx'
 import PrivacyAcceptance from './pages/PrivacyAcceptance.jsx'
 import Friends from './pages/Friends.jsx'
+import PairClaim from './pages/PairClaim.jsx'
+import { initTheme } from './lib/theme.js'
 
 function AppRoutes() {
   const { pathname } = useLocation()
@@ -58,6 +60,9 @@ function AppRoutes() {
       <Route path="/privacy-policy" element={<PrivacyPolicy />} />
       <Route path="/terms-of-service" element={<TermsOfService />} />
       <Route path="/google-onboarding" element={<GoogleOnboarding />} />
+      <Route path="/pair" element={<PairClaim />} />
+      <Route path="/pair/:token" element={<PairClaim />} />
+      <Route path="/connected/:pairingId" element={<PairClaim mode="byId" />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="/verify-email" element={<VerifyEmail />} />
@@ -87,6 +92,8 @@ function AppRoutes() {
 }
 
 function App() {
+  useEffect(() => initTheme(), [])
+
   return (
     <BrowserRouter>
       <AuthProvider>

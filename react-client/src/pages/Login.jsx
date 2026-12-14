@@ -23,6 +23,18 @@ function safeRedirectPath(value) {
   }
 }
 
+function pendingPairPath() {
+  const token = window.localStorage.getItem('pendingPairToken')
+  if (token) {
+    window.localStorage.removeItem('pendingPairToken')
+    return `/pair/${token}`
+  }
+  if (window.localStorage.getItem('pendingPairCode')) {
+    return '/pair'
+  }
+  return null
+}
+
 export default function Login() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -38,6 +50,8 @@ export default function Login() {
 
   if (loading) return <main className="uni-screen"><p className="status-text">Loading...</p></main>
   if (user) {
+    const pairPath = pendingPairPath()
+    if (pairPath) return <Navigate to={pairPath} replace />
     if (!user.ageConfirmed) return <Navigate to="/confirm-age" replace />
     const target = user.role
       ? '/home'
@@ -62,7 +76,7 @@ export default function Login() {
         String(formData.get('password') || ''),
         formData.get('remember') === 'on',
       )
-      navigate(safeRedirectPath(data.redirect), { replace: true })
+      navigate(pendingPairPath() || safeRedirectPath(data.redirect), { replace: true })
     } catch (submitError) {
       setError(submitError instanceof TypeError
         ? 'Cannot reach the server. Check your connection.'
@@ -95,7 +109,7 @@ export default function Login() {
       if (!session.authenticated) {
         throw new Error('Google sign-in succeeded, but the session could not be verified. Retry.')
       }
-      navigate(safeRedirectPath(data.redirect), { replace: true })
+      navigate(pendingPairPath() || safeRedirectPath(data.redirect), { replace: true })
     } catch (signInError) {
       setGoogleError(signInError instanceof TypeError
         ? 'Cannot reach the server. Check your connection, then retry Google sign-in.'

@@ -76,13 +76,50 @@ export default function MapPeek({
               />
             </span>
             <span className="map-peek__identity">
-              <span className="map-peek__name">{displayName}</span>
+              <span className="map-peek__name-row">
+                <span className="map-peek__name">{displayName}</span>
+                <span className="map-peek__role">
+                  {isCreator ? 'Creator' : 'Friend'}
+                </span>
+              </span>
               <span className="map-peek__meta">
-                {isCreator ? target.category : 'Friend'} · {band}
+                {isCreator && target.category ? `${target.category} · ${band}` : band}
               </span>
             </span>
-            <span aria-hidden="true" className="map-peek__more">›</span>
           </button>
+          {!isCreator ? (
+            <button
+              aria-label={`Message ${displayName}`}
+              className="map-peek__quick"
+              onClick={() => onMessage?.()}
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                fill="none"
+                height="20"
+                viewBox="0 0 24 24"
+                width="20"
+              >
+                <path
+                  d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l-2 2v-6a7.5 7.5 0 1 1 17-3.5Z"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="1.8"
+                />
+              </svg>
+            </button>
+          ) : bookable ? (
+            <button
+              aria-label={`Book ${displayName}`}
+              className="map-peek__quick map-peek__quick--book"
+              onClick={() => onBook?.()}
+              type="button"
+            >
+              Book
+            </button>
+          ) : null}
           <button
             aria-label={`Close ${displayName} preview`}
             className="map-peek__close"
@@ -91,26 +128,6 @@ export default function MapPeek({
           >
             <span aria-hidden="true" className="map-peek__close-glyph">×</span>
           </button>
-          {!isCreator && (
-            <div className="map-peek__actions">
-              <button
-                aria-label={`Report ${displayName}`}
-                className="map-peek__action"
-                onClick={onReport}
-                type="button"
-              >
-                Report
-              </button>
-              <button
-                aria-label={`Block ${displayName}`}
-                className="map-peek__action map-peek__action--block"
-                onClick={onBlock}
-                type="button"
-              >
-                Block
-              </button>
-            </div>
-          )}
         </section>
       )}
 

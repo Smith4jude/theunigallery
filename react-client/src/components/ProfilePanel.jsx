@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import QRCode from 'qrcode'
 import { useNavigate } from 'react-router-dom'
 import EmailVerificationNotice from './EmailVerificationNotice.jsx'
 import Avatar from './Avatar.jsx'
+import BottomSheet from './BottomSheet.jsx'
+import { useOverlayBackHandler } from '../lib/useOverlayBackHandler.js'
 import CreatorAvailabilityControls from './CreatorAvailabilityControls.jsx'
 import SharingControl from './SharingControl.jsx'
 import SwitchProfileSheet from './SwitchProfileSheet.jsx'
@@ -30,8 +33,11 @@ function formatBookingDate(booking) {
   return [booking.date, booking.time].filter(Boolean).join(' · ')
 }
 
+// Profile shows one row of posts; "View all" opens them in a sheet.
+const PROFILE_POSTS_PREVIEW_COUNT = 3
+
 async function fetchCreatorData() {
-  const data = await requestJson('/bookings')
+  const data = await requestJson('/bookings?includePairing=1')
   return Array.isArray(data.bookings) ? data.bookings : []
 }
 
@@ -40,17 +46,11 @@ export default function ProfilePanel({
   pendingFriendRequests = 0,
   onCreatePost,
   onIdentityChanged,
-  onLogout,
-  logoutError = '',
-  isLoggingOut = false,
 }) {
   const navigate = useNavigate()
   const activeIdentity = user?.activeIdentity
   const isCreator = activeIdentity?.type === 'creator'
   const hasCreatorProfile = user?.creatorProfileExists === true || isCreator
-  const hasLegacyCreatorData = !hasCreatorProfile &&
-    user?.role === 'client' &&
-    (user.acceptBookings || user.verified)
   const displayName = isCreator
     ? activeIdentity?.businessName || user?.creatorProfile?.businessName || 'Creator profile'
     : user?.spot || activeIdentity?.name || user?.username || 'Personal profile'
@@ -65,6 +65,7 @@ export default function ProfilePanel({
   const [busyAction, setBusyAction] = useState('')
   const [isSwitchSheetOpen, setIsSwitchSheetOpen] = useState(false)
   const [bookings, setBookings] = useState([])
+  const [bookingQr, setBookingQr] = useState({})
   const [personalBookingsError, setPersonalBookingsError] = useState('')
   const [personalBookingsLoadedIdentity, setPersonalBookingsLoadedIdentity] = useState(null)
   const [creatorDataError, setCreatorDataError] = useState('')
@@ -76,6 +77,7 @@ export default function ProfilePanel({
     error: '',
   })
   const [isEditingProfile, setIsEditingProfile] = useState(false)
+  const [isPostsSheetOpen, setIsPostsSheetOpen] = useState(false)
   const [displayNameDraft, setDisplayNameDraft] = useState(displayName)
   const [bioDraft, setBioDraft] = useState(profileBio)
   const [profileFieldErrors, setProfileFieldErrors] = useState({})
@@ -96,8 +98,12 @@ export default function ProfilePanel({
     : ''
   const isLoadingPosts = Boolean(activeIdentity?.id) &&
     profilePosts.identityId !== activeIdentity.id
+  const visiblePosts = posts.slice(0, PROFILE_POSTS_PREVIEW_COUNT)
   const isLoadingCreatorData = isCreator && user?.emailVerified &&
     creatorDataLoadedIdentity !== activeIdentity?.id
+  const showEmptyBookings = Boolean(user?.emailVerified &&
+    personalBookingsLoadedIdentity === activeIdentity?.id &&
+    !personalBookingsError && bookings.length === 0)
 
   useEffect(() => {
     if (!activeIdentity?.id) return
@@ -134,7 +140,7 @@ export default function ProfilePanel({
       return
     }
     let active = true
-    requestJson('/bookings')
+    requestJson('/bookings?includePairing=1')
       .then((data) => {
         if (!active) return
         setBookings(Array.isArray(data.bookings) ? data.bookings : [])
@@ -269,6 +275,79 @@ export default function ProfilePanel({
     }
   }
 
+  async function payBooking(booking) {
+    setActionError('')
+    setBusyAction(`payment-${booking.id}`)
+    try {
+      const data = await requestJson(`/bookings/${booking.id}/pay-demo`, { method: 'POST' })
+      setBookings((current) => current.map((entry) => (entry.id === booking.id
+        ? {
+            ...entry,
+            paymentStatus: data.paymentStatus || 'paid',
+            paidAt: data.paidAt || entry.paidAt || null,
+            pairing: data.pairing || entry.pairing,
+          }
+        : entry)))
+      setActionNotice('Demo verification confirmed — your QR code is ready.')
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not complete demo verification.'))
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  async function connectBooking(booking) {
+    setActionError('')
+    setBusyAction(`pairing-${booking.id}`)
+    try {
+      const data = await requestJson('/api/pair/claim', {
+        method: 'POST',
+        body: JSON.stringify({ bookingId: booking.id }),
+      })
+      navigate(`/connected/${data.pairingId}`)
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not connect with this creator.'))
+    } finally {
+      setBusyAction('')
+    }
+  }
+
+  async function showBookingQr(booking) {
+    if (bookingQr[booking.id]) {
+      setBookingQr((current) => {
+        const next = { ...current }
+        delete next[booking.id]
+        return next
+      })
+      return
+    }
+    setActionError('')
+    setBusyAction(`pairing-${booking.id}`)
+    try {
+      const data = await requestJson('/api/settings/pairing/booking', {
+        method: 'POST',
+        body: JSON.stringify({ bookingId: booking.id }),
+      })
+      let url = ''
+      try {
+        url = await QRCode.toDataURL(
+          `${window.location.origin}/pair/${data.token}`,
+          { width: 200, margin: 1 },
+        )
+      } catch {
+        url = ''
+      }
+      setBookingQr((current) => ({
+        ...current,
+        [booking.id]: { url, code: data.code, pairingId: data.pairingId },
+      }))
+    } catch (error) {
+      setActionError(getErrorMessage(error, 'Could not create a QR code for this booking.'))
+    } finally {
+      setBusyAction('')
+    }
+  }
+
   async function respondToBooking(bookingId, status) {
     if (busyAction) return
     setActionError('')
@@ -370,6 +449,8 @@ export default function ProfilePanel({
     setIsSwitchSheetOpen(false)
   }, [])
 
+  useOverlayBackHandler(isPostsSheetOpen, () => setIsPostsSheetOpen(false))
+
   return (
     <section className="account-panel" aria-label="Profile">
       <header className="account-panel__header">
@@ -378,12 +459,20 @@ export default function ProfilePanel({
           <h2>Profile</h2>
         </div>
         <button
-          aria-label="Settings"
-          className="account-panel__settings"
+          aria-label="Open settings"
+          className="account-panel__menu-button"
           onClick={() => navigate('/settings')}
           type="button"
         >
-          ⚙
+          <svg aria-hidden="true" height="20" viewBox="0 0 24 24" width="20">
+            <path
+              d="M4 7h16M4 12h16M4 17h16"
+              fill="none"
+              stroke="currentColor"
+              strokeLinecap="round"
+              strokeWidth="2.2"
+            />
+          </svg>
         </button>
       </header>
 
@@ -423,35 +512,36 @@ export default function ProfilePanel({
           )}
           {profileBio && <p>{profileBio}</p>}
         </div>
-        <button
-          className="account-panel__edit-button"
-          onClick={beginProfileEdit}
-          type="button"
-        >
-          Edit profile
-        </button>
+        <div className="account-panel__identity-actions">
+          <button
+            aria-describedby={!isCreator ? undefined : 'friends-personal-hint'}
+            aria-label={!isCreator && pendingFriendRequests > 0
+              ? `Friends, ${pendingFriendRequests} pending friend request${pendingFriendRequests === 1 ? '' : 's'}`
+              : 'Friends'}
+            className="account-panel__friends-chip"
+            disabled={isCreator}
+            onClick={() => navigate('/friends')}
+            type="button"
+          >
+            <span>Friends</span>
+            {!isCreator && pendingFriendRequests > 0 && (
+              <span className="account-panel__friends-badge">
+                <span aria-hidden="true">
+                  {pendingFriendRequests > 99 ? '99+' : pendingFriendRequests}
+                </span>
+              </span>
+            )}
+            <span aria-hidden="true">›</span>
+          </button>
+          <button
+            className="account-panel__edit-button"
+            onClick={beginProfileEdit}
+            type="button"
+          >
+            Edit profile
+          </button>
+        </div>
       </section>
-
-      <button
-        aria-describedby={!isCreator ? undefined : 'friends-personal-hint'}
-        aria-label={!isCreator && pendingFriendRequests > 0
-          ? `Friends, ${pendingFriendRequests} pending friend request${pendingFriendRequests === 1 ? '' : 's'}`
-          : 'Friends'}
-        className="account-panel__friends-row"
-        disabled={isCreator}
-        onClick={() => navigate('/friends')}
-        type="button"
-      >
-        <span>Friends</span>
-        {!isCreator && pendingFriendRequests > 0 && (
-          <span className="account-panel__friends-badge">
-            <span aria-hidden="true">
-              {pendingFriendRequests > 99 ? '99+' : pendingFriendRequests}
-            </span>
-          </span>
-        )}
-        <span aria-hidden="true">›</span>
-      </button>
       {isCreator && (
         <p className="account-panel__friends-hint" id="friends-personal-hint">
           Switch to your Personal profile to manage friends.
@@ -596,19 +686,31 @@ export default function ProfilePanel({
             {isLoadingPosts ? (
               <p className="profile-card__muted">Loading your posts…</p>
             ) : posts.length > 0 ? (
-              <div className="profile-post-grid" aria-label="Portfolio Highlights">
-                {posts.map((post) => (
-                  <img
-                    key={post.id}
-                    alt={post.caption || 'Creator post'}
-                    decoding="async"
-                    height="120"
-                    loading="lazy"
-                    src={post.photoUrl}
-                    width="120"
-                  />
-                ))}
-              </div>
+              <>
+                <div className="profile-post-grid" aria-label="Portfolio Highlights">
+                  {visiblePosts.map((post) => (
+                    <img
+                      key={post.id}
+                      alt={post.caption || 'Creator post'}
+                      decoding="async"
+                      height="120"
+                      loading="lazy"
+                      src={post.photoUrl}
+                      width="120"
+                    />
+                  ))}
+                </div>
+                {posts.length > PROFILE_POSTS_PREVIEW_COUNT && (
+                  <button
+                    aria-haspopup="dialog"
+                    className="profile-posts__toggle"
+                    onClick={() => setIsPostsSheetOpen(true)}
+                    type="button"
+                  >
+                    {`View all ${posts.length} posts`}
+                  </button>
+                )}
+              </>
             ) : !postsError && (
               <div className="profile-content-card__empty">
                 <p>Share your first post to get started.</p>
@@ -663,6 +765,41 @@ export default function ProfilePanel({
                   <p>This booking is currently unavailable.</p>
                 ) : (
                   <p>{booking.details}</p>
+                )}
+                {booking.pairing?.status === 'claimed' && (
+                  <p className="booking-card__hint">
+                    Paired with {booking.pairing.studentName || 'this student'} — they can
+                    see your paired photos.
+                  </p>
+                )}
+                {booking.paymentStatus !== 'paid' && booking.pairing?.status !== 'claimed' && (
+                  <p className="booking-card__hint">
+                    Awaiting student verification (demo) — the QR code generates after they verify.
+                  </p>
+                )}
+                {booking.paymentStatus === 'paid' && booking.pairing?.status === 'waiting' && (
+                  <>
+                    <div className="booking-card__actions">
+                      <button
+                        disabled={Boolean(busyAction)}
+                        onClick={() => void showBookingQr(booking)}
+                        type="button"
+                      >
+                        {bookingQr[booking.id] ? 'Hide QR code' : 'Show QR code'}
+                      </button>
+                    </div>
+                    {bookingQr[booking.id] && (
+                      <div className="booking-card__qr">
+                        {bookingQr[booking.id].url && (
+                          <img
+                            alt={`QR code for ${booking.clientName || 'student'}`}
+                            src={bookingQr[booking.id].url}
+                          />
+                        )}
+                        <p>{bookingQr[booking.id].code}</p>
+                      </div>
+                    )}
+                  </>
                 )}
                 {!booking.unavailable && booking.status === 'pending' && (
                   <div className="booking-card__actions">
@@ -731,19 +868,31 @@ export default function ProfilePanel({
             {isLoadingPosts ? (
               <p className="profile-card__muted">Loading your posts…</p>
             ) : posts.length > 0 ? (
-              <div className="profile-post-grid" aria-label="My posts">
-                {posts.map((post) => (
-                  <img
-                    key={post.id}
-                    alt={post.caption || 'Personal post'}
-                    decoding="async"
-                    height="120"
-                    loading="lazy"
-                    src={post.photoUrl}
-                    width="120"
-                  />
-                ))}
-              </div>
+              <>
+                <div className="profile-post-grid" aria-label="My posts">
+                  {visiblePosts.map((post) => (
+                    <img
+                      key={post.id}
+                      alt={post.caption || 'Personal post'}
+                      decoding="async"
+                      height="120"
+                      loading="lazy"
+                      src={post.photoUrl}
+                      width="120"
+                    />
+                  ))}
+                </div>
+                {posts.length > PROFILE_POSTS_PREVIEW_COUNT && (
+                  <button
+                    aria-haspopup="dialog"
+                    className="profile-posts__toggle"
+                    onClick={() => setIsPostsSheetOpen(true)}
+                    type="button"
+                  >
+                    {`View all ${posts.length} posts`}
+                  </button>
+                )}
+              </>
             ) : !postsError && (
               <div className="profile-content-card__empty">
                 <p>Share your first post to get started.</p>
@@ -754,36 +903,10 @@ export default function ProfilePanel({
             )}
           </section>
 
-          {!hasCreatorProfile && (
-            <section className="become-creator-card">
-              <div className="become-creator-card__top">
-                <span className="become-creator-card__camera" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M4 8h3l2-2.5h6L17 8h3v11H4z" />
-                    <circle cx="12" cy="13.5" r="3.2" />
-                  </svg>
-                </span>
-                <div>
-                  <p className="account-panel__eyebrow">GROW YOUR PRESENCE</p>
-                  <h3>{hasLegacyCreatorData ? 'Finish creator setup' : 'Become a Creator'}</h3>
-                </div>
-              </div>
-              <ul>
-                <li>Portfolio</li>
-                <li>Bookings</li>
-                <li>Custom map pin</li>
-              </ul>
-              <button
-                className="account-panel__primary"
-                onClick={() => navigate('/creator-setup')}
-                type="button"
-              >
-                {hasLegacyCreatorData ? 'Finish creator setup' : 'Become a Creator'}
-              </button>
-            </section>
-          )}
-
-          <section className="creator-tools__section profile-bookings" aria-labelledby="personal-bookings-title">
+          <section
+            className={`creator-tools__section profile-bookings${showEmptyBookings ? ' profile-bookings--compact' : ''}`}
+            aria-labelledby="personal-bookings-title"
+          >
             <h3 id="personal-bookings-title">Bookings</h3>
             {!user?.emailVerified && (
               <p className="creator-tools__muted">Verify your email to view bookings.</p>
@@ -810,27 +933,94 @@ export default function ProfilePanel({
                     <p>{booking.details}</p>
                   </>
                 )}
+                {booking.paymentStatus !== 'paid' && booking.pairing?.status !== 'claimed' && (
+                  <>
+                    <div className="booking-card__actions">
+                      <button
+                        disabled={busyAction === `payment-${booking.id}`}
+                        onClick={() => void payBooking(booking)}
+                        type="button"
+                      >
+                        {busyAction === `payment-${booking.id}`
+                          ? 'Verifying…'
+                          : 'Verify (Demo)'}
+                      </button>
+                    </div>
+                    <p className="booking-card__hint">
+                      Demo verification — no real money moves. Your QR code is generated after verification.
+                    </p>
+                  </>
+                )}
+                {booking.paymentStatus === 'paid' && booking.pairing?.status === 'waiting' && (
+                  <div className="booking-card__actions">
+                    <button
+                      disabled={busyAction === `pairing-${booking.id}`}
+                      onClick={() => void connectBooking(booking)}
+                      type="button"
+                    >
+                      {busyAction === `pairing-${booking.id}`
+                        ? 'Connecting…'
+                        : `Connect with ${booking.photographerName || 'creator'}`}
+                    </button>
+                  </div>
+                )}
+                {booking.pairing?.status === 'claimed' && (
+                  <div className="booking-card__actions">
+                    <button
+                      onClick={() => navigate(`/connected/${booking.pairing.id}`)}
+                      type="button"
+                    >
+                      View shared photos
+                    </button>
+                  </div>
+                )}
               </article>
             ))}
-            {user?.emailVerified && personalBookingsLoadedIdentity === activeIdentity?.id &&
-              !personalBookingsError && bookings.length === 0 && (
-                <p className="creator-tools__muted">No bookings yet.</p>
-              )}
+            {showEmptyBookings && (
+              <p className="creator-tools__muted profile-bookings__empty">No bookings yet.</p>
+            )}
           </section>
         </>
       )}
 
       {actionError && <p className="account-panel__error" role="alert">{actionError}</p>}
       {actionNotice && <p className="account-panel__notice" role="status">{actionNotice}</p>}
-      {logoutError && <p className="account-panel__error" role="alert">{logoutError}</p>}
-      <button
-        className="account-panel__logout"
-        disabled={isLoggingOut}
-        onClick={onLogout}
-        type="button"
-      >
-        {isLoggingOut ? 'Logging out…' : 'Log out'}
-      </button>
+      {isPostsSheetOpen && (
+        <BottomSheet
+          className="my-posts-sheet"
+          eyebrow={isCreator ? 'PORTFOLIO' : 'MY POSTS'}
+          onClose={() => setIsPostsSheetOpen(false)}
+          title={isCreator ? 'Portfolio Highlights' : 'My posts'}
+        >
+          {posts.length === 0 ? (
+            <p className="my-posts-sheet__detail">
+              {isCreator
+                ? 'No portfolio posts yet.'
+                : 'You haven’t posted anything yet.'}
+            </p>
+          ) : (
+            <>
+              <p className="my-posts-sheet__count">{posts.length} posts</p>
+              <div
+                className="profile-post-grid"
+                aria-label={isCreator ? 'Portfolio Highlights' : 'My posts'}
+              >
+                {posts.map((post) => (
+                  <img
+                    key={post.id}
+                    alt={post.caption || (isCreator ? 'Creator post' : 'Personal post')}
+                    decoding="async"
+                    height="120"
+                    loading="lazy"
+                    src={post.photoUrl}
+                    width="120"
+                  />
+                ))}
+              </div>
+            </>
+          )}
+        </BottomSheet>
+      )}
       {isSwitchSheetOpen && hasCreatorProfile && (
         <SwitchProfileSheet
           activeType={activeIdentity?.type}

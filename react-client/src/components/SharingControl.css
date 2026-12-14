@@ -7,7 +7,7 @@
 
 .sharing-control__status {
   margin: 0;
-  color: #ffd2ad;
+  color: var(--uni-accent-text);
   font-size: 14px;
   font-weight: 700;
   line-height: 1.45;
@@ -57,7 +57,7 @@
 .sharing-control__option.is-selected {
   border-color: var(--uni-accent);
   background: rgba(255, 107, 0, 0.18);
-  color: #fff;
+  color: var(--uni-text);
 }
 
 .sharing-control__option input {
@@ -125,7 +125,7 @@
 }
 
 .sharing-control__primary:disabled {
-  border-color: rgba(255, 255, 255, 0.18);
+  border-color: var(--uni-border);
   background: var(--uni-surface-raised);
   color: var(--uni-muted);
   cursor: not-allowed;

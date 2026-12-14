@@ -142,6 +142,8 @@ function layoutNearbyAvatars(creators, canvas, createButton, navigationBar, find
       positions[creator.id] = {
         left: bestCandidate.x,
         top: bestCandidate.y,
+        xRatio: bestCandidate.x / width,
+        yRatio: bestCandidate.y / height,
       }
       placedAreas.push(bestCandidate.area)
     }
@@ -188,7 +190,7 @@ const navigation = [
   { label: 'Profile', icon: 'profile' },
 ]
 
-export default function MapPage({ onLogout, logoutError = '', isLoggingOut = false }) {
+export default function MapPage() {
   const { user, refreshSession } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
@@ -1037,6 +1039,20 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
           </span>
         </div>
 
+        {selectedUser && avatarPositions[selectedUser.id] && (
+          <svg
+            aria-hidden="true"
+            className="map-selected-link"
+            preserveAspectRatio="none"
+            viewBox="0 0 100 100"
+          >
+            <path
+              d={`M 50 62 Q ${(50 + avatarPositions[selectedUser.id].xRatio * 100) / 2} ${(62 + avatarPositions[selectedUser.id].yRatio * 100) / 2 - 7} ${avatarPositions[selectedUser.id].xRatio * 100} ${avatarPositions[selectedUser.id].yRatio * 100}`}
+              vectorEffect="non-scaling-stroke"
+            />
+          </svg>
+        )}
+
         <div className="map-you" role="img" aria-label={`Your location as ${activeName || 'your profile'}`}>
           <Avatar
             className="map-you__avatar"
@@ -1070,7 +1086,6 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
               name={user.businessName || user.name}
               role={user.businessName ? 'creator' : 'student'}
             />
-            <span className="map-avatar__distance">{user.distance} m</span>
             {user.businessName && (
               <span className="map-avatar__badge" aria-hidden="true">
                 <Icon name="camera" size={12} />
@@ -1089,7 +1104,7 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
       <div className="map-header">
         <label className="map-search">
           <Icon name="search" size={22} />
-          <span className="sr-only">Search nearby profiles by exact username</span>
+          <span className="sr-only">Search nearby creators and friends by username</span>
           <input
             onBlur={() => setIsSearchFocused(false)}
             onChange={(event) => {
@@ -1098,7 +1113,7 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
               setNotice('')
             }}
             onFocus={() => setIsSearchFocused(true)}
-            placeholder="Search exact username…"
+            placeholder="Search for creator / friend"
             type="search"
             value={query}
           />
@@ -1161,6 +1176,15 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
               <span>{friendsEmptyState.buttonLabel}</span>
             </button>
           </div>
+        )}
+        {radarSearchCompleted && visibleUsers.length === 0 && !isSearching && (
+          <button
+            className="map-pymk-hint"
+            onClick={() => setIsFeedOpen(true)}
+            type="button"
+          >
+            No one nearby yet — see people you may know in Discover
+          </button>
         )}
         {sharingError && !isSharingOpen && (
           <p className="map-sharing-error" role="alert">{sharingError}</p>
@@ -1278,9 +1302,6 @@ export default function MapPage({ onLogout, logoutError = '', isLoggingOut = fal
           pendingFriendRequests={pendingFriendRequestCount}
           onCreatePost={() => setIsCreateOpen(true)}
           onIdentityChanged={handleIdentityChanged}
-          onLogout={onLogout}
-          logoutError={logoutError}
-          isLoggingOut={isLoggingOut}
         />
       )}
 

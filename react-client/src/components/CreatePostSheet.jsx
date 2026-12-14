@@ -16,6 +16,7 @@ export default function CreatePostSheet({
   const [photo, setPhoto] = useState('')
   const [caption, setCaption] = useState('')
   const [presetId, setPresetId] = useState('golden-hour')
+  const [visibility, setVisibility] = useState('public')
   const [question, setQuestion] = useState('')
   const [options, setOptions] = useState(['', ''])
   const [closesAt, setClosesAt] = useState('')
@@ -53,7 +54,12 @@ export default function CreatePostSheet({
     try {
       const result = await requestJson('/api/posts', {
         method: 'POST',
-        body: JSON.stringify({ photo, caption: caption.trim(), preset: presetId }),
+        body: JSON.stringify({
+          photo,
+          caption: caption.trim(),
+          preset: presetId,
+          visibility: user?.activeIdentity?.type === 'creator' ? visibility : 'public',
+        }),
       })
       if (!result?.ok || !result.post?.id) {
         throw new Error('The server returned an invalid post response.')
@@ -210,6 +216,19 @@ export default function CreatePostSheet({
               ))}
             </div>
           </fieldset>
+          {user?.activeIdentity?.type === 'creator' && (
+            <label>
+              Who can see this photo?
+              <select
+                aria-label="Who can see this photo?"
+                onChange={(event) => setVisibility(event.target.value)}
+                value={visibility}
+              >
+                <option value="public">Everyone (public gallery)</option>
+                <option value="paired">Only my paired student</option>
+              </select>
+            </label>
+          )}
           <label>
             Caption
             <textarea

@@ -7,6 +7,21 @@
     <meta name="referrer" content="no-referrer">
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <title>TheUniGallery</title>
+    <script>
+      try {
+        var storedTheme = localStorage.getItem('uni-theme');
+        var preference = (storedTheme === 'light' || storedTheme === 'dark' || storedTheme === 'system')
+          ? storedTheme
+          : 'dark';
+        var resolvedTheme = preference === 'system'
+          ? (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+          : preference;
+        document.documentElement.dataset.theme = resolvedTheme;
+        document.documentElement.dataset.themePreference = preference;
+      } catch (error) {
+        document.documentElement.dataset.theme = 'dark';
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

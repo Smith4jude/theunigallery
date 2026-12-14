@@ -12,8 +12,8 @@
   overflow: hidden;
   background:
     radial-gradient(circle at 50% 108%, rgba(255, 107, 0, 0.22), transparent 58%),
-    #0e0e10;
-  color: #fff;
+    var(--uni-background);
+  color: var(--uni-text);
 }
 
 .post-feed__header {
@@ -24,7 +24,7 @@
 
 .post-feed__header p {
   margin: 0 0 3px;
-  color: #ffc294;
+  color: var(--uni-accent-text);
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.12em;
@@ -77,7 +77,7 @@
 }
 
 .post-feed__find-photos:disabled {
-  border-color: rgba(255, 255, 255, 0.18);
+  border-color: var(--uni-border);
   background: rgba(255, 255, 255, 0.03);
   box-shadow: none;
   color: var(--uni-muted);
@@ -93,10 +93,10 @@
   align-items: center;
   gap: 8px;
   padding: 0 12px;
-  border: 1px solid rgba(255, 255, 255, 0.25);
+  border: 1px solid var(--uni-border-strong);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.09);
-  color: #ffc294;
+  background: var(--uni-fill);
+  color: var(--uni-accent-text);
 }
 
 .post-feed__search:focus-within {
@@ -114,13 +114,13 @@
   min-height: 44px;
   border: 0;
   background: transparent;
-  color: #fff;
+  color: var(--uni-text);
   font: inherit;
   font-size: 12px;
 }
 
 .post-feed__search input::placeholder {
-  color: #d7ccc4;
+  color: var(--uni-muted);
   opacity: 1;
 }
 
@@ -130,9 +130,9 @@
   gap: 6px;
   overflow-x: auto;
   padding: 4px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  border: 1px solid var(--uni-border);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--uni-fill);
   scrollbar-width: none;
 }
 
@@ -148,7 +148,7 @@
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: #eee2d8;
+  color: var(--uni-text);
   font-size: 12px;
   font-weight: 800;
   white-space: nowrap;
@@ -188,7 +188,7 @@
 .post-feed__refresh-status {
   margin: 0;
   padding: 4px 0;
-  color: #ffc294;
+  color: var(--uni-accent-text);
   font-size: 12px;
   text-align: center;
 }
@@ -315,16 +315,19 @@
   }
 
   .post-card__action,
-  .post-card__report {
+  .post-card__report,
+  .comments-sheet__like {
     transition: none;
   }
 
   .post-card__action:active:not(:disabled),
-  .post-card__report:active {
+  .post-card__report:active,
+  .comments-sheet__like:active:not(:disabled) {
     transform: none;
   }
 
-  .post-card__action.is-liked svg {
+  .post-card__action.is-liked svg,
+  .comments-sheet__like.is-liked svg {
     animation: none;
   }
 }
@@ -336,7 +339,7 @@
   max-width: 34ch;
   margin: 0;
   padding: 10px;
-  color: #eee2d8;
+  color: var(--uni-muted);
   font-size: 13px;
   line-height: 1.5;
   text-align: center;
@@ -442,9 +445,9 @@
 
 .post-card {
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid var(--uni-border);
   border-radius: 18px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--uni-surface);
   transition: transform 180ms ease;
 }
 
@@ -486,9 +489,9 @@
 }
 
 .post-card__author strong { font-size: 12px; }
-.post-card__author span { color: #e7ddd6; font-size: 12px; }
-.post-card__username { color: #eadfd7; font-size: 12px; }
-.post-card__author time { color: #ffc294; font-size: 12px; white-space: nowrap; }
+.post-card__author span { color: var(--uni-muted); font-size: 12px; }
+.post-card__username { color: var(--uni-muted); font-size: 12px; }
+.post-card__author time { color: var(--uni-accent-text); font-size: 12px; white-space: nowrap; }
 
 .post-card__photo {
   display: block;
@@ -502,14 +505,14 @@
 .post-card__caption {
   margin: 0;
   padding: 11px 13px 0;
-  color: #e4e4e7;
+  color: var(--uni-text);
   font-size: 13px;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
 .post-card__caption strong {
-  color: #fff;
+  color: var(--uni-text);
   font-weight: 800;
 }
 
@@ -537,7 +540,7 @@
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: #f4f4f5;
+  color: var(--uni-text);
   cursor: pointer;
   transition:
     transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1),
@@ -564,7 +567,7 @@
 }
 
 .post-card__action-count {
-  color: #f4f4f5;
+  color: var(--uni-text);
   font-size: 13px;
   font-weight: 800;
   font-variant-numeric: tabular-nums;
@@ -573,7 +576,7 @@
 
 .post-card__report {
   margin-left: auto;
-  color: #a1a1aa;
+  color: var(--uni-muted);
 }
 
 .post-card__comments-link {
@@ -582,7 +585,7 @@
   padding: 0 7px;
   border: 0;
   background: transparent;
-  color: #d4d4d8;
+  color: var(--uni-muted);
   font: inherit;
   font-size: 13px;
   text-align: left;
@@ -590,7 +593,7 @@
 }
 
 .post-card__comments-link:hover {
-  color: #fff;
+  color: var(--uni-text);
 }
 
 .post-card__action:focus-visible,
@@ -618,14 +621,14 @@
 }
 
 .post-card__content > p:not(.post-card__eyebrow, .post-card__poll-status, .post-card__poll-total) {
-  color: #eee2d8;
+  color: var(--uni-text);
   font-size: 12px;
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
 .post-card__eyebrow {
-  color: #ffc294;
+  color: var(--uni-accent-text);
   font-size: 12px;
   font-weight: 900;
   letter-spacing: 0.1em;
@@ -635,10 +638,10 @@
 .post-card__poll-options button {
   min-height: 44px;
   padding: 8px 13px;
-  border: 1px solid rgba(255, 255, 255, 0.3);
+  border: 1px solid var(--uni-border-strong);
   border-radius: 999px;
-  background: #fff;
-  color: #17110e;
+  background: var(--uni-surface-raised);
+  color: var(--uni-text);
   font-size: 12px;
   font-weight: 800;
   cursor: pointer;
@@ -652,7 +655,7 @@
 
 .post-card__poll-status,
 .post-card__poll-total {
-  color: #ffc294;
+  color: var(--uni-accent-text);
   font-size: 12px;
 }
 
@@ -737,10 +740,60 @@
   font-size: 13px;
 }
 
-.comments-sheet__post-author {
+.comments-sheet__caption {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 2px 2px 10px;
+  border-bottom: 1px solid var(--uni-border);
+}
+
+.comments-sheet__caption-text {
+  display: -webkit-box;
+  overflow: hidden;
   margin: 0;
-  color: #a1a1aa;
+  color: #e4e4e7;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.comments-sheet__caption-text strong {
+  color: #fff;
+  font-weight: 800;
+}
+
+.comments-sheet__sort {
+  display: flex;
+  gap: 6px;
+}
+
+.comments-sheet__sort button {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--uni-border);
+  border-radius: 999px;
+  background: transparent;
+  color: #d4d4d8;
+  font: inherit;
   font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.comments-sheet__sort button.is-active {
+  border-color: transparent;
+  background: linear-gradient(120deg, #ff6b00 0%, #ff8a3d 45%, #ffc46b 100%);
+  color: #241003;
+}
+
+.comments-sheet__error {
+  margin: 0;
+  color: #ffb4a8;
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .comments-sheet__list {
@@ -799,8 +852,9 @@
 
 .comments-sheet__comment-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   margin-top: 2px;
   color: #a1a1aa;
   font-size: 12px;
@@ -818,7 +872,7 @@
 
 .comments-sheet__comment-meta button {
   min-height: 44px;
-  padding: 0 2px;
+  padding: 0;
   border: 0;
   background: transparent;
   color: #ffc294;
@@ -828,8 +882,106 @@
   cursor: pointer;
 }
 
-.comments-sheet__comment-meta button:last-child {
-  margin-left: auto;
+.comments-sheet__comment-meta button:disabled {
+  opacity: 0.55;
+}
+
+.comments-sheet__like {
+  display: inline-flex;
+  min-width: 44px;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #f4f4f5;
+  cursor: pointer;
+  transition: transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.comments-sheet__like:active:not(:disabled) {
+  transform: scale(0.88);
+}
+
+.comments-sheet__like.is-liked {
+  color: #ff7a1a;
+}
+
+.comments-sheet__like.is-liked svg {
+  animation: post-like-pop 280ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.comments-sheet__like-count {
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.comments-sheet__pinned {
+  margin: 0 0 2px;
+  color: #ffc294;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.comments-sheet__replies-toggle {
+  min-height: 44px;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #a1a1aa;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.comments-sheet__replies {
+  display: grid;
+  gap: 14px;
+  margin-top: 4px;
+  padding-left: 12px;
+  border-left: 1px solid var(--uni-border);
+}
+
+.comments-sheet__comment--reply .comments-sheet__avatar {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+}
+
+.comments-sheet__reply-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 2px 12px;
+  border-radius: 14px;
+  background: rgba(255, 107, 0, 0.16);
+  color: #ffd9bd;
+  font-size: 12px;
+}
+
+.comments-sheet__reply-chip strong {
+  color: #fff;
+}
+
+.comments-sheet__reply-chip button {
+  display: grid;
+  min-width: 44px;
+  min-height: 44px;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: #ffd9bd;
+  font-size: 20px;
+  cursor: pointer;
 }
 
 .comments-sheet__form {
@@ -892,16 +1044,16 @@
 }
 
 .find-photos-sheet .bottom-sheet__close {
-  background: rgba(255, 255, 255, 0.12);
-  color: #fff;
+  background: var(--uni-surface-raised);
+  color: var(--uni-text);
 }
 
 .find-photos-sheet .bottom-sheet__eyebrow {
-  color: #ffc294;
+  color: var(--uni-accent-text);
 }
 
 .find-photos-sheet .bottom-sheet__handle::before {
-  background: rgba(255, 255, 255, 0.35);
+  background: var(--uni-border-strong);
 }
 
 .find-photos__hero {
@@ -937,7 +1089,7 @@
 .find-photos__empty,
 .find-photos__consent-explainer p {
   margin: 0;
-  color: #e4e4e7;
+  color: var(--uni-muted);
   font-size: 13px;
   line-height: 1.5;
 }
@@ -950,7 +1102,7 @@
 }
 
 .find-photos__consent-explainer p strong {
-  color: #ffd2ad;
+  color: var(--uni-accent-text);
 }
 
 .find-photos__consent-explainer,
@@ -966,7 +1118,7 @@
   border: 1px solid rgba(255, 138, 61, 0.55);
   border-radius: 14px;
   background: rgba(255, 107, 0, 0.18);
-  color: #ffd2ad;
+  color: var(--uni-accent-text);
   font-size: 13px;
   font-weight: 800;
   animation: find-photos-in 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
@@ -1084,7 +1236,7 @@
   border: 1px solid rgba(255, 107, 0, 0.55);
   border-radius: 999px;
   background: transparent;
-  color: #ffd2ad;
+  color: var(--uni-accent-text);
   font: inherit;
   font-weight: 800;
   cursor: pointer;
@@ -1106,7 +1258,7 @@
   border: 1px solid rgba(255, 107, 0, 0.5);
   border-radius: 12px;
   background: rgba(255, 107, 0, 0.12);
-  color: #ffd2ad;
+  color: var(--uni-danger-text);
   font-size: 13px;
 }
 
@@ -1114,6 +1266,106 @@
   display: grid;
   gap: 10px;
   animation: find-photos-in 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.pymk {
+  display: grid;
+  gap: 10px;
+}
+
+.pymk__header h3 {
+  margin: 0;
+  color: var(--uni-text);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.pymk__rail {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding: 2px 2px 6px;
+  scroll-snap-type: x mandatory;
+}
+
+.pymk__card {
+  display: grid;
+  flex: 0 0 132px;
+  scroll-snap-align: start;
+  justify-items: center;
+  gap: 3px;
+  padding: 14px 10px;
+  border: 1px solid var(--uni-border);
+  border-radius: 16px;
+  background: var(--uni-surface);
+  color: var(--uni-text);
+  text-align: center;
+}
+
+.pymk__avatar {
+  width: 52px;
+  height: 52px;
+}
+
+.pymk__card strong {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pymk__username {
+  color: var(--uni-muted);
+  font-size: 12px;
+}
+
+.pymk__reason {
+  color: var(--uni-accent-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.pymk__card button {
+  min-height: 44px;
+  margin-top: 6px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--uni-accent);
+  color: #111;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pymk__card button.pymk__card-button--sent {
+  border: 1px solid var(--uni-border);
+  background: var(--uni-surface-raised);
+  color: var(--uni-text);
+}
+
+.pymk__card button:disabled {
+  background: var(--uni-surface-raised);
+  color: var(--uni-muted);
+  cursor: default;
+}
+
+.find-photos__creator-first {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--uni-border);
+  border-radius: 16px;
+  background: var(--uni-surface-raised);
+}
+
+.find-photos__creator-first p {
+  margin: 0;
+  color: var(--uni-text);
+  font-size: 13px;
 }
 
 .find-photos__results p {

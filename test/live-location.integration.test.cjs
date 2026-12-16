@@ -751,6 +751,30 @@ test('authenticated live radar filters availability and never returns coordinate
       },
     });
     assert.equal(bookWithPrice.status, 201);
+    const bookWithPriceBody = await readJson(bookWithPrice);
+
+    const duplicateBook = await request(url, '/book', {
+      method: 'POST',
+      cookie: studentCookie,
+      body: {
+        creatorId: creatorAccount.creatorProfile.id,
+        date: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+        time: '11:00',
+        details: 'Portrait session with a rate',
+      },
+    });
+    assert.equal(duplicateBook.status, 409);
+
+    const declineFirstBooking = await request(
+      url,
+      `/bookings/${bookWithPriceBody.booking.id}/respond`,
+      {
+        method: 'POST',
+        cookie: activeCreatorCookie,
+        body: { status: 'declined' },
+      },
+    );
+    assert.equal(declineFirstBooking.status, 200);
 
     const clearCreatorRate = await request(url, '/api/creator-profile', {
       method: 'POST',

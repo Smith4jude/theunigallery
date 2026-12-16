@@ -80,6 +80,7 @@ const {
   pruneStalePositions,
   startRadarSearch,
 } = require('./live-location');
+const { createActionRateLimiter } = require('./rate-limit');
 const {
   SESSION_COOKIE,
   hashPassword,
@@ -274,13 +275,13 @@ const MAX_ACCOUNT_DELETIONS_PER_HOUR = 3;
 const MAX_ACCOUNT_DELETIONS_PER_IP_PER_HOUR = 10;
 const ACCOUNT_EXPORT_RATE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_ACCOUNT_EXPORTS_PER_DAY = 3;
-const MAX_POSTS_PER_HOUR = 10;
+const MAX_POSTS_PER_HOUR = 15;
 const MAX_PORTFOLIO_UPLOADS_PER_HOUR = 10;
 const ACCOUNT_EXPORT_GRANT_TTL_MS = 5 * 60 * 1000;
 const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000;
 const PASSWORD_RESET_WINDOW_MS = 60 * 60 * 1000;
 const MAX_PASSWORD_RESET_REQUESTS_PER_HOUR = 5;
-const MAX_BOOKINGS_PER_CLIENT_PER_HOUR = 3;
+const MAX_BOOKINGS_PER_CLIENT_PER_HOUR = 10;
 const BOOKING_RATE_WINDOW_MS = 60 * 60 * 1000;
 const MAX_MATCHES_PER_USER_PER_MINUTE = 5;
 const MAX_MATCHES_PER_IP_PER_MINUTE = 3;
@@ -391,9 +392,12 @@ const emailVerification = createEmailVerificationService({
 });
 
 class HttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, retryAfterSeconds) {
     super(message);
     this.status = status;
+    if (retryAfterSeconds) {
+      this.retryAfterSeconds = retryAfterSeconds;
+    }
   }
 }
 
@@ -492,10 +496,133 @@ async function sendFile(res, filePath, contentType, extraHeaders = {}) {
   res.end(data);
 }
 
+const REACT_ASSET_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.webmanifest': 'application/manifest+json',
+};
+
+// Map a URL pathname to a file inside react-client/dist, or null when the
+// request cannot be mapped to a safe in-dist path. Never throws on malformed
+// input (bad percent-encoding, null bytes, traversal attempts).
+function resolveReactDistPath(pathname) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\0')) return null;
+  const relativePath = decoded.replace(/^\/+/, '');
+  if (!relativePath) return null;
+  const resolved = path.resolve(REACT_DIST_DIR, relativePath);
+  if (!resolved.startsWith(`${REACT_DIST_DIR}${path.sep}`)) return null;
+  return resolved;
+}
+
+async function trySendReactDistFile(res, pathname) {
+  const filePath = resolveReactDistPath(pathname);
+  if (!filePath) return false;
+  let stat;
+  try {
+    stat = await fs.promises.stat(filePath);
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'ENAMETOOLONG', 'EINVAL'].includes(error.code)) {
+      return false;
+    }
+    throw error;
+  }
+  if (!stat.isFile()) return false;
+  const contentType =
+    REACT_ASSET_TYPES[path.extname(filePath).toLowerCase()] ||
+    'application/octet-stream';
+  // Vite emits content-hashed filenames under /assets/, so those can be
+  // cached aggressively; everything else stays no-store via sendFile.
+  const extraHeaders = pathname.startsWith('/assets/')
+    ? { 'Cache-Control': 'public, max-age=31536000, immutable' }
+    : undefined;
+  await sendFile(res, filePath, contentType, extraHeaders);
+  return true;
+}
+
+// A non-backend GET path is a client-side (React Router) route when it has
+// no file extension and is not a hidden/dot path or a traversal attempt.
+function isSpaRoutePath(pathname) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return false;
+  }
+  if (decoded.includes('\0') || decoded.includes('\\')) return false;
+  const segments = decoded.split('/').filter(Boolean);
+  if (segments.length === 0) return true;
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..' || segment.startsWith('.')) return false;
+  }
+  return !path.extname(segments[segments.length - 1]);
+}
+
+// True when the browser-set Origin is either explicitly allowlisted or is the
+// same host this request was addressed to. The second case covers single-port
+// deployments reached through a reverse proxy / port forwarder (for example a
+// VS Code forwarded https://<id>.lcl.link URL): the Origin matches the Host or
+// the proxy's X-Forwarded-Host / X-Original-Host header. A cross-site attacker
+// cannot make the browser send its own Origin while claiming our host.
+function isAllowedRequestOrigin(origin, req) {
+  if (typeof origin !== 'string' || !origin) return false;
+  let originUrl;
+  try {
+    originUrl = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (!['http:', 'https:'].includes(originUrl.protocol)) return false;
+  if (allowedOrigins.has(originUrl.origin)) return true;
+
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const candidateHeaders = [
+    req.headers.host,
+    ...(typeof forwardedHost === 'string' ? forwardedHost.split(',') : []),
+    ...(typeof req.headers['x-original-host'] === 'string'
+      ? req.headers['x-original-host'].split(',')
+      : []),
+  ];
+  for (const rawHost of candidateHeaders) {
+    const host = typeof rawHost === 'string' ? rawHost.trim() : '';
+    if (!host) continue;
+    try {
+      if (new URL(`${originUrl.protocol}//${host}`).host === originUrl.host) {
+        return true;
+      }
+    } catch {
+      // Ignore a malformed Host / forwarded-host value.
+    }
+  }
+  return false;
+}
+
 function applyCors(req, res) {
   const origin = req.headers.origin;
   if (!origin) return true;
-  if (!allowedOrigins.has(origin)) return false;
+  if (!isAllowedRequestOrigin(origin, req)) return false;
 
   res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Access-Control-Allow-Credentials', 'true');
@@ -1511,7 +1638,7 @@ function requireSameOriginAdminMutation(req) {
   if (process.env.APP_BASE_URL) {
     allowed.add(new URL(process.env.APP_BASE_URL).origin);
   }
-  if (!allowed.has(originValue)) {
+  if (!allowed.has(originValue) && !isAllowedRequestOrigin(originValue, req)) {
     throw new HttpError(403, 'A same-origin request is required.');
   }
 }
@@ -1706,6 +1833,19 @@ function takeRateLimit(bucket, key, limit, windowMs, now = Date.now()) {
   recent.push(now);
   bucket.set(key, recent);
   return true;
+}
+
+const actionRateLimiter = createActionRateLimiter();
+
+function takeActionRateLimit(req, userId, action, limits) {
+  const key = userId ? `u:${userId}:${action}` : `ip:${requestIp(req)}:${action}`;
+  return actionRateLimiter.take(key, limits);
+}
+
+function throwIfActionRateLimited(result, message) {
+  if (!result.allowed) {
+    throw new HttpError(429, message, result.retryAfterSeconds);
+  }
 }
 
 function moderationReason(value) {
@@ -3030,6 +3170,46 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (pathname === '/api/saved-creators') {
+      const user = requireSession(req);
+      const creators = db.listSavedCreators(user.id).map((row) => ({
+        creatorIdentityId: row.creator_identity_id,
+        userId: row.creator_user_id,
+        businessName: row.business_name,
+        username: row.username,
+        name: row.spot || row.username,
+        category: row.category || '',
+        hourlyRate: row.hourly_rate ? row.hourly_rate / 100 : null,
+        acceptBookings: row.accept_bookings === 1,
+        hasPendingBooking: Boolean(
+          db.findPendingBookingByClientAndPhotographer(user.id, row.creator_user_id),
+        ),
+        photoUrl: `/photographer/${row.creator_identity_id}/photo`,
+        savedAt: row.saved_at,
+      }));
+      sendJSON(res, 200, { creators });
+      return;
+    }
+
+    if (pathname === '/api/suggestions/fellow-creators') {
+      const user = requireSession(req);
+      requireVerifiedEmail(user);
+      const creators = db.listFellowCreators(user.id).map((creator) => ({
+        creatorIdentityId: creator.creatorIdentityId,
+        userId: creator.creatorUserId,
+        businessName: creator.businessName,
+        username: db.findById(creator.creatorUserId)?.username || '',
+        category: creator.category,
+        photoUrl: creator.hasProfilePhoto
+          ? `/photographer/${creator.creatorIdentityId}/photo`
+          : null,
+        mutualSavers: creator.mutualSavers,
+        saversCount: creator.saversCount,
+      }));
+      sendJSON(res, 200, { creators });
+      return;
+    }
+
     if (pathname === '/api/suggestions/people') {
       const user = requireSession(req);
       requireVerifiedEmail(user);
@@ -3216,72 +3396,6 @@ async function handleRequest(req, res) {
       }
     }
 
-    let requestedAsset;
-    try {
-      requestedAsset = decodeURIComponent(pathname.slice(1));
-    } catch {
-      throw new HttpError(400, 'Invalid asset path.');
-    }
-    if (requestedAsset) {
-      const assetPath = path.resolve(REACT_DIST_DIR, requestedAsset);
-      if (!assetPath.startsWith(`${REACT_DIST_DIR}${path.sep}`)) {
-        throw new HttpError(404, 'Not found');
-      }
-
-      let assetStat = null;
-      try {
-        assetStat = await fs.promises.stat(assetPath);
-      } catch (error) {
-        if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
-      }
-      if (assetStat?.isFile()) {
-        const assetTypes = {
-          '.html': 'text/html; charset=utf-8',
-          '.css': 'text/css; charset=utf-8',
-          '.js': 'text/javascript; charset=utf-8',
-          '.json': 'application/json; charset=utf-8',
-          '.map': 'application/json; charset=utf-8',
-          '.svg': 'image/svg+xml',
-          '.png': 'image/png',
-          '.jpg': 'image/jpeg',
-          '.jpeg': 'image/jpeg',
-          '.webp': 'image/webp',
-          '.avif': 'image/avif',
-          '.ico': 'image/x-icon',
-          '.woff': 'font/woff',
-          '.woff2': 'font/woff2',
-          '.ttf': 'font/ttf',
-          '.otf': 'font/otf',
-          '.webmanifest': 'application/manifest+json',
-        };
-        await sendFile(
-          res,
-          assetPath,
-          assetTypes[path.extname(assetPath).toLowerCase()] ||
-            'application/octet-stream',
-        );
-        return;
-      }
-    }
-
-    if ([
-      '/', '/index.html', '/login', '/register', '/forgot-password',
-      '/reset-password', '/add-email', '/verify-email', '/who-are-you', '/role-select',
-      '/home', '/first-post', '/creator-setup', '/settings', '/privacy-policy', '/terms-of-service',
-      '/accept-privacy', '/friends',
-      '/google-onboarding', '/client', '/photographer',
-    ].includes(pathname)) {
-      const headers = pathname === '/reset-password'
-        ? { 'Referrer-Policy': 'no-referrer' }
-        : undefined;
-      await sendFile(
-        res,
-        path.join(REACT_DIST_DIR, 'index.html'),
-        'text/html; charset=utf-8',
-        headers
-      );
-      return;
-    }
     if (pathname === '/style.css') {
       await sendFile(res, path.join(__dirname, 'style.css'), 'text/css; charset=utf-8');
       return;
@@ -3418,12 +3532,14 @@ async function handleRequest(req, res) {
 
     if (pathname === '/api/posts' && req.method === 'GET') {
       const user = requireSession(req);
+      const savedCreatorIds = new Set(db.listSavedCreatorIds(user.id));
       sendJSON(res, 200, {
         posts: db.listPosts(50, Date.now(), user.id).map((post) => ({
           id: post.id,
           identity: publicIdentity(post.identity_id),
           caption: post.caption,
           preset: post.preset,
+          savedByViewer: savedCreatorIds.has(post.identity_id),
           createdAt: post.created_at,
           photoUrl: `/api/posts/${post.id}/photo`,
         })),
@@ -3458,6 +3574,7 @@ async function handleRequest(req, res) {
         : roleFilter === 'creator'
           ? 'creator'
           : 'personal';
+      const savedCreatorIds = new Set(db.listSavedCreatorIds(user.id));
       const photos = db.listPosts(50, Date.now(), user.id, identityType).map((post) => {
         const interactions = db.getPostInteractionSummary(
           post.id,
@@ -3475,6 +3592,7 @@ async function handleRequest(req, res) {
           likeCount: interactions?.like_count || 0,
           viewerLiked: Boolean(interactions?.viewer_liked),
           commentCount: interactions?.comment_count || 0,
+          savedByViewer: savedCreatorIds.has(post.identity_id),
         };
       });
       const events = db.listCampusEvents(user.id, Date.now(), 50, identityType).map((event) => ({
@@ -3488,6 +3606,7 @@ async function handleRequest(req, res) {
         createdAt: event.created_at,
         goingCount: event.going_count,
         viewerGoing: Boolean(event.viewer_going),
+        savedByViewer: savedCreatorIds.has(event.identity_id),
       }));
       const polls = db.listFeedPolls(user.id, Date.now(), 50, identityType).map((poll) => ({
         id: poll.id,
@@ -3498,6 +3617,7 @@ async function handleRequest(req, res) {
         isOpen: poll.closes_at > Date.now(),
         createdAt: poll.created_at,
         viewerVoteOptionId: poll.viewer_vote,
+        savedByViewer: savedCreatorIds.has(poll.identity_id),
         options: poll.options.map((option) => ({
           id: option.id,
           label: option.label,
@@ -5370,6 +5490,13 @@ async function handleRequest(req, res) {
       if (venue.length < 1 || venue.length > 160) {
         throw new HttpError(400, 'Event venue must be between 1 and 160 characters.');
       }
+      throwIfActionRateLimited(
+        takeActionRateLimit(req, author.id, 'post-creation', {
+          perMinute: 3,
+          perHour: MAX_POSTS_PER_HOUR,
+        }),
+        'Too many posts. Please wait a moment and try again.',
+      );
       const eventId = db.insertCampusEvent({
         owner_id: author.id,
         identity_id: author.activeIdentityId,
@@ -5430,6 +5557,13 @@ async function handleRequest(req, res) {
       if (!Number.isFinite(closesAt) || closesAt <= Date.now()) {
         throw new HttpError(400, 'Choose a future poll closing time.');
       }
+      throwIfActionRateLimited(
+        takeActionRateLimit(req, author.id, 'post-creation', {
+          perMinute: 3,
+          perHour: MAX_POSTS_PER_HOUR,
+        }),
+        'Too many posts. Please wait a moment and try again.',
+      );
       const pollId = db.createFeedPoll({
         owner_id: author.id,
         identity_id: author.activeIdentityId,
@@ -6147,6 +6281,48 @@ async function handleRequest(req, res) {
       return;
     }
 
+    if (pathname === '/api/saved-creators') {
+      requireVerifiedEmail(user);
+      throwIfActionRateLimited(
+        takeActionRateLimit(req, user.id, 'save-creator', { perMinute: 60 }),
+        'Too many saves. Please wait a moment and try again.',
+      );
+      const body = await readJSON(req);
+      const creatorIdentityId = Number(body.creatorIdentityId);
+      const profile = Number.isSafeInteger(creatorIdentityId) && creatorIdentityId > 0
+        ? db.findCreatorProfileByIdentityId(creatorIdentityId)
+        : null;
+      if (!profile) {
+        throw new HttpError(404, 'Creator not found.');
+      }
+      if (profile.user_id === user.id) {
+        throw new HttpError(400, 'You cannot save your own Creator profile.');
+      }
+      if (db.isAccountSuspended(profile.user_id) ||
+          db.areUsersBlocked(user.id, profile.user_id)) {
+        throw new HttpError(403, 'This creator is not available.');
+      }
+      db.saveCreator(user.id, creatorIdentityId);
+      sendJSON(res, 200, { ok: true, saved: true, creatorIdentityId });
+      return;
+    }
+
+    if (pathname === '/api/saved-creators/remove') {
+      requireVerifiedEmail(user);
+      throwIfActionRateLimited(
+        takeActionRateLimit(req, user.id, 'save-creator', { perMinute: 60 }),
+        'Too many saves. Please wait a moment and try again.',
+      );
+      const body = await readJSON(req);
+      const creatorIdentityId = Number(body.creatorIdentityId);
+      if (!Number.isSafeInteger(creatorIdentityId) || creatorIdentityId <= 0) {
+        throw new HttpError(400, 'A valid creator is required.');
+      }
+      db.unsaveCreator(user.id, creatorIdentityId);
+      sendJSON(res, 200, { ok: true, saved: false, creatorIdentityId });
+      return;
+    }
+
     if (pathname === '/api/account/email') {
       const body = await readJSON(req);
       const email = normalizeEmail(body.email);
@@ -6252,14 +6428,6 @@ async function handleRequest(req, res) {
           !['personal', 'creator'].includes(user.activeIdentityType)) {
         throw new HttpError(403, 'Choose a profile identity before posting.');
       }
-      if (!takeRateLimit(
-        postCreationUserRequestTimes,
-        user.id,
-        MAX_POSTS_PER_HOUR,
-        ACCOUNT_SETTINGS_RATE_WINDOW_MS,
-      )) {
-        throw new HttpError(429, 'Too many posts. Try again later.');
-      }
       if (typeof body.photo !== 'string') {
         throw new HttpError(400, 'A post photo is required');
       }
@@ -6282,6 +6450,13 @@ async function handleRequest(req, res) {
       if (caption.length > 280) {
         throw new HttpError(400, 'Caption must be 280 characters or fewer');
       }
+      throwIfActionRateLimited(
+        takeActionRateLimit(req, user.id, 'post-creation', {
+          perMinute: 3,
+          perHour: MAX_POSTS_PER_HOUR,
+        }),
+        'Too many posts. Please wait a moment and try again.',
+      );
 
       const normalizedPhoto = await normalizePostPhoto(body.photo);
       const photoFilename = `${crypto.randomUUID()}.jpg`;
@@ -6600,14 +6775,13 @@ async function handleRequest(req, res) {
     if (pathname === '/upload') {
       requireSameOriginMutation(req);
       const creatorUser = requireActiveCreator(req);
-      if (!takeRateLimit(
-        portfolioUploadUserRequestTimes,
-        creatorUser.id,
-        MAX_PORTFOLIO_UPLOADS_PER_HOUR,
-        ACCOUNT_SETTINGS_RATE_WINDOW_MS,
-      )) {
-        throw new HttpError(429, 'Too many photo uploads. Try again later.');
-      }
+      throwIfActionRateLimited(
+        takeActionRateLimit(req, creatorUser.id, 'post-creation', {
+          perMinute: 3,
+          perHour: MAX_POSTS_PER_HOUR,
+        }),
+        'Too many photo uploads. Please wait a moment and try again.',
+      );
       const body = await readJSON(req, MAX_PORTFOLIO_REQUEST_BYTES);
       const photographer = ensureDevice(creatorUser.id);
       if (!photographer.creatorProfileId) {
@@ -6907,13 +7081,15 @@ async function handleRequest(req, res) {
       if (details.length < 3 || details.length > 1000) {
         throw new HttpError(400, 'Event details must be between 3 and 1000 characters');
       }
-      if (!takeRateLimit(
-        bookingRequestTimes,
-        client.id,
-        MAX_BOOKINGS_PER_CLIENT_PER_HOUR,
-        BOOKING_RATE_WINDOW_MS
-      )) {
-        throw new HttpError(429, 'You can send up to 3 booking requests per hour.');
+      throwIfActionRateLimited(
+        takeActionRateLimit(req, client.id, 'booking-request', {
+          perMinute: 3,
+          perHour: MAX_BOOKINGS_PER_CLIENT_PER_HOUR,
+        }),
+        'Too many booking requests. Please wait a moment and try again.',
+      );
+      if (db.findPendingBookingByClientAndPhotographer(client.id, creatorUser.id)) {
+        throw new HttpError(409, 'You already have a booking request with this photographer.');
       }
 
       const bookingId = db.insertBooking({
@@ -7136,12 +7312,33 @@ async function handleRequest(req, res) {
     }
   }
 
-  if (req.method === 'GET' &&
-      req.headers.accept?.includes('text/html') &&
-      !pathname.startsWith('/api/') &&
-      !path.extname(pathname)) {
-    await sendFile(res, path.join(REACT_DIST_DIR, 'index.html'), 'text/html; charset=utf-8');
-    return;
+  // Single-port deployment: every API, upload, admin and legacy backend route
+  // above has had its chance to handle the request. What is left is the React
+  // production build in react-client/dist:
+  //   1. an existing build file (JS, CSS, fonts, images, etc.) is sent as-is;
+  //   2. any other non-backend GET/HEAD client-side route falls back to
+  //      index.html so refreshes and deep links work.
+  if (req.method === 'GET' || req.method === 'HEAD') {
+    const isBackendPath =
+      pathname === '/api' || pathname.startsWith('/api/') ||
+      pathname === '/uploads' || pathname.startsWith('/uploads/') ||
+      pathname === '/admin' || pathname.startsWith('/admin/') ||
+      pathname === '/socket.io' || pathname.startsWith('/socket.io/') ||
+      pathname === '/device' || pathname.startsWith('/device/');
+    if (!isBackendPath) {
+      if (await trySendReactDistFile(res, pathname)) return;
+      if (isSpaRoutePath(pathname)) {
+        await sendFile(
+          res,
+          path.join(REACT_DIST_DIR, 'index.html'),
+          'text/html; charset=utf-8',
+          pathname === '/reset-password'
+            ? { 'Referrer-Policy': 'no-referrer' }
+            : undefined
+        );
+        return;
+      }
+    }
   }
 
   throw new HttpError(404, 'Not found');
@@ -7163,7 +7360,16 @@ const server = http.createServer((req, res) => {
       return;
     }
     if (error instanceof HttpError) {
-      sendJSON(res, error.status, { ok: false, error: error.message });
+      if (error.retryAfterSeconds) {
+        res.setHeader('Retry-After', String(error.retryAfterSeconds));
+      }
+      sendJSON(res, error.status, {
+        ok: false,
+        error: error.message,
+        ...(error.retryAfterSeconds
+          ? { retryAfterSeconds: error.retryAfterSeconds }
+          : {}),
+      });
       return;
     }
     console.error('[SERVER] Request failed:', error instanceof Error ? `${error.name}: ${error.message}` : 'Unknown error');
@@ -7181,7 +7387,8 @@ io = new SocketServer(server, {
     const sameOriginFetch = origin === undefined &&
       req.headers['sec-fetch-site'] === 'same-origin';
     callback(null, sameOriginFetch ||
-      (typeof origin === 'string' && socketAllowedOrigins.has(origin)));
+      (typeof origin === 'string' &&
+        (socketAllowedOrigins.has(origin) || isAllowedRequestOrigin(origin, req))));
   },
 });
 io.use(createSocketAuthMiddleware({

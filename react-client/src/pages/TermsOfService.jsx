@@ -1,11 +1,25 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { useAuth } from '../context/useAuth.js'
 import { requestJson } from '../lib/api.js'
 import './Settings.css'
 
 export default function TermsOfService() {
   const navigate = useNavigate()
+  const location = useLocation()
+  const { user } = useAuth()
   const [supportEmail, setSupportEmail] = useState('')
+
+  // Return to wherever the reader came from (register, onboarding, settings,
+  // acceptance prompt, or another legal page). Only fall back to a fixed page
+  // when this document was opened directly with no in-app history.
+  function goBack() {
+    if (location.key !== 'default') {
+      navigate(-1)
+      return
+    }
+    navigate(user ? '/settings' : '/register', { replace: true })
+  }
 
   useEffect(() => {
     let active = true
@@ -28,9 +42,9 @@ export default function TermsOfService() {
       <div className="settings-shell">
         <header className="settings-header">
           <button
-            aria-label="Back to Settings"
+            aria-label="Go back"
             className="settings-header__back settings-header__back--label"
-            onClick={() => navigate('/settings')}
+            onClick={goBack}
             type="button"
           >
             {'‹ Back'}

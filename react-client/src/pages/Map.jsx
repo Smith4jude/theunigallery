@@ -1105,18 +1105,28 @@ export default function MapPage() {
         <label className="map-search">
           <Icon name="search" size={22} />
           <span className="sr-only">Search nearby creators and friends by username</span>
-          <input
-            onBlur={() => setIsSearchFocused(false)}
-            onChange={(event) => {
-              setQuery(event.target.value)
-              setSelectedUser(null)
-              setNotice('')
-            }}
-            onFocus={() => setIsSearchFocused(true)}
-            placeholder="Search for creator / friend"
-            type="search"
-            value={query}
-          />
+          <span className="map-search__field">
+            <input
+              onBlur={() => setIsSearchFocused(false)}
+              onChange={(event) => {
+                setQuery(event.target.value)
+                setSelectedUser(null)
+                setNotice('')
+              }}
+              onFocus={() => setIsSearchFocused(true)}
+              placeholder={query ? 'Search for creator / friend' : undefined}
+              type="search"
+              value={query}
+            />
+            {!query && (
+              <span aria-hidden="true" className="map-search__placeholder">
+                <span className="map-search__placeholder-scroll">
+                  <span>Search for creator / friend</span>
+                  <span>Search for creator / friend</span>
+                </span>
+              </span>
+            )}
+          </span>
         </label>
         {hiddenStatus && (
           <button
@@ -1165,7 +1175,7 @@ export default function MapPage() {
                 if (friendsEmptyState.action === 'sharing') {
                   setIsSharingOpen(true)
                 } else if (friendsEmptyState.action === 'find-friends') {
-                  navigate('/friends')
+                  navigate('/friends', { state: { from: 'map' } })
                 } else {
                   findNearbyCreators()
                 }

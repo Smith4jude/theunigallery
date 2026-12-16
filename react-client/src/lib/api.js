@@ -32,12 +32,18 @@ export async function requestJson(path, options = {}) {
 }
 
 export function getErrorMessage(error, fallback = 'The request could not be completed.') {
+  let message
   if (error instanceof TypeError) {
-    return 'Cannot reach the server. Check your connection and try again.'
-  }
-  if (error instanceof ApiError && error.status === 403 &&
+    message = 'Cannot reach the server. Check your connection and try again.'
+  } else if (error instanceof ApiError && error.status === 403 &&
       /creator profile|creator mode|switch to/i.test(error.message)) {
-    return 'Switch to your Creator profile to do this.'
+    message = 'Switch to your Creator profile to do this.'
+  } else {
+    message = error instanceof Error ? error.message : fallback
   }
-  return error instanceof Error ? error.message : fallback
+  const retryAfterSeconds = error?.retryAfterSeconds
+  if (Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+    return `${message} Please wait ${retryAfterSeconds}s and try again.`
+  }
+  return message
 }

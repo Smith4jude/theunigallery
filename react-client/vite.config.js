@@ -6,8 +6,10 @@ const backendTarget = process.env.GPC_API_TARGET || 'http://localhost:3000'
 export default defineConfig({
   plugins: [react()],
   server: {
+    host: true,
     port: 5173,
     strictPort: true,
+    allowedHosts: ['.lcl.link', '.lcl.host', '.devtunnels.ms', '.trycloudflare.com'],
     proxy: {
       '/socket.io': {
         target: backendTarget,

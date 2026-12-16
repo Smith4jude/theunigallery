@@ -824,6 +824,22 @@
   }
 }
 
+.settings-saved__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-saved__requested {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  color: var(--uni-accent-text);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .settings-pairing__qr {
   width: 200px;
   max-width: 100%;

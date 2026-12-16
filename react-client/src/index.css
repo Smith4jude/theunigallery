@@ -41,6 +41,16 @@
   text-rendering: optimizeLegibility;
 }
 
+/* Native-app style: scrollable areas scroll without visible bars. */
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+}
+
 :root[data-theme='light'] {
   color-scheme: light;
   --uni-background: #f3f3f4;

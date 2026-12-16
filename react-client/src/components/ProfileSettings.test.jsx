@@ -139,6 +139,24 @@ beforeEach(() => {
       }
       if (target.includes('/api/settings/pairing')) return { pairing: null }
       if (target.includes('/api/settings/people-you-may-know')) return { ok: true }
+      if (target.includes('/api/saved-creators/remove')) return { ok: true, saved: false }
+      if (target.includes('/api/saved-creators')) {
+        return {
+          creators: [{
+            creatorIdentityId: 4,
+            userId: 3,
+            businessName: 'Creator C Studio',
+            username: 'creatorc',
+            category: 'Portrait',
+            hourlyRate: 100,
+            acceptBookings: true,
+            hasPendingBooking: false,
+            photoUrl: null,
+            savedAt: Date.now(),
+          }],
+        }
+      }
+      if (target.endsWith('/book')) return { ok: true, booking: { id: 99 } }
       if (target.includes('/api/settings')) return settingsPayload
       if (target.includes('/api/profile/posts')) return { posts: [], count: 0 }
       if (target.includes('/api/pair/claim')) {
@@ -243,7 +261,7 @@ describe('one settings UI (≡ = Settings)', () => {
     renderApp('/settings')
 
     expect(await screen.findByText('SAVED / BOOKMARKED')).toBeTruthy()
-    expect(screen.getByText(/No saved posts yet/)).toBeTruthy()
+    expect(await screen.findByText('Creator C Studio')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: /Privacy and safety/ }))
 
@@ -345,6 +363,50 @@ describe('one settings UI (≡ = Settings)', () => {
       String(url).includes('/api/settings/people-you-may-know'))
     expect(call).toBeTruthy()
     expect(JSON.parse(call[1].body)).toEqual({ suggestMe: false })
+  })
+
+  it('lists saved photographers in Settings and removes them', async () => {
+    renderApp('/settings')
+
+    expect(await screen.findByText('Creator C Studio')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+
+    await waitFor(() => {
+      expect(screen.queryByText('Creator C Studio')).toBeNull()
+    })
+    const call = mockFetch.mock.calls.find(([url]) =>
+      String(url).includes('/api/saved-creators/remove'))
+    expect(call).toBeTruthy()
+    expect(JSON.parse(call[1].body)).toEqual({ creatorIdentityId: 4 })
+  })
+
+  it('requests a booking from a saved photographer via the sheet', async () => {
+    renderApp('/settings')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Request Booking' }))
+    expect(await screen.findByText('Book Creator C Studio')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Event' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Today' }))
+    fireEvent.change(screen.getByLabelText(/Note \(optional\)/), {
+      target: { value: 'Golden hour portraits' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send request' }))
+
+    expect(await screen.findByText('Requested')).toBeTruthy()
+    const call = mockFetch.mock.calls.find(([url]) => String(url).endsWith('/book'))
+    expect(call).toBeTruthy()
+    const body = JSON.parse(call[1].body)
+    expect(body.creatorId).toBe(4)
+    expect(body.details).toBe('Event shoot: Golden hour portraits')
+    expect(body.date).toBe(new Date().toISOString().slice(0, 10))
+  })
+
+  it('disables Request Booking for unverified users', async () => {
+    renderApp('/settings', { ...testUser, emailVerified: false })
+
+    const request = await screen.findByRole('button', { name: 'Request Booking' })
+    expect(request.disabled).toBe(true)
   })
 
   it('Log out in the one Settings UI asks for confirmation first', async () => {

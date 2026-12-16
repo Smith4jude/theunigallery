@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { CURRENCY_SYMBOL } from '../config.js'
+import { getErrorMessage, requestJson } from '../lib/api.js'
 import { formatAvailabilityTime } from '../lib/creatorAvailability.js'
 import Avatar from './Avatar.jsx'
 import BottomSheet from './BottomSheet.jsx'
@@ -18,6 +19,9 @@ export default function MapPeek({
   onReport,
 }) {
   const [expanded, setExpanded] = useState(false)
+  const [savedCreator, setSavedCreator] = useState(false)
+  const [saveBusy, setSaveBusy] = useState(false)
+  const [saveError, setSaveError] = useState('')
   const peekRef = useRef(null)
   const wasExpandedRef = useRef(false)
 
@@ -35,6 +39,41 @@ export default function MapPeek({
       peekRef.current?.focus({ preventScroll: true })
     }
   }, [expanded])
+
+  useEffect(() => {
+    if (!target?.businessName || !target?.id) return undefined
+    let active = true
+    requestJson('/api/saved-creators')
+      .then((data) => {
+        if (active) {
+          setSavedCreator(
+            (Array.isArray(data.creators) ? data.creators : [])
+              .some((creator) => creator.creatorIdentityId === target.id),
+          )
+        }
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [target?.businessName, target?.id])
+
+  async function toggleSavedCreator() {
+    if (!target?.id) return
+    const nextSaved = !savedCreator
+    setSaveError('')
+    setSaveBusy(true)
+    setSavedCreator(nextSaved)
+    try {
+      await requestJson(nextSaved ? '/api/saved-creators' : '/api/saved-creators/remove', {
+        method: 'POST',
+        body: JSON.stringify({ creatorIdentityId: target.id }),
+      })
+    } catch (saveCallError) {
+      setSavedCreator(!nextSaved)
+      setSaveError(getErrorMessage(saveCallError, 'Could not update saved photographers.'))
+    } finally {
+      setSaveBusy(false)
+    }
+  }
 
   if (!target) return null
 
@@ -140,6 +179,9 @@ export default function MapPeek({
         >
           <div className="map-peek-sheet__body">
             <p className="map-peek-sheet__band">{band}</p>
+            {saveError && (
+              <p className="map-peek-sheet__error" role="alert">{saveError}</p>
+            )}
             {isCreator && target.category && (
               <p className="map-peek-sheet__category">{target.category}</p>
             )}
@@ -154,6 +196,19 @@ export default function MapPeek({
               </p>
             )}
             <div className="map-peek-sheet__actions">
+              {isCreator && (
+                <button
+                  aria-pressed={savedCreator}
+                  className={savedCreator
+                    ? 'map-peek-sheet__quiet'
+                    : 'map-peek-sheet__primary'}
+                  disabled={saveBusy}
+                  onClick={() => void toggleSavedCreator()}
+                  type="button"
+                >
+                  {saveBusy ? 'Saving…' : savedCreator ? 'Saved' : 'Save photographer'}
+                </button>
+              )}
               {bookable && (
                 <button
                   className="map-peek-sheet__primary"

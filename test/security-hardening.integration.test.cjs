@@ -287,8 +287,10 @@ test('radar ignores caller coordinates; uploads are re-encoded and rate-limited'
     });
     assert.equal(portfolioUpload.status, 201, await readText(portfolioUpload.clone()).catch(() => ''));
 
-    // 3a. Post creation rate limit: 10/hour, the 11th is refused.
-    for (let i = 0; i < 10; i += 1) {
+    // 3a. Post creation rate limit: 3/minute burst (the 15/hour cap is
+    // covered by the rate-limiter unit tests), the 4th is refused with
+    // a retryAfterSeconds hint.
+    for (let i = 0; i < 3; i += 1) {
       const post = await request(url, '/api/posts', {
         method: 'POST',
         cookie: seeker.cookie,
@@ -296,16 +298,19 @@ test('radar ignores caller coordinates; uploads are re-encoded and rate-limited'
       });
       assert.equal(post.status, 201, `post ${i} failed: ${await readText(post.clone()).catch(() => '')}`);
     }
-    const eleventhPost = await request(url, '/api/posts', {
+    const fourthPost = await request(url, '/api/posts', {
       method: 'POST',
       cookie: seeker.cookie,
       body: { photo: jpegDataUrl, caption: 'one too many', preset: 'golden-hour' },
     });
-    assert.equal(eleventhPost.status, 429);
+    assert.equal(fourthPost.status, 429);
+    const fourthPostBody = JSON.parse(await readText(fourthPost.clone()));
+    assert.ok(fourthPostBody.retryAfterSeconds >= 1);
+    assert.ok(fourthPost.headers.get('retry-after') !== null);
 
-    // 3b. Portfolio upload rate limit: 1 already used above, 9 more pass,
-    // the next is refused.
-    for (let i = 0; i < 9; i += 1) {
+    // 3b. Portfolio upload rate limit (shared creation bucket):
+    // 1 already used above, 2 more pass, the next is refused.
+    for (let i = 0; i < 2; i += 1) {
       const upload = await request(url, '/upload', {
         method: 'POST',
         cookie: creator.cookie,
@@ -313,12 +318,12 @@ test('radar ignores caller coordinates; uploads are re-encoded and rate-limited'
       });
       assert.equal(upload.status, 201, `portfolio upload ${i} failed`);
     }
-    const eleventhUpload = await request(url, '/upload', {
+    const fourthUpload = await request(url, '/upload', {
       method: 'POST',
       cookie: creator.cookie,
       body: { image: pngDataUrl },
     });
-    assert.equal(eleventhUpload.status, 429);
+    assert.equal(fourthUpload.status, 429);
   } catch (error) {
     throw new Error(`${error.stack}\n--- server output ---\n${output}`);
   } finally {

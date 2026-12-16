@@ -2001,6 +2001,42 @@ function ensurePeopleYouMayKnowPrefsSchema() {
 
 ensurePeopleYouMayKnowPrefsSchema();
 
+function ensureSavedCreatorsSchema() {
+  const migrationName = 'saved_creators_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const tableExists = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'saved_creators'
+  `).get();
+  if (applied && tableExists) {
+    return;
+  }
+
+  createDatabaseBackup('Saved creators migration');
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS saved_creators (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        creator_identity_id INTEGER NOT NULL REFERENCES profile_identities(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, creator_identity_id)
+      );
+      CREATE INDEX IF NOT EXISTS saved_creators_creator_idx
+        ON saved_creators(creator_identity_id);
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Saved creators migration left invalid foreign-key references.');
+  }
+}
+
+ensureSavedCreatorsSchema();
+
 const statements = {
   insertUser: db.prepare(`
     INSERT INTO users (username, email, password_hash, role, spot, phone)
@@ -2012,6 +2048,34 @@ const statements = {
   `),
   updatePeopleYouMayKnowPrefs: db.prepare(`
     UPDATE users SET hide_pymk = ?, suggest_me = ? WHERE id = ?
+  `),
+  saveCreator: db.prepare(`
+    INSERT OR IGNORE INTO saved_creators (user_id, creator_identity_id, created_at)
+    VALUES (?, ?, ?)
+  `),
+  unsaveCreator: db.prepare(`
+    DELETE FROM saved_creators WHERE user_id = ? AND creator_identity_id = ?
+  `),
+  isCreatorSaved: db.prepare(`
+    SELECT 1 FROM saved_creators WHERE user_id = ? AND creator_identity_id = ?
+  `),
+  listSavedCreatorIds: db.prepare(`
+    SELECT creator_identity_id FROM saved_creators WHERE user_id = ?
+  `),
+  listSavedCreators: db.prepare(`
+    SELECT sc.creator_identity_id, sc.created_at AS saved_at,
+           cp.user_id AS creator_user_id, cp.business_name, cp.category,
+           cp.hourly_rate, cp.accept_bookings,
+           u.username, u.spot
+    FROM saved_creators sc
+    JOIN creator_profiles cp ON cp.identity_id = sc.creator_identity_id
+    JOIN users u ON u.id = cp.user_id
+    WHERE sc.user_id = ?
+    ORDER BY sc.created_at DESC, sc.creator_identity_id DESC
+  `),
+  savedCreatorCounts: db.prepare(`
+    SELECT creator_identity_id, COUNT(*) AS count
+    FROM saved_creators GROUP BY creator_identity_id
   `),
   acceptedFriendIds: db.prepare(`
     SELECT CASE WHEN user_low_id = ? THEN user_high_id ELSE user_low_id END AS other_id
@@ -3299,6 +3363,12 @@ const statements = {
     FROM bookings
     WHERE id = ?
   `),
+  findPendingBookingByClientAndPhotographer: db.prepare(`
+    SELECT id FROM bookings
+    WHERE client_id = ? AND photographer_id = ? AND status = 'pending'
+      AND completed_at IS NULL
+    LIMIT 1
+  `),
   markBookingPaid: db.prepare(`
     UPDATE bookings SET payment_status = 'paid', paid_at = @paid_at
     WHERE id = @id AND client_id = @client_id AND payment_status = 'unpaid'
@@ -4286,6 +4356,113 @@ function updatePeopleYouMayKnowPrefs(userId, { hidePeopleYouMayKnow, suggestMe }
   return statements.updatePeopleYouMayKnowPrefs.run(hide ? 1 : 0, suggest ? 1 : 0, userId).changes;
 }
 
+function saveCreator(userId, creatorIdentityId, now = Date.now()) {
+  return statements.saveCreator.run(userId, creatorIdentityId, now).changes;
+}
+
+function unsaveCreator(userId, creatorIdentityId) {
+  return statements.unsaveCreator.run(userId, creatorIdentityId).changes;
+}
+
+function isCreatorSaved(userId, creatorIdentityId) {
+  return Boolean(statements.isCreatorSaved.get(userId, creatorIdentityId));
+}
+
+function listSavedCreatorIds(userId) {
+  return statements.listSavedCreatorIds.all(userId).map((row) => row.creator_identity_id);
+}
+
+function listSavedCreators(userId) {
+  return statements.listSavedCreators.all(userId);
+}
+
+function listFellowCreators(viewerUserId, now = Date.now()) {
+  if (!Number.isSafeInteger(viewerUserId) || viewerUserId <= 0) return [];
+  const friendIds = statements.acceptedFriendIds
+    .all(viewerUserId, viewerUserId, viewerUserId)
+    .map((row) => row.other_id);
+  const savedByViewer = new Set(listSavedCreatorIds(viewerUserId));
+
+  const mutualByCreator = new Map();
+  if (friendIds.length > 0) {
+    const placeholders = friendIds.map(() => '?').join(', ');
+    const rows = db.prepare(`
+      SELECT creator_identity_id, user_id FROM saved_creators
+      WHERE user_id IN (${placeholders})
+    `).all(...friendIds);
+    for (const row of rows) {
+      mutualByCreator.set(
+        row.creator_identity_id,
+        (mutualByCreator.get(row.creator_identity_id) || 0) + 1,
+      );
+    }
+  }
+
+  // Booking/pairing hubs only boost ranking; they never surface a
+  // creator on their own and are never exposed to the viewer.
+  const bookedByFriendCreators = new Set();
+  if (friendIds.length > 0) {
+    const placeholders = friendIds.map(() => '?').join(', ');
+    const bookingRows = db.prepare(`
+      SELECT DISTINCT cp.identity_id AS creator_identity_id
+      FROM bookings b
+      JOIN creator_profiles cp ON cp.user_id = b.photographer_id
+      WHERE b.client_id IN (${placeholders})
+    `).all(...friendIds);
+    for (const row of bookingRows) bookedByFriendCreators.add(row.creator_identity_id);
+    const pairingRows = db.prepare(`
+      SELECT DISTINCT cp.identity_id AS creator_identity_id
+      FROM pairing_tokens pt
+      JOIN creator_profiles cp ON cp.user_id = pt.creator_user_id
+      WHERE pt.student_user_id IN (${placeholders})
+        AND pt.claimed_at IS NOT NULL AND pt.revoked_at IS NULL
+    `).all(...friendIds);
+    for (const row of pairingRows) bookedByFriendCreators.add(row.creator_identity_id);
+  }
+
+  const saversCountByCreator = new Map(
+    statements.savedCreatorCounts.all().map((row) => [row.creator_identity_id, row.count]),
+  );
+  const candidateIds = new Set([
+    ...mutualByCreator.keys(),
+    ...bookedByFriendCreators,
+    ...saversCountByCreator.keys(),
+  ]);
+
+  const results = [];
+  for (const creatorIdentityId of candidateIds) {
+    if (savedByViewer.has(creatorIdentityId)) continue;
+    const profile = findCreatorProfileByIdentityId(creatorIdentityId);
+    if (!profile) continue;
+    const creatorUserId = profile.user_id;
+    if (creatorUserId === viewerUserId) continue;
+    if (areUsersBlocked(viewerUserId, creatorUserId)) continue;
+    const creatorAccount = findById(creatorUserId);
+    if (!creatorAccount || creatorAccount.role === 'admin' ||
+        isAccountSuspended(creatorUserId, now)) {
+      continue;
+    }
+    const mutualSavers = mutualByCreator.get(creatorIdentityId) || 0;
+    const saversCount = saversCountByCreator.get(creatorIdentityId) || 0;
+    const bookedByFriends = bookedByFriendCreators.has(creatorIdentityId);
+    if (mutualSavers < 1 && saversCount < 3) continue;
+    results.push({
+      creatorIdentityId,
+      creatorUserId,
+      businessName: profile.business_name,
+      category: profile.category || '',
+      hasProfilePhoto: Boolean(profile.profile_photo),
+      mutualSavers,
+      bookedByFriends,
+      saversCount,
+      score: mutualSavers * 3 + (bookedByFriends ? 2 : 0) + saversCount,
+    });
+  }
+  return results
+    .sort((left, right) => right.score - left.score || left.creatorIdentityId - right.creatorIdentityId)
+    .slice(0, 10);
+}
+
 function hasAcceptedFriendship(firstId, secondId) {
   if (!Number.isSafeInteger(firstId) || firstId <= 0 ||
       !Number.isSafeInteger(secondId) || secondId <= 0 ||
@@ -5132,6 +5309,10 @@ function findBookingById(id) {
   return statements.findBookingById.get(id);
 }
 
+function findPendingBookingByClientAndPhotographer(clientId, photographerId) {
+  return statements.findPendingBookingByClientAndPhotographer.get(clientId, photographerId) || null;
+}
+
 function markBookingPaid(id, clientId, paidAt = Date.now()) {
   return statements.markBookingPaid.run({ id, client_id: clientId, paid_at: paidAt }).changes;
 }
@@ -5351,6 +5532,12 @@ module.exports = {
   hasAcceptedFriendship,
   listPeopleYouMayKnow,
   updatePeopleYouMayKnowPrefs,
+  saveCreator,
+  unsaveCreator,
+  isCreatorSaved,
+  listSavedCreatorIds,
+  listSavedCreators,
+  listFellowCreators,
   hasAcceptedBookingBetween,
   hasFutureAcceptedBooking,
   listOwnedFilesForAccount,
@@ -5463,6 +5650,7 @@ module.exports = {
   getProfilePostCounts,
   insertBooking,
   markBookingPaid,
+  findPendingBookingByClientAndPhotographer,
   findBookingById,
   listBookingsForPhotographer,
   listBookingsForClient,

@@ -382,6 +382,45 @@
   font-weight: 400;
 }
 
+.map-search__field {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+}
+
+.map-search__placeholder {
+  position: absolute;
+  left: 0;
+  right: 0;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--uni-muted);
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+.map-search__placeholder-scroll {
+  display: inline-flex;
+  animation: map-search-marquee 7s linear infinite;
+}
+
+.map-search__placeholder-scroll > span {
+  padding-right: 48px;
+}
+
+@keyframes map-search-marquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-search__placeholder-scroll {
+    animation: none;
+  }
+}
+
 .map-search input::placeholder {
   color: var(--uni-muted);
   opacity: 1;

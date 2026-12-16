@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { requestJson } from '../lib/api.js'
+import { getErrorMessage, requestJson } from '../lib/api.js'
 import { compressPostPhoto } from '../photographerImageCompression.js'
 import { photoPresets } from '../lib/photoPresets.js'
 import BottomSheet from './BottomSheet.jsx'
@@ -66,9 +66,7 @@ export default function CreatePostSheet({
       }
       onCreated()
     } catch (requestError) {
-      setError(requestError instanceof Error
-        ? requestError.message
-        : 'Your post could not be saved.')
+      setError(getErrorMessage(requestError, 'Your post could not be saved.'))
     } finally {
       setIsSaving(false)
     }
@@ -97,9 +95,7 @@ export default function CreatePostSheet({
       }
       onCreated()
     } catch (requestError) {
-      setError(requestError instanceof Error
-        ? requestError.message
-        : 'Your poll could not be created.')
+      setError(getErrorMessage(requestError, 'Your poll could not be created.'))
     } finally {
       setIsSaving(false)
     }
@@ -123,9 +119,7 @@ export default function CreatePostSheet({
       })
       onCreated()
     } catch (requestError) {
-      setError(requestError instanceof Error
-        ? requestError.message
-        : 'Could not create the event.')
+      setError(getErrorMessage(requestError, 'Could not create the event.'))
     } finally {
       setIsSaving(false)
     }

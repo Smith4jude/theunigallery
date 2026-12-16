@@ -97,6 +97,9 @@ export default function PostFeedPanel({
   const [pymkBusyId, setPymkBusyId] = useState(null)
   const [pymkConfirmPerson, setPymkConfirmPerson] = useState(null)
   const [pymkConfirmError, setPymkConfirmError] = useState('')
+  const [savedCreatorIds, setSavedCreatorIds] = useState([])
+  const [saveBusyId, setSaveBusyId] = useState(null)
+  const [fellowCreators, setFellowCreators] = useState([])
   const [matchSelfie, setMatchSelfie] = useState('')
   const [matchConsent, setMatchConsent] = useState(false)
   const [isMatching, setIsMatching] = useState(false)
@@ -710,6 +713,76 @@ export default function PostFeedPanel({
     }
   }
 
+  async function toggleSaveCreator(identity) {
+    const creatorIdentityId = identity?.id
+    if (!Number.isSafeInteger(creatorIdentityId)) return
+    const currentlySaved = savedCreatorIds.includes(creatorIdentityId)
+    const removedFellow = currentlySaved
+      ? null
+      : fellowCreators.find((creator) => creator.creatorIdentityId === creatorIdentityId) || null
+    setActionError('')
+    setSaveBusyId(creatorIdentityId)
+    setSavedCreatorIds((current) => (currentlySaved
+      ? current.filter((id) => id !== creatorIdentityId)
+      : [...current, creatorIdentityId]))
+    if (!currentlySaved) {
+      setFellowCreators((current) =>
+        current.filter((creator) => creator.creatorIdentityId !== creatorIdentityId))
+    }
+    try {
+      await requestJson(currentlySaved ? '/api/saved-creators/remove' : '/api/saved-creators', {
+        method: 'POST',
+        body: JSON.stringify({ creatorIdentityId }),
+      })
+    } catch (saveError) {
+      setSavedCreatorIds((current) => (currentlySaved
+        ? [...current, creatorIdentityId]
+        : current.filter((id) => id !== creatorIdentityId)))
+      if (removedFellow) {
+        setFellowCreators((current) => (current.some(
+          (creator) => creator.creatorIdentityId === creatorIdentityId,
+        ) ? current : [...current, removedFellow]))
+      }
+      setActionError(getErrorMessage(saveError, 'Could not update saved photographers.'))
+    } finally {
+      setSaveBusyId(null)
+    }
+  }
+
+  function savePhotographerButton(identity) {
+    if (!identity?.businessName || identity.id === user?.activeIdentity?.id) return null
+    const saved = savedCreatorIds.includes(identity.id)
+    return (
+      <button
+        aria-label={saved
+          ? `Unsave photographer ${displayName(identity)}`
+          : `Save photographer ${displayName(identity)}`}
+        aria-pressed={saved}
+        className={`post-card__action post-card__action--save${saved ? ' is-saved' : ''}`}
+        disabled={!user?.emailVerified || saveBusyId === identity.id}
+        onClick={() => void toggleSaveCreator(identity)}
+        type="button"
+      >
+        <svg
+          aria-hidden="true"
+          fill={saved ? 'currentColor' : 'none'}
+          height="22"
+          viewBox="0 0 24 24"
+          width="22"
+        >
+          <path
+            d="M6 3.5h12A1.5 1.5 0 0 1 19.5 5v16L12 16.7 4.5 21V5A1.5 1.5 0 0 1 6 3.5Z"
+            stroke="currentColor"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            strokeWidth="1.9"
+          />
+        </svg>
+        <span>{saved ? 'Saved' : 'Save'}</span>
+      </button>
+    )
+  }
+
   async function connectBookingPairing(booking) {
     setMatchError('')
     try {
@@ -765,6 +838,28 @@ export default function PostFeedPanel({
       .catch(() => { if (active) setPymkPeople([]) })
     return () => { active = false }
   }, [user?.emailVerified, user?.hidePeopleYouMayKnow])
+
+  useEffect(() => {
+    if (user?.emailVerified !== true) return undefined
+    let active = true
+    requestJson('/api/suggestions/fellow-creators')
+      .then((data) => {
+        if (active) setFellowCreators(Array.isArray(data.creators) ? data.creators : [])
+      })
+      .catch(() => { if (active) setFellowCreators([]) })
+    return () => { active = false }
+  }, [user?.emailVerified])
+
+  useEffect(() => {
+    const savedIds = items
+      .filter((item) => item.savedByViewer && item.identity?.id)
+      .map((item) => item.identity.id)
+    if (savedIds.length === 0) return undefined
+    const frame = window.requestAnimationFrame(() => {
+      setSavedCreatorIds((current) => [...new Set([...current, ...savedIds])])
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [items])
 
   useEffect(() => {
     if (!faceMatchNotice) return undefined
@@ -906,12 +1001,22 @@ export default function PostFeedPanel({
         <label className="post-feed__search">
           <span aria-hidden="true">⌕</span>
           <span className="sr-only">Search posts or an exact username</span>
-          <input
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search posts or exact username…"
-            type="search"
-            value={query}
-          />
+          <span className="post-feed__search-field">
+            <input
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={query ? 'Search posts or exact username…' : undefined}
+              type="search"
+              value={query}
+            />
+            {!query && (
+              <span aria-hidden="true" className="post-feed__search-placeholder">
+                <span className="post-feed__search-placeholder-scroll">
+                  <span>Search posts or exact username…</span>
+                  <span>Search posts or exact username…</span>
+                </span>
+              </span>
+            )}
+          </span>
         </label>
         <button
           className="post-feed__find-photos"
@@ -1080,6 +1185,52 @@ export default function PostFeedPanel({
             </div>
           </section>
         )}
+        {fellowCreators.length > 0 && activeTab === 'for-you' && roleFilter === 'all' && (
+          <section className="pymk" aria-label="Fellow creators">
+            <div className="pymk__header">
+              <h3>Fellow Creators</h3>
+            </div>
+            <div className="pymk__rail">
+              {fellowCreators.map((creator) => {
+                const identity = {
+                  id: creator.creatorIdentityId,
+                  businessName: creator.businessName,
+                  username: creator.username,
+                  photoUrl: creator.photoUrl || undefined,
+                }
+                const reasonParts = []
+                if (creator.mutualSavers >= 2) {
+                  reasonParts.push('2+ friends saved this creator')
+                } else if (creator.mutualSavers === 1) {
+                  reasonParts.push('A friend saved this creator')
+                }
+                if (creator.saversCount >= 3) {
+                  reasonParts.push('Popular on campus')
+                }
+                return (
+                  <article className="pymk__card" key={creator.creatorIdentityId}>
+                    <Avatar
+                      className="pymk__avatar"
+                      identity={identity}
+                      name={creator.businessName}
+                      role="creator"
+                    />
+                    <strong>{creator.businessName}</strong>
+                    <span className="pymk__username">@{creator.username}</span>
+                    {creator.category && (
+                      <span className="pymk__reason">{creator.category}</span>
+                    )}
+                    <span className="pymk__reason">{reasonParts.join(' · ')}</span>
+                    {savePhotographerButton(identity)}
+                    <button className="pymk__view" onClick={viewCreatorPhotos} type="button">
+                      View
+                    </button>
+                  </article>
+                )
+              })}
+            </div>
+          </section>
+        )}
         {visibleItems.map((item) => (
           <article className="post-card" key={`${item.type}:${item.id}`}>
             <header className="post-card__author">
@@ -1160,6 +1311,7 @@ export default function PostFeedPanel({
                       </svg>
                       <span className="post-card__action-count">{item.commentCount}</span>
                     </button>
+                    {savePhotographerButton(item.identity)}
                     {item.identity?.id !== user?.activeIdentity?.id && (
                       <button
                         aria-label="Report post"
@@ -1204,6 +1356,7 @@ export default function PostFeedPanel({
                   onClick={() => void updateRsvp(item)}
                   type="button"
                 >{!user?.emailVerified ? 'VERIFY EMAIL TO RSVP' : item.viewerGoing ? 'GOING' : 'I’M GOING'} · {item.goingCount}</button>
+                {savePhotographerButton(item.identity)}
               </div>
             )}
             {item.type === 'poll' && (
@@ -1249,6 +1402,7 @@ export default function PostFeedPanel({
                 <p className="post-card__poll-total">
                   {item.options.reduce((total, option) => total + option.voteCount, 0)} votes
                 </p>
+                {savePhotographerButton(item.identity)}
               </div>
             )}
           </article>
@@ -1554,6 +1708,7 @@ export default function PostFeedPanel({
                         </strong>
                       </p>
                       <div className="find-photos__result-actions">
+                        {savePhotographerButton(selectedMatchCreator)}
                         <button onClick={viewCreatorPhotos} type="button">
                           See their photos
                         </button>

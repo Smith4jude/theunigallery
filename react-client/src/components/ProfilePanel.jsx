@@ -841,7 +841,7 @@ export default function ProfilePanel({
             ))}
             <button
               className="account-panel__secondary"
-              onClick={() => navigate('/creator-setup')}
+              onClick={() => navigate('/creator-setup', { state: { from: '/home' } })}
               type="button"
             >
               Edit Creator Profile
@@ -1028,7 +1028,7 @@ export default function ProfilePanel({
           onClose={handleCloseSwitchSheet}
           onEditCreator={() => {
             setIsSwitchSheetOpen(false)
-            navigate('/creator-setup')
+            navigate('/creator-setup', { state: { from: '/home' } })
           }}
           onSelect={(identityType) => {
             setIsSwitchSheetOpen(false)

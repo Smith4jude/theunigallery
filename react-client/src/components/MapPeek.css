@@ -207,6 +207,12 @@
   font-weight: 900;
 }
 
+.map-peek-sheet__error {
+  margin: 0;
+  color: var(--uni-danger-text);
+  font-size: 13px;
+}
+
 .map-peek-sheet__actions {
   display: flex;
   flex-wrap: wrap;

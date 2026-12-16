@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import Brand from '../components/Brand.jsx'
 import CreatorProfileForm from '../components/CreatorProfileForm.jsx'
 import EmailVerificationNotice from '../components/EmailVerificationNotice.jsx'
@@ -8,8 +8,20 @@ import './CreatorSetup.css'
 
 export default function CreatorSetup() {
   const navigate = useNavigate()
+  const location = useLocation()
   const { user, refreshSession } = useAuth()
   const [error, setError] = useState('')
+
+  function goBack() {
+    // Opened from the profile panel on Home: return there with the panel open.
+    if (location.state?.from === '/home') {
+      navigate('/home', { state: { openProfile: true } })
+      return
+    }
+    // Opened from Settings, or right after choosing the Creator role at
+    // sign-up: Settings is the safe place to continue from.
+    navigate('/settings')
+  }
 
   async function handleSaved() {
     const session = await refreshSession()
@@ -24,9 +36,9 @@ export default function CreatorSetup() {
     <main className="creator-setup">
       <section className="glass-card creator-setup__card">
         <button
-          aria-label="Back to settings"
+          aria-label="Go back"
           className="creator-setup__back"
-          onClick={() => navigate('/settings')}
+          onClick={goBack}
           type="button"
         >
           {'‹ Back'}

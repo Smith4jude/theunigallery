@@ -13,6 +13,7 @@ import {
   THEME_PREFERENCES,
 } from '../lib/theme.js'
 import FaceMatchConsentDialog from '../components/FaceMatchConsentDialog.jsx'
+import BookingRequestSheet from '../components/BookingRequestSheet.jsx'
 import LogoutConfirmDialog from '../components/LogoutConfirmDialog.jsx'
 import ModalDialog from '../components/ModalDialog.jsx'
 import {
@@ -95,6 +96,10 @@ export default function Settings() {
   const [themePreference, setThemePreference] = useState(() =>
     getStoredThemePreference())
   const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false)
+  const [savedCreators, setSavedCreators] = useState([])
+  const [requestedCreatorIds, setRequestedCreatorIds] = useState([])
+  const [bookingCreator, setBookingCreator] = useState(null)
+  const [savedBusyId, setSavedBusyId] = useState(null)
   const [pairing, setPairing] = useState(null)
   const [pairingCode, setPairingCode] = useState('')
   const [pairingQrUrl, setPairingQrUrl] = useState('')
@@ -110,6 +115,21 @@ export default function Settings() {
       .catch(() => { if (active) setPairing(null) })
     return () => { active = false }
   }, [creatorActive])
+
+  useEffect(() => {
+    let active = true
+    requestJson('/api/saved-creators')
+      .then((data) => {
+        if (!active) return
+        const creators = Array.isArray(data.creators) ? data.creators : []
+        setSavedCreators(creators)
+        setRequestedCreatorIds(
+          creators.filter((c) => c.hasPendingBooking).map((c) => c.creatorIdentityId),
+        )
+      })
+      .catch(() => { if (active) setSavedCreators([]) })
+    return () => { active = false }
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -247,6 +267,25 @@ export default function Settings() {
       setActionError(getErrorMessage(error, 'Could not cancel QR pairing.'))
     } finally {
       setPairingBusy(false)
+    }
+  }
+
+  async function removeSavedCreator(creator) {
+    const previous = savedCreators
+    setActionError('')
+    setSavedBusyId(creator.creatorIdentityId)
+    setSavedCreators((current) =>
+      current.filter((entry) => entry.creatorIdentityId !== creator.creatorIdentityId))
+    try {
+      await requestJson('/api/saved-creators/remove', {
+        method: 'POST',
+        body: JSON.stringify({ creatorIdentityId: creator.creatorIdentityId }),
+      })
+    } catch (error) {
+      setSavedCreators(previous)
+      setActionError(getErrorMessage(error, 'Could not remove this saved photographer.'))
+    } finally {
+      setSavedBusyId(null)
     }
   }
 
@@ -809,9 +848,48 @@ export default function Settings() {
 
                 <section className="settings-card" aria-labelledby="settings-saved-title">
                   <p className="settings-card__eyebrow" id="settings-saved-title">SAVED / BOOKMARKED</p>
-                  <p className="settings-help">
-                    No saved posts yet. Saved posts, events and galleries will appear here.
-                  </p>
+                  {savedCreators.length === 0 ? (
+                    <p className="settings-help">
+                      No saved photographers yet. Tap Save on a post to keep a photographer here.
+                    </p>
+                  ) : (
+                    savedCreators.map((creator) => (
+                      <SettingsRow
+                        detail={`${creator.category ? `${creator.category} · ` : ''}@${creator.username}`}
+                        key={creator.creatorIdentityId}
+                        action={(
+                          <span className="settings-saved__actions">
+                            {creator.hasPendingBooking ||
+                            requestedCreatorIds.includes(creator.creatorIdentityId) ? (
+                              <span className="settings-saved__requested" role="status">
+                                Requested
+                              </span>
+                            ) : (
+                              <button
+                                className="settings-pill"
+                                disabled={!user?.emailVerified ||
+                                  savedBusyId === creator.creatorIdentityId}
+                                onClick={() => setBookingCreator(creator)}
+                                type="button"
+                              >
+                                Request Booking
+                              </button>
+                            )}
+                            <button
+                              className="settings-link-pill"
+                              disabled={savedBusyId === creator.creatorIdentityId}
+                              onClick={() => void removeSavedCreator(creator)}
+                              type="button"
+                            >
+                              Remove
+                            </button>
+                          </span>
+                        )}
+                      >
+                        {creator.businessName}
+                      </SettingsRow>
+                    ))
+                  )}
                 </section>
 
                 <section className="settings-card" aria-labelledby="settings-appearance-title">
@@ -1310,6 +1388,25 @@ export default function Settings() {
           onContinue={() => {
             setIsBecomeCreatorSheetOpen(false)
             navigate('/creator-setup')
+          }}
+        />
+      )}
+      {bookingCreator && (
+        <BookingRequestSheet
+          creator={{
+            id: bookingCreator.creatorIdentityId,
+            businessName: bookingCreator.businessName,
+            hourlyRate: bookingCreator.hourlyRate,
+            acceptBookings: bookingCreator.acceptBookings,
+          }}
+          onClose={() => setBookingCreator(null)}
+          onCreated={() => {
+            setRequestedCreatorIds((current) =>
+              current.includes(bookingCreator.creatorIdentityId)
+                ? current
+                : [...current, bookingCreator.creatorIdentityId])
+            setBookingCreator(null)
+            setActionNotice('Booking request sent.')
           }}
         />
       )}

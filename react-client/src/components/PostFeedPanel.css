@@ -119,6 +119,45 @@
   font-size: 12px;
 }
 
+.post-feed__search-field {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+}
+
+.post-feed__search-placeholder {
+  position: absolute;
+  left: 0;
+  right: 0;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--uni-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.post-feed__search-placeholder-scroll {
+  display: inline-flex;
+  animation: post-feed-search-marquee 7s linear infinite;
+}
+
+.post-feed__search-placeholder-scroll > span {
+  padding-right: 48px;
+}
+
+@keyframes post-feed-search-marquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .post-feed__search-placeholder-scroll {
+    animation: none;
+  }
+}
+
 .post-feed__search input::placeholder {
   color: var(--uni-muted);
   opacity: 1;
@@ -550,6 +589,10 @@
 .post-card__action:active:not(:disabled),
 .post-card__report:active {
   transform: scale(0.9);
+}
+
+.post-card__action--save.is-saved {
+  color: var(--uni-accent-text);
 }
 
 .post-card__action.is-liked {
@@ -1345,6 +1388,12 @@
   border: 1px solid var(--uni-border);
   background: var(--uni-surface-raised);
   color: var(--uni-text);
+}
+
+.pymk__card button.pymk__view {
+  border: 1px solid var(--uni-border-strong);
+  background: transparent;
+  color: var(--uni-accent-text);
 }
 
 .pymk__card button:disabled {

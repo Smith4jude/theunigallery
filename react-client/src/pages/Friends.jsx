@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/useAuth.js'
 import { getErrorMessage, requestJson } from '../lib/api.js'
 import './Friends.css'
@@ -42,6 +42,7 @@ function FriendRow({ item, actions, confirmation }) {
 
 export default function Friends() {
   const navigate = useNavigate()
+  const location = useLocation()
   const { user } = useAuth()
   const [friendships, setFriendships] = useState(EMPTY_FRIENDSHIPS)
   const [isLoading, setIsLoading] = useState(true)
@@ -174,9 +175,17 @@ export default function Friends() {
       <div className="friends-shell">
         <header className="friends-header">
           <button
-            aria-label="Back to Profile"
+            aria-label="Go back"
             className="friends-header__back"
-            onClick={() => navigate('/home', { state: { openProfile: true } })}
+            onClick={() => {
+              // Opened from the Map's "Find friends" shortcut: return to the Map
+              // as it was, without forcing the profile panel open.
+              if (location.state?.from === 'map') {
+                navigate(-1)
+                return
+              }
+              navigate('/home', { state: { openProfile: true } })
+            }}
             type="button"
           >
             {'‹ Back'}

@@ -3090,6 +3090,56 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // Paystack webhook: server-to-server, no session cookie. Must run before
+  // session/privacy gates. Signature is HMAC-SHA512 of raw body with
+  // PAYSTACK_SECRET_KEY; invalid/missing signature => 401.
+  if (req.method === 'POST' && pathname === '/api/payments/webhook') {
+    const raw = await readRawBody(req);
+    const secret = process.env.PAYSTACK_SECRET_KEY || '';
+    const signature = String(req.headers['x-paystack-signature'] || '');
+    if (!secret || !signature) {
+      sendJSON(res, 401, { ok: false, error: 'Invalid signature' });
+      return;
+    }
+    const expected = crypto.createHmac('sha512', secret).update(raw).digest('hex');
+    const sigBuf = Buffer.from(signature);
+    const expBuf = Buffer.from(expected);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      sendJSON(res, 401, { ok: false, error: 'Invalid signature' });
+      return;
+    }
+    let event;
+    try { event = JSON.parse(raw.toString('utf8')); } catch { sendJSON(res, 400, { ok: false, error: 'Invalid JSON' }); return; }
+    const reference = event?.data?.reference;
+    if (!reference) { sendJSON(res, 400, { ok: false, error: 'Missing reference' }); return; }
+    const existing = db.findReceiptByReferenceId(reference);
+    if (existing && existing.payment_status === 'paid') {
+      sendJSON(res, 200, { ok: true, duplicate: true });
+      return;
+    }
+    if (existing) {
+      const paidAt = Date.now();
+      db.updateReceiptStatus({ reference_id: reference, payment_status: 'paid', paid_at: paidAt });
+      try {
+        if (db.db && typeof db.db.prepare === 'function') {
+          db.db.prepare(`
+            INSERT OR IGNORE INTO unlock_entitlements (user_id, item_type, item_id, creator_id, paid_at, payment_reference)
+            VALUES (?, ?, ?, ?, ?, ?)
+          `).run(existing.user_id, existing.item_type, existing.item_id, existing.creator_id, paidAt, reference);
+          const commission = calculateCommission(Number(existing.amount_minor || 0));
+          db.db.prepare(`
+            INSERT INTO creator_ledger (creator_id, reference_id, amount_minor, platform_fee_minor, creator_net_minor, status, created_at)
+            VALUES (?, ?, ?, ?, ?, 'credited', ?)
+          `).run(existing.creator_id, reference, Number(existing.amount_minor || 0), commission.platformFeeMinor, commission.creatorNetMinor, paidAt);
+        }
+      } catch (e) {
+        console.error('[WEBHOOK] post-payment side effect failed', e?.message || e);
+      }
+    }
+    sendJSON(res, 200, { ok: true });
+    return;
+  }
+
   if (req.session &&
       needsLegalAcceptance(req.session.user) &&
       pathname.startsWith('/api/') &&
@@ -7621,53 +7671,6 @@ async function handleRequest(req, res) {
       throw new HttpError(404, 'Receipt not found.');
     }
     sendJSON(res, 200, { receipt });
-    return;
-  }
-
-  if (req.method === 'POST' && pathname === '/api/payments/webhook') {
-    const raw = await readRawBody(req);
-    const secret = process.env.PAYSTACK_SECRET_KEY || '';
-    const signature = String(req.headers['x-paystack-signature'] || '');
-    if (!secret || !signature) {
-      sendJSON(res, 401, { ok: false, error: 'Invalid signature' });
-      return;
-    }
-    const expected = crypto.createHmac('sha512', secret).update(raw).digest('hex');
-    const sigBuf = Buffer.from(signature);
-    const expBuf = Buffer.from(expected);
-    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-      sendJSON(res, 401, { ok: false, error: 'Invalid signature' });
-      return;
-    }
-    let event;
-    try { event = JSON.parse(raw.toString('utf8')); } catch { sendJSON(res, 400, { ok: false, error: 'Invalid JSON' }); return; }
-    const reference = event?.data?.reference;
-    if (!reference) { sendJSON(res, 400, { ok: false, error: 'Missing reference' }); return; }
-    const existing = db.findReceiptByReferenceId(reference);
-    if (existing && existing.payment_status === 'paid') {
-      sendJSON(res, 200, { ok: true, duplicate: true });
-      return;
-    }
-    if (existing) {
-      const paidAt = Date.now();
-      db.updateReceiptStatus({ reference_id: reference, payment_status: 'paid', paid_at: paidAt });
-      try {
-        if (db.db && typeof db.db.prepare === 'function') {
-          db.db.prepare(`
-            INSERT OR IGNORE INTO unlock_entitlements (user_id, item_type, item_id, creator_id, paid_at, payment_reference)
-            VALUES (?, ?, ?, ?, ?, ?)
-          `).run(existing.user_id, existing.item_type, existing.item_id, existing.creator_id, paidAt, reference);
-          const commission = calculateCommission(Number(existing.amount_minor || 0));
-          db.db.prepare(`
-            INSERT INTO creator_ledger (creator_id, reference_id, amount_minor, platform_fee_minor, creator_net_minor, status, created_at)
-            VALUES (?, ?, ?, ?, ?, 'credited', ?)
-          `).run(existing.creator_id, reference, Number(existing.amount_minor || 0), commission.platformFeeMinor, commission.creatorNetMinor, paidAt);
-        }
-      } catch (e) {
-        console.error('[WEBHOOK] post-payment side effect failed', e?.message || e);
-      }
-    }
-    sendJSON(res, 200, { ok: true });
     return;
   }
 

@@ -1,0 +1,4 @@
+STATUS: 202
+BODY: {"ok":true,"redirect":"/verify-email","verificationEmailMessage":"If this address can be used, check your inbox for next steps.","resendCooldownSeconds":60}
+
+COOKIE: gpc_registration=CYHqV9ea1pGOeBaTsg7oPtaS5SYSbbiAxcsQWh-Jaog

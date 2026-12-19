@@ -61,6 +61,10 @@ function Register() {
   const [googleBusy, setGoogleBusy] = useState(false)
   const [googleError, setGoogleError] = useState('')
 
+  const [passwordStrength, setPasswordStrength] = useState('weak')
+
+  const [theme, setTheme] = useState('light')
+
   const [displayName, setDisplayName] = useState('')
   const [username, setUsername] = useState('')
   const [usernameHintShown, setUsernameHintShown] = useState(false)
@@ -438,7 +442,14 @@ function Register() {
                   minLength="8"
                   maxLength="128"
                   required
-                />
+                  onChange={(e) => {
+                    const value = e.target.value
+                    let strength = 'weak'
+                    if (value.length >= 8) strength = 'fair'
+                    if (value.length >= 12 && /[0-9]/.test(value)) strength = 'strong'
+                    if (value.length >= 16 && /[0-9]/.test(value) && /[^a-z0-9]/.test(value)) strength = 'unbreakable'
+                    setPasswordStrength(strength)
+                  }}
                 <button
                   className="uni-auth__password-toggle"
                   type="button"
@@ -451,6 +462,10 @@ function Register() {
               </span>
               <span className="uni-register__help">Use at least 8 characters.</span>
             </label>
+            <div className="password-meter">
+              <div className={`meter-fill ${passwordStrength}`} />
+              <span className="meter-label">{passwordStrength}</span>
+            </div>
           </fieldset>
 
           <label className="uni-register__age-confirmation">
@@ -476,6 +491,12 @@ function Register() {
             {isSubmitting ? 'CREATING ACCOUNT...' : 'CREATE ACCOUNT'}
           </button>
         </form>
+        <div className="uni-register__theme-choice">
+          <p>Pick your vibe:</p>
+          <button value="neon" onClick={() => setTheme('neon')} className="theme-btn">Neon</button>
+          <button value="pastel" onClick={() => setTheme('pastel')} className="theme-btn">Pastel</button>
+          <button value="dark" onClick={() => setTheme('dark')} className="theme-btn">Dark</button>
+        </div>
         <div className="uni-register__social-section">
           <p className="uni-auth__notice" role="status">{notice}</p>
           <div className="uni-register__social-divider"><span>or</span></div>

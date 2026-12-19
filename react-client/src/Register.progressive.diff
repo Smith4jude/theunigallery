@@ -1,0 +1,91 @@
+// ============================================================
+// PROGRESSIVE DISCLOSURE REGISTER — SIDE-BY-SIDE DIFF
+// Apply these changes to C:\gpc\react-client\src\Register.jsx
+// ============================================================
+
+// 1. ADD step state after line 61 (after googleBusy/googleError)
++  const [step, setStep] = useState(1) // 1 = About You, 2 = Sign In, 3 = Consent
+
+// 2. REPLACE the "About you" fieldset (lines 319-359)
+//    → Make it always visible (step 1), but wrap in conditional
+//    The fieldset itself stays exactly where it is; we just add style/condition
+//    Change line 319 from:
+-  <fieldset className="uni-register__group">
++  {step === 1 && (
++  <fieldset className="uni-register__group">
+
+//    And change the closing tag after Phone (line 414) from:
+-  </fieldset>
++  </fieldset>
++  )
+
+// 3. REPLACE the "Sign-in details" fieldset (lines 416-454)
+//    → Make it appear only when step >= 2
+//    Change line 416 from:
+-  <fieldset className="uni-register__group">
++  {step >= 2 && (
++  <fieldset className="uni-register__group">
+
+//    And change its closing tag after the Password help text (line 454) from:
+-  </fieldset>
++  </fieldset>
++  )
+
+// 4. REPLACE the age/terms consent section (lines 456-467)
+//    → Make it appear only when step >= 3
+//    Change line 456 from:
+-  <label className="uni-register__age-confirmation">
++  {step >= 3 && (
++  <label className="uni-register__age-confirmation">
+
+//    And change the closing tag after Privacy Policy link (line 467) from:
+-  </label>
++  )
++  )
+
+// 5. REPLACE the submit button (lines 470-477)
+//    → Show "Next →" on Steps 1 & 2, "Create Account" on Step 3
+//    Change lines 470-477 from:
+-  <button
+-    className="pill-button"
+-    type="submit"
+-    disabled={isSubmitting || !usernameIsAvailable}
+-    aria-busy={isSubmitting}
+-  >
+-    {isSubmitting ? 'CREATING ACCOUNT...' : 'CREATE ACCOUNT'}
+-  >
++  {step < 3 ? (
++  <button
++    className="pill-button"
++    type="button"
++    onClick={() => setStep((s) => s + 1)}
++    disabled={isSubmitting}
++    aria-busy={isSubmitting}
++  >
++    {isSubmitting ? 'PROGRESSING…' : 'Next →'}
++  >
++  ) : (
++  <button
++    className="pill-button"
++    type="submit"
++    disabled={isSubmitting || !usernameIsAvailable}
++    aria-busy={isSubmitting}
++  >
++    {isSubmitting ? 'CREATING ACCOUNT…' : 'Create Account'}
++  )
+}
+
+// 6. OPTIONAL: Add a tiny hint about progress
+//    You could add somewhere near the top of the form (after the h1):
++  {/* Progress indicator */}
++  <div className="uni-register__progress">
++    {step === 1 && <span>1. About You</span>}
++    {step === 2 && <span>2. Sign In Details</span>}
++    {step === 3 && <span>3. Consent & Create</span>}
++  </div>
+
+// ============================================================
+// THAT'S IT. All existing validation, API calls, state variables,
+// and backend routes remain EXACTLY the same.
+// Only the UI flow is reordered: 1️⃣ About You → 2️⃣ Sign In → 3️⃣ Consent.
+// ============================================================

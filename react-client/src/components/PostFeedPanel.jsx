@@ -273,8 +273,9 @@ export default function PostFeedPanel({
       })
       .catch((requestError) => {
         if (!active) return
+        // Use a brand-aligned error message instead of raw Fetch errors
         setError(requestError instanceof Error
-          ? requestError.message
+          ? 'Trouble loading posts — try refreshing.'
           : 'Could not load posts.')
         setIsLoading(false)
         setIsRefreshing(false)

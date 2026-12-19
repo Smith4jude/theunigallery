@@ -53,6 +53,15 @@ const {
   normalizeCreatorName,
 } = require('./creator-name-availability');
 const {
+  USERNAME_MIN_LENGTH,
+  USERNAME_MAX_LENGTH,
+  RESERVED_USERNAMES,
+  normalizeUsername,
+  isReservedUsername,
+  validateUsername,
+  suggestUsernames,
+} = require('./username-policy');
+const {
   CreatorPriceValidationError,
   assertProductionPriceLimits,
   parseHourlyRateMinor: parseCreatorHourlyRateMinor,
@@ -258,6 +267,25 @@ const AUTO_MATCH_PROMPT =
   'person or object is clearly visible; do not match general similarity or category. ' +
   'If uncertain, answer NO. Return only YES or NO.';
 const AI_MATCH_TEXT = '🤖 AI found a match!';
+
+function calculateCommission(amountMinor) {
+  const platformFeeMinor = Math.round(amountMinor * 0.2);
+  const creatorNetMinor = amountMinor - platformFeeMinor;
+  return { platformFeeMinor, creatorNetMinor };
+}
+
+function featureFlagEnabled(name) {
+  const row = db.getFeatureFlag(name);
+  if (!row) return false;
+  return Number(row.enabled) === 1;
+}
+
+function requireFeatureEnabled(name) {
+  if (!featureFlagEnabled(name)) {
+    throw new HttpError(503, 'FEATURE_PAUSED');
+  }
+}
+
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 const MATCH_WINDOW_MS = 60 * 1000;
 const MAX_LOGIN_REQUESTS = 10;
@@ -267,6 +295,8 @@ const FRIEND_REQUEST_RATE_WINDOW_MS = 15 * 60 * 1000;
 const MAX_FRIEND_REQUESTS_PER_ACCOUNT = 10;
 const MAX_FRIEND_REQUESTS_PER_TARGET = 3;
 const MAX_FRIEND_REQUESTS_PER_IP = 100;
+const USERNAME_AVAILABILITY_RATE_WINDOW_MS = 10 * 60 * 1000;
+const MAX_USERNAME_AVAILABILITY_REQUESTS = 30;
 const FRIEND_REQUEST_GENERIC_MESSAGE = 'If that person can be added, we sent a request.';
 const ACCOUNT_SETTINGS_RATE_WINDOW_MS = 60 * 60 * 1000;
 const MAX_PASSWORD_CHANGES_PER_HOUR = 5;
@@ -355,6 +385,7 @@ const registerRequestTimes = new Map();
 const friendRequestUserTimes = new Map();
 const friendRequestTargetTimes = new Map();
 const friendRequestIpTimes = new Map();
+const usernameAvailabilityIpTimes = new Map();
 const googleAuthIpRequestTimes = new Map();
 const googleAuthAccountRequestTimes = new Map();
 const passwordResetIpRequestTimes = new Map();
@@ -628,6 +659,24 @@ function applyCors(req, res) {
   res.setHeader('Access-Control-Allow-Credentials', 'true');
   res.setHeader('Vary', 'Origin');
   return true;
+}
+
+function readRawBody(req, maxBytes = 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new HttpError(413, 'Payload too large.'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
 }
 
 async function readJSON(req, maxBytes = 64 * 1024) {
@@ -2841,6 +2890,7 @@ function cleanupRateLimitBuckets() {
     [postCreationUserRequestTimes, ACCOUNT_SETTINGS_RATE_WINDOW_MS],
     [portfolioUploadUserRequestTimes, ACCOUNT_SETTINGS_RATE_WINDOW_MS],
     [friendRequestIpTimes, FRIEND_REQUEST_RATE_WINDOW_MS],
+    [usernameAvailabilityIpTimes, USERNAME_AVAILABILITY_RATE_WINDOW_MS],
     [googleAuthIpRequestTimes, GOOGLE_AUTH_RATE_WINDOW_MS],
     [googleAuthAccountRequestTimes, GOOGLE_AUTH_RATE_WINDOW_MS],
     [passwordResetIpRequestTimes, PASSWORD_RESET_WINDOW_MS],
@@ -3166,7 +3216,11 @@ async function handleRequest(req, res) {
     }
 
     if (pathname === '/api/public-config') {
-      sendJSON(res, 200, { supportEmail: SUPPORT_EMAIL });
+      sendJSON(res, 200, {
+        supportEmail: SUPPORT_EMAIL,
+        faceMatchEnabled: featureFlagEnabled('faceMatchEnabled'),
+        paywallUnlocksEnabled: featureFlagEnabled('paywallUnlocksEnabled'),
+      });
       return;
     }
 
@@ -4319,21 +4373,11 @@ async function handleRequest(req, res) {
     if (body.termsAccepted !== true && body.privacyAccepted !== true) {
       throw new HttpError(400, 'Agree to the Terms of Service and Privacy Policy to create an account.');
     }
-    if (body.role !== undefined) {
-      throw new HttpError(400, 'Choose your role after creating your account.');
-    }
-    if (body.remember !== undefined && typeof body.remember !== 'boolean') {
-      throw new HttpError(400, 'remember must be a boolean.');
-    }
-
-    const username = typeof body.username === 'string'
-      ? body.username.trim().toLowerCase()
-      : '';
-    if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
-      throw new HttpError(
-        400,
-        'Username must be 3–32 lowercase letters, numbers, dots, underscores, or hyphens.',
-      );
+    const usernameInput = typeof body.username === 'string' ? body.username : '';
+    const usernameCheck = validateUsername(usernameInput);
+    const username = usernameCheck.normalized;
+    if (!usernameCheck.ok) {
+      throw new HttpError(400, usernameCheck.error);
     }
     const displayName = normalizeProfileDisplayName(body.displayName);
     const timestamp = Date.now();
@@ -4396,6 +4440,58 @@ async function handleRequest(req, res) {
     return;
   }
 
+  if (req.method === 'GET' && pathname === '/api/admin/feature-flags') {
+    requireAdminAccess(req, '/api/admin/feature-flags', true);
+    sendJSON(res, 200, { flags: db.listFeatureFlags() });
+    return;
+  }
+
+  const featureFlagToggleMatch = pathname.match(/^\/api\/admin\/feature-flags\/([a-zA-Z0-9_-]+)$/);
+  if (req.method === 'POST' && featureFlagToggleMatch) {
+    const admin = requireAdminAccess(req, '/api/admin/feature-flags', true);
+    const name = featureFlagToggleMatch[1];
+    const body = await readJSON(req);
+    if (typeof body.reason !== 'string' || !body.reason.trim()) {
+      throw new HttpError(400, 'reason is required.');
+    }
+    if (name !== 'faceMatchEnabled' && name !== 'paywallUnlocksEnabled') {
+      throw new HttpError(404, 'Unknown feature flag.');
+    }
+    const enabled = (body.enabled === 0 || body.enabled === false || body.enabled === '0' || body.enabled === 'false') ? 0 : 1;
+    const now = Date.now();
+    db.setFeatureFlag({ name, enabled, updated_by: admin.id, updated_at: now });
+    db.insertModerationAudit({
+      admin_id: admin.id,
+      report_id: null,
+      action: 'feature_flag_toggled',
+      target_type: 'feature_flag',
+      target_id: name,
+      reason: body.reason.trim(),
+      created_at: now,
+    });
+    const flag = db.getFeatureFlag(name);
+    sendJSON(res, 200, { ok: true, flag });
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/api/username-availability') {
+    const ip = requestIp(req);
+    if (!takeRateLimit(usernameAvailabilityIpTimes, ip, MAX_USERNAME_AVAILABILITY_REQUESTS, USERNAME_AVAILABILITY_RATE_WINDOW_MS)) {
+      throw new HttpError(429, 'Too many username checks. Try again later.');
+    }
+    const rawName = query.get('name') || '';
+    const normalized = normalizeUsername(rawName);
+    const validation = validateUsername(rawName);
+    const takenByUser = validation.ok ? Boolean(db.findByUsername(validation.normalized)) : false;
+    const takenByPending = validation.ok ? Boolean(db.findPendingRegistrationByUsername(validation.normalized)) : false;
+    const available = validation.ok && !takenByUser && !takenByPending;
+    const suggestions = available ? [] : suggestUsernames(validation.ok ? validation.normalized : normalized, (candidate) => {
+      return Boolean(db.findByUsername(candidate)) || Boolean(db.findPendingRegistrationByUsername(candidate)) || isReservedUsername(candidate);
+    });
+    sendJSON(res, 200, { available, suggestions: suggestions.slice(0, 3) });
+    return;
+  }
+
   if (req.method === 'POST' && pathname === '/register') {
     if (req.session) {
       throw new HttpError(409, 'Log out before creating another account.');
@@ -4417,13 +4513,15 @@ async function handleRequest(req, res) {
     if (body.termsAccepted !== true && body.privacyAccepted !== true) {
       throw new HttpError(400, 'Agree to the Terms of Service and Privacy Policy to create an account.');
     }
-    const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+    const usernameInput = typeof body.username === 'string' ? body.username : '';
+    const usernameCheck = validateUsername(usernameInput);
+    const username = usernameCheck.normalized;
     const email = normalizeEmail(body.email);
     const password = body.password;
     const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
     const displayName = normalizeProfileDisplayName(body.displayName);
-    if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
-      throw new HttpError(400, 'Username must be 3–32 lowercase letters, numbers, dots, underscores, or hyphens.');
+    if (!usernameCheck.ok) {
+      throw new HttpError(400, usernameCheck.error);
     }
     if (!isValidEmail(email)) {
       throw new HttpError(400, 'Enter a valid email address.');
@@ -4961,9 +5059,8 @@ async function handleRequest(req, res) {
       throw new HttpError(429, 'Too many login attempts. Try again later.');
     }
     const body = await readJSON(req);
-    const identifier = typeof body.username === 'string'
-      ? body.username.trim().toLowerCase()
-      : '';
+    const identifierRaw = typeof body.username === 'string' ? body.username : '';
+    const identifier = normalizeUsername(identifierRaw);
     const identifierKey = crypto.createHash('sha256').update(identifier).digest('hex');
     if (!takeRateLimit(
       loginIdentifierRequestTimes,
@@ -5637,14 +5734,12 @@ async function handleRequest(req, res) {
       }
 
       const body = await readJSON(req);
-      const username = typeof body.username === 'string' &&
-        body.username.length <= 32
-        ? body.username.trim()
-        : '';
+      const usernameRaw = typeof body.username === 'string' ? body.username : '';
+      const username = normalizeUsername(usernameRaw);
       if (username) {
         const targetAllowed = takeRateLimit(
           friendRequestTargetTimes,
-          `${user.id}:${username.toLowerCase()}`,
+          `${user.id}:${username}`,
           MAX_FRIEND_REQUESTS_PER_TARGET,
           FRIEND_REQUEST_RATE_WINDOW_MS,
         );
@@ -7092,12 +7187,23 @@ async function handleRequest(req, res) {
         throw new HttpError(409, 'You already have a booking request with this photographer.');
       }
 
+      const amountMinorRaw = body.amountMinor;
+      const amountMinor = Number.isFinite(Number(amountMinorRaw)) && Number(amountMinorRaw) >= 0
+        ? Math.round(Number(amountMinorRaw))
+        : 0;
+      const { platformFeeMinor, creatorNetMinor } = calculateCommission(amountMinor);
+
       const bookingId = db.insertBooking({
         client_id: client.id,
         photographer_id: creatorUser.id,
         event_date: date,
         event_time: time,
         details,
+        amount_minor: amountMinor,
+        platform_fee_minor: platformFeeMinor,
+        creator_net_minor: creatorNetMinor,
+        payment_status: 'unpaid',
+        payment_reference: null,
       });
       const booking = db.findBookingById(Number(bookingId));
       // The booking's pairing QR/code is auto-generated when the student
@@ -7339,6 +7445,369 @@ async function handleRequest(req, res) {
         return;
       }
     }
+  }
+
+  // --- Creator Drive routes ---
+  if (req.method === 'POST' && pathname === '/api/drive/upload') {
+    requireSameOriginMutation(req);
+    const user = requireSession(req);
+    const body = await readJSON(req, 10 * 1024 * 1024);
+    const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl : '';
+    const m = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i);
+    if (!m) throw new HttpError(400, 'A valid image dataUrl is required.');
+    const mime = m[1].toLowerCase();
+    const ext = mime.includes('png') ? 'png' : (mime.includes('webp') ? 'webp' : 'jpg');
+    const input = Buffer.from(m[2], 'base64');
+    if (!input.length) throw new HttpError(400, 'Image data is empty.');
+
+    // EXIF stripping (remove GPS/camera serial/identifying metadata)
+    let output;
+    try {
+      let pipeline = sharp(input, { limitInputPixels: 40_000_000 }).rotate();
+      // Strip identifying EXIF by re-encoding without metadata
+      output = await pipeline.jpeg({ quality: 90 }).toBuffer();
+    } catch (err) {
+      throw new HttpError(400, 'Image could not be processed.');
+    }
+
+    const fileName = `drive_${user.id}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.jpg`;
+    const uploadsDir = process.env.GPC_UPLOADS_DIR
+      ? path.resolve(process.env.GPC_UPLOADS_DIR)
+      : path.join(__dirname, 'uploads');
+    fs.mkdirSync(uploadsDir, { recursive: true });
+    fs.writeFileSync(path.join(uploadsDir, fileName), output);
+
+    const identityId = Number(req.session?.active_identity_id || user.active_identity_id || 0) || 0;
+    const result = db.insertDriveItem({
+      owner_id: user.id,
+      identity_id: identityId,
+      file_name: fileName,
+      folder: 'root',
+      exif_stripped_at: Date.now(),
+      face_match_eligible: 0,
+      published_at: null,
+    });
+    const id = Number(result?.lastInsertRowid || result?.id || 0);
+    sendJSON(res, 201, { ok: true, id, file_name: fileName });
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/api/drive') {
+    const user = requireSession(req);
+    const items = db.listDriveItems(user.id);
+    sendJSON(res, 200, { items });
+    return;
+  }
+
+  const drivePublishMatch = pathname.match(/^\/api\/drive\/(\d+)\/publish$/);
+  if (req.method === 'POST' && drivePublishMatch) {
+    requireSameOriginMutation(req);
+    const user = requireSession(req);
+    const id = Number(drivePublishMatch[1]);
+    const item = db.getDriveItem(id);
+    if (!item) throw new HttpError(404, 'Drive item not found.');
+    if (Number(item.owner_id) !== Number(user.id)) throw new HttpError(403, 'Forbidden.');
+    db.publishDriveItem({ id, published_at: Date.now() });
+    sendJSON(res, 200, { ok: true });
+    return;
+  }
+
+  const driveFaceMatchMatch = pathname.match(/^\/api\/drive\/(\d+)\/face-match-eligible$/);
+  if (req.method === 'POST' && driveFaceMatchMatch) {
+    requireSameOriginMutation(req);
+    const user = requireSession(req);
+    const id = Number(driveFaceMatchMatch[1]);
+    const item = db.getDriveItem(id);
+    if (!item) throw new HttpError(404, 'Drive item not found.');
+    if (Number(item.owner_id) !== Number(user.id)) throw new HttpError(403, 'Forbidden.');
+    const next = Number(item.face_match_eligible) === 1 ? 0 : 1;
+    db.setFaceMatchEligible({ id, eligible: next });
+    sendJSON(res, 200, { ok: true, face_match_eligible: next === 1 });
+    return;
+  }
+
+  // --- Feature-gated / restore-missing routes (minimal) ---
+  function requireEntitlement(userId, itemType, itemId, creatorId) {
+    const entitlement = typeof db.getUnlockEntitlement === 'function'
+      ? db.getUnlockEntitlement(userId, itemType, itemId, creatorId)
+      : null;
+    if (entitlement && entitlement.paid_at) return entitlement;
+    if (db.db && typeof db.db.prepare === 'function') {
+      const row = db.db.prepare(
+        "SELECT * FROM unlock_entitlements WHERE user_id = ? AND item_type = ? AND item_id = ? AND paid_at IS NOT NULL LIMIT 1"
+      ).get(userId, itemType, itemId);
+      if (row) return row;
+    }
+    return null;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/unlock/matched-photo') {
+    requireSameOriginMutation(req);
+    const user = requirePersonalIdentity(req);
+    const body = await readJSON(req);
+    const itemId = Number(body.itemId);
+    if (!Number.isFinite(itemId)) throw new HttpError(400, 'itemId is required.');
+    const paid = requireEntitlement(user.id, 'matched_photo', itemId, 0);
+    if (paid) {
+      const item = db.db.prepare('SELECT id, file_name, owner_id FROM creator_drive_items WHERE id = ?').get(itemId);
+      if (!item) throw new HttpError(404, 'Photo not found.');
+      sendJSON(res, 200, { ok: true, file_name: item.file_name, locked: false, preview_url: `/uploads/${item.file_name}` });
+      return;
+    }
+    requireFeatureEnabled('paywallUnlocksEnabled');
+    const item = db.db ? db.db.prepare('SELECT id, file_name, owner_id FROM creator_drive_items WHERE id = ?').get(itemId) : null;
+    sendJSON(res, 402, { ok: false, locked: true, preview_url: item ? `/uploads/locked/${item.file_name}` : null, error: 'Payment required.' });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/unlock/shoot') {
+    requireSameOriginMutation(req);
+    const user = requirePersonalIdentity(req);
+    const body = await readJSON(req);
+    const shootId = Number(body.shootId);
+    if (!Number.isFinite(shootId)) throw new HttpError(400, 'shootId is required.');
+    const paid = requireEntitlement(user.id, 'shoot', shootId, 0);
+    if (paid) {
+      const items = db.db.prepare('SELECT id, file_name FROM creator_drive_items WHERE owner_id = ? ORDER BY id ASC').all(shootId);
+      sendJSON(res, 200, { ok: true, shoot_id: shootId, locked: false, items: items.map((it) => ({ ...it, preview_url: `/uploads/${it.file_name}` })) });
+      return;
+    }
+    requireFeatureEnabled('paywallUnlocksEnabled');
+    const items = db.db ? db.db.prepare('SELECT id, file_name FROM creator_drive_items WHERE owner_id = ? ORDER BY id ASC').all(shootId) : [];
+    sendJSON(res, 402, { ok: false, locked: true, shoot_id: shootId, items: items.map((it) => ({ id: it.id, preview_url: `/uploads/locked/${it.file_name}`, locked: true })), error: 'Payment required.' });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/receipts') {
+    requireSameOriginMutation(req);
+    const user = requireSession(req);
+    const body = await readJSON(req);
+    const referenceId = typeof body.referenceId === 'string' && body.referenceId ? body.referenceId : ('rcpt_' + crypto.randomBytes(8).toString('hex'));
+    const amountMinor = Number(body.amountMinor || 0);
+    const creatorId = Number(body.creatorId || 0);
+    const itemType = typeof body.itemType === 'string' ? body.itemType : 'unknown';
+    const itemId = Number(body.itemId || 0);
+    const paymentMethod = typeof body.paymentMethod === 'string' ? body.paymentMethod : 'demo';
+    const { platformFeeMinor, creatorNetMinor } = calculateCommission(amountMinor);
+    const receipt = db.insertReceipt({
+      reference_id: referenceId,
+      user_id: user.id,
+      creator_id: creatorId,
+      item_type: itemType,
+      item_id: itemId,
+      amount_minor: amountMinor,
+      currency: 'USD',
+      payment_method: paymentMethod,
+      payment_status: 'pending',
+      paid_at: null,
+      created_at: Date.now(),
+    });
+    sendJSON(res, 201, { ok: true, receipt: { ...receipt, platform_fee_minor: platformFeeMinor, creator_net_minor: creatorNetMinor } });
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/api/receipts') {
+    const user = requireSession(req);
+    const receipts = db.listReceiptsForUser(user.id);
+    sendJSON(res, 200, { receipts });
+    return;
+  }
+
+  const receiptDetailMatch = pathname.match(/^\/api\/receipts\/([^/]+)$/);
+  if (req.method === 'GET' && receiptDetailMatch) {
+    const user = requireSession(req);
+    const receipt = db.findReceiptByReferenceId(receiptDetailMatch[1]);
+    if (!receipt || Number(receipt.user_id) !== Number(user.id)) {
+      throw new HttpError(404, 'Receipt not found.');
+    }
+    sendJSON(res, 200, { receipt });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/payments/webhook') {
+    const raw = await readRawBody(req);
+    const secret = process.env.PAYSTACK_SECRET_KEY || '';
+    const signature = String(req.headers['x-paystack-signature'] || '');
+    if (!secret || !signature) {
+      sendJSON(res, 401, { ok: false, error: 'Invalid signature' });
+      return;
+    }
+    const expected = crypto.createHmac('sha512', secret).update(raw).digest('hex');
+    const sigBuf = Buffer.from(signature);
+    const expBuf = Buffer.from(expected);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      sendJSON(res, 401, { ok: false, error: 'Invalid signature' });
+      return;
+    }
+    let event;
+    try { event = JSON.parse(raw.toString('utf8')); } catch { sendJSON(res, 400, { ok: false, error: 'Invalid JSON' }); return; }
+    const reference = event?.data?.reference;
+    if (!reference) { sendJSON(res, 400, { ok: false, error: 'Missing reference' }); return; }
+    const existing = db.findReceiptByReferenceId(reference);
+    if (existing && existing.payment_status === 'paid') {
+      sendJSON(res, 200, { ok: true, duplicate: true });
+      return;
+    }
+    if (existing) {
+      const paidAt = Date.now();
+      db.updateReceiptStatus({ reference_id: reference, payment_status: 'paid', paid_at: paidAt });
+      try {
+        if (db.db && typeof db.db.prepare === 'function') {
+          db.db.prepare(`
+            INSERT OR IGNORE INTO unlock_entitlements (user_id, item_type, item_id, creator_id, paid_at, payment_reference)
+            VALUES (?, ?, ?, ?, ?, ?)
+          `).run(existing.user_id, existing.item_type, existing.item_id, existing.creator_id, paidAt, reference);
+          const commission = calculateCommission(Number(existing.amount_minor || 0));
+          db.db.prepare(`
+            INSERT INTO creator_ledger (creator_id, reference_id, amount_minor, platform_fee_minor, creator_net_minor, status, created_at)
+            VALUES (?, ?, ?, ?, ?, 'credited', ?)
+          `).run(existing.creator_id, reference, Number(existing.amount_minor || 0), commission.platformFeeMinor, commission.creatorNetMinor, paidAt);
+        }
+      } catch (e) {
+        console.error('[WEBHOOK] post-payment side effect failed', e?.message || e);
+      }
+    }
+    sendJSON(res, 200, { ok: true });
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/api/creator/ledger') {
+    const user = requireSession(req);
+    let entries = [];
+    if (db.db && typeof db.db.prepare === 'function') {
+      entries = db.db.prepare('SELECT * FROM creator_ledger WHERE creator_id = ? ORDER BY created_at DESC, id DESC').all(user.id);
+    }
+    sendJSON(res, 200, { entries });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/face-match/scan') {
+    requireSameOriginMutation(req);
+    const user = requirePersonalIdentity(req);
+    requireFeatureEnabled('faceMatchEnabled');
+    const body = await readJSON(req, 10 * 1024 * 1024);
+    const consents = typeof db.listFaceMatchConsents === 'function' ? db.listFaceMatchConsents(user.id) : [];
+    const hasActiveConsent = consents.some((c) => c && c.consent_version === 'v1' && !c.revoked_at);
+    if (!hasActiveConsent) {
+      throw new HttpError(403, 'FACE_MATCH_CONSENT_REQUIRED');
+    }
+    const referenceInput = body?.image || body?.referenceImage || body?.selfie;
+    if (!referenceInput || typeof referenceInput !== 'string') {
+      throw new HttpError(400, 'Provide a photo to scan.');
+    }
+    if (!process.env.GEMINI_API_KEY) {
+      throw new HttpError(503, 'FACE_MATCH_UNAVAILABLE');
+    }
+    const billingBlock = geminiBillingBlock();
+    if (billingBlock) throw new HttpError(503, billingBlock);
+
+    const referenceImage = decodeReferenceImage(referenceInput);
+    let referenceJpeg;
+    try {
+      referenceJpeg = await sharp(referenceImage, { limitInputPixels: 40000000 })
+        .rotate()
+        .resize({ width: 512, height: 512, fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 72 })
+        .toBuffer();
+    } catch {
+      throw new HttpError(400, 'The reference image could not be decoded');
+    }
+
+    // Eligible drive items (per spec): face_match_eligible = 1 and published_at IS NULL
+    const candidates = db.db.prepare(
+      "SELECT id, owner_id, file_name FROM creator_drive_items WHERE face_match_eligible = 1 AND published_at IS NULL ORDER BY id DESC"
+    ).all();
+
+    const uploadsDir = process.env.GPC_UPLOADS_DIR
+      ? path.resolve(process.env.GPC_UPLOADS_DIR)
+      : path.join(__dirname, 'uploads');
+
+    const matches = [];
+    let scanned = 0;
+    const model = geminiModel({ generationConfig: { responseMimeType: 'application/json' } });
+
+    for (const item of candidates) {
+      const ownerId = Number(item.owner_id);
+      if (ownerId === Number(user.id)) continue;
+      if (typeof db.areUsersBlocked === 'function' && db.areUsersBlocked(user.id, ownerId)) {
+        continue; // blocking both directions enforced by db.areUsersBlocked
+      }
+      const filePath = path.join(uploadsDir, item.file_name);
+      if (!fs.existsSync(filePath)) continue;
+      let candidateJpeg;
+      try {
+        candidateJpeg = await sharp(fs.readFileSync(filePath), { limitInputPixels: 40000000 })
+          .rotate()
+          .resize({ width: 512, height: 512, fit: 'inside', withoutEnlargement: true })
+          .jpeg({ quality: 72 })
+          .toBuffer();
+      } catch {
+        continue;
+      }
+      scanned += 1;
+      try {
+        const generated = await model.generateContent([
+          { text: 'Compare the reference image (first) to the candidate image (second). Do they show the same person, pet, clothing item, vehicle, building, or other object? Return only JSON: {"match":true|false,"confidence":0-1,"reason":"short"}.' },
+          { inlineData: { mimeType: 'image/jpeg', data: referenceJpeg.toString('base64') } },
+          { inlineData: { mimeType: 'image/jpeg', data: candidateJpeg.toString('base64') } },
+        ]);
+        const text = generated?.response?.text?.() || '';
+        let parsed = null;
+        try { parsed = JSON.parse(text); } catch {
+          const m = text.match(/\{[\s\S]*\}/);
+          if (m) { try { parsed = JSON.parse(m[0]); } catch {} }
+        }
+        const isMatch = parsed && (parsed.match === true || parsed.match === 'true');
+        if (isMatch) {
+          matches.push({
+            itemId: item.id,
+            ownerId,
+            fileName: item.file_name,
+            locked: true,
+            previewUrl: `/uploads/locked/${item.file_name}`,
+            confidence: typeof parsed.confidence === 'number' ? parsed.confidence : null,
+          });
+        }
+      } catch (err) {
+        console.error('[FACE-MATCH] Gemini compare failed:', err instanceof Error ? err.name : 'Error');
+      }
+    }
+
+    sendJSON(res, 200, { ok: true, matches, scanned });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/face-match/consent') {
+    requireSameOriginMutation(req);
+    const user = requirePersonalIdentity(req);
+    const body = await readJSON(req);
+    const now = Date.now();
+    db.insertFaceMatchConsent({
+      user_id: user.id,
+      consent_version: String(body.consentVersion || 'v1'),
+      consented_at: now,
+      revoked_at: null,
+    });
+    sendJSON(res, 200, { ok: true });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/face-match/revoke') {
+    requireSameOriginMutation(req);
+    const user = requirePersonalIdentity(req);
+    const now = Date.now();
+    if (db.db && typeof db.db.prepare === 'function') {
+      db.db.prepare("UPDATE face_match_consents SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL").run(now, user.id);
+    }
+    sendJSON(res, 200, { ok: true });
+    return;
+  }
+
+  if (req.method === 'GET' && pathname === '/api/blocks') {
+    const user = requireSession(req);
+    const blocked = typeof db.listBlockedUsers === 'function' ? db.listBlockedUsers(user.id) : [];
+    sendJSON(res, 200, { blocked });
+    return;
   }
 
   throw new HttpError(404, 'Not found');

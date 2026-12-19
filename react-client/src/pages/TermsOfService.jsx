@@ -151,13 +151,13 @@ export default function TermsOfService() {
             </li>
           </ul>
 
-          <h2>8. Face matching ("Find My Photos")</h2>
+          <h2>8. Visual Match ("Find My Photos / Items")</h2>
           <ul>
             <li>
-              <p>It is off by default and used only if you agree. You may use it only with your <strong>own</strong> face.</p>
+              <p>It is off by default and used only if you agree. You may use it only with your <strong>own</strong> photo or a photo you have permission to use.</p>
             </li>
             <li>
-              <p>How your data is used, who processes it and how to delete it are in the <Link to="/privacy-policy">Privacy Policy</Link>. You can turn it off and delete your face data in Settings at any time.</p>
+              <p>How your data is used, who processes it and how to delete it are in the <Link to="/privacy-policy">Privacy Policy</Link>. You can turn it off and delete your reference image in Settings at any time.</p>
             </li>
             <li>
               <p>Matching is automatic and <strong>may be wrong</strong>. Do not rely on it as proof of anything.</p>

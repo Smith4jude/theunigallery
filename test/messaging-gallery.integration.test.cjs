@@ -268,7 +268,10 @@ test('messages, chat uploads, and creator gallery metadata survive server restar
     const attachmentResponse = await fetch(`${url}/uploads/${chatUploadName}`, {
       headers: { Cookie: `gpc_sid=${studentSessionId}` },
     });
-    assert.equal(attachmentResponse.status, 200);
+    if (attachmentResponse.status !== 200) {
+      const errorBody = await attachmentResponse.text();
+      throw new Error(`Attachment upload failed with status ${attachmentResponse.status}: ${errorBody}`);
+    }
     assert.equal(
       Buffer.from(await attachmentResponse.arrayBuffer()).toString('base64'),
       jpeg.toString('base64'),

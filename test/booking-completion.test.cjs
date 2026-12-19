@@ -27,6 +27,11 @@ test('accepted bookings can be completed once and stop blocking account deletion
     event_date: '2999-12-31',
     event_time: '12:00',
     details: 'Campus portrait session',
+    amount_minor: 0,
+    platform_fee_minor: 0,
+    creator_net_minor: 0,
+    payment_status: 'pending',
+    payment_reference: '',
   }));
 
   assert.equal(db.updateBookingStatus(bookingId, photographerId, 'accepted'), 1);

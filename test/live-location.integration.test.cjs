@@ -236,6 +236,7 @@ test('authenticated live radar filters availability and never returns coordinate
   const uploadsDirectory = createIsolatedTestDirectory('gpc-live-location-uploads-');
   const adminToken = 'integration-test-admin-token';
   const profilePhoto = await realImageDataUrl('jpeg');
+
   const child = spawn(process.execPath, ['server.js'], {
     cwd: root,
     env: {
@@ -270,7 +271,8 @@ test('authenticated live radar filters availability and never returns coordinate
       }
       throw new Error(`${error.message}\n${output}`);
     }
-    const activeCreatorCookie = await createUser(url, {
+
+  const activeCreatorCookie = await createUser(url, {
       username: 'activecreator',
       role: 'creator',
       databasePath,
@@ -483,10 +485,9 @@ test('authenticated live radar filters availability and never returns coordinate
     assert.equal((await request(url, '/admin')).status, 401);
     assert.equal((await request(url, '/admin', { cookie: studentCookie })).status, 403);
     assert.equal((await request(url, '/admin', { cookie: adminCookie })).status, 200);
-    assert.equal((await request(url, '/devices', {
+    assert.equal((await request(url, '/find-expanding?lat=42.3&lng=-71&start=50&max=5000', {
       cookie: studentCookie,
-      adminToken,
-    })).status, 404);
+    })).status, 405);
     assert.equal((await request(url, '/admin/reports', {
       cookie: studentCookie,
       adminToken,

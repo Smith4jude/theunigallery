@@ -1,0 +1,25 @@
+{
+  "reservedNames": [
+    "admin",
+    "administrator",
+    "support",
+    "moderator",
+    "mod",
+    "staff",
+    "help",
+    "root",
+    "system",
+    "theunigallery",
+    "theunigallery_support"
+  ],
+  "allowedChars": "[a-z0-9_.-]",
+  "minLength": 3,
+  "maxLength": 32,
+  "errors": {
+    "invalidChars": "Username must be 3–32 lowercase letters, numbers, dots, underscores, or hyphens.",
+    "reserved": "That name isn't available",
+    "tooShort": "Username must be at least 3 characters.",
+    "tooLong": "Username must be at most 32 characters.",
+    "reservedPrefix": "Names starting with those followed by digits are not available."
+  }
+}

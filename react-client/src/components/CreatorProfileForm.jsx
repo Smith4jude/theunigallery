@@ -391,7 +391,8 @@ export default function CreatorProfileForm({
           Optional. Leave empty if you do not want to show a price.
         </span>
         <span className="creator-form__help" id="creator-price-disclaimer">
-          Creators set their own prices. Payment is arranged directly between you and the creator. TheUniGallery does not process payments.
+          Creators set their own hourly prices. Payment is arranged directly between you and the creator.
+          TheUniGallery does not process real payments — unlocks are recorded demo-only.
         </span>
         {savedPriceOutOfRange && (
           <span className="creator-form__warning" role="alert">
@@ -444,8 +445,14 @@ export default function CreatorProfileForm({
         {step < STEP_TITLES.length - 1 ? (
           <button
             className="creator-form__submit"
+            key="creator-form-next"
             type="button"
-            onClick={goToNextStep}
+            onClick={(event) => {
+              // Keep this click from turning into a form submit when React
+              // swaps the same button to type="submit" on the Pricing step.
+              event.preventDefault()
+              goToNextStep()
+            }}
             disabled={isPreparingPhoto}
             aria-busy={isPreparingPhoto}
           >
@@ -454,6 +461,7 @@ export default function CreatorProfileForm({
         ) : (
           <button
             className="creator-form__submit"
+            key="creator-form-save"
             type="submit"
             disabled={!emailVerified || isPreparingPhoto || isSaving ||
               (!profilePhoto && !profile?.profilePhotoUrl)}

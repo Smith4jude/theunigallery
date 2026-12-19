@@ -108,6 +108,10 @@ export default function PostFeedPanel({
   const [matchScannedCount, setMatchScannedCount] = useState(0)
   const [isFaceConsentClosing, setIsFaceConsentClosing] = useState(false)
   const [faceMatchNotice, setFaceMatchNotice] = useState('')
+  const [featureFlags, setFeatureFlags] = useState({
+    faceMatchEnabled: true,
+    paywallUnlocksEnabled: true,
+  })
   const discoverFilterRefs = useRef([])
   const feedListRef = useRef(null)
   const commentsListRef = useRef(null)
@@ -238,6 +242,22 @@ export default function PostFeedPanel({
       refreshPosts()
     }
   }
+
+  useEffect(() => {
+    let active = true
+    requestJson('/api/public-config')
+      .then((config) => {
+        if (!active || !config) return
+        setFeatureFlags({
+          faceMatchEnabled: config.faceMatchEnabled !== false,
+          paywallUnlocksEnabled: config.paywallUnlocksEnabled !== false,
+        })
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -886,13 +906,13 @@ export default function PostFeedPanel({
       })
       setFaceMatchOptIn(data.faceMatchOptIn === true)
       if (data.faceMatchOptIn === true) {
-        setFaceMatchNotice('Find My Photos is on. Add a selfie to scan.')
+        setFaceMatchNotice('Visual Match is on. Add a reference photo to scan.')
       }
       return data.faceMatchOptIn === true
     } catch (requestError) {
       setMatchError(requestError instanceof Error
         ? requestError.message
-        : 'Could not turn on Find My Photos.')
+        : 'Could not turn on Visual Match.')
       return false
     } finally {
       setIsEnablingFaceMatch(false)
@@ -945,7 +965,7 @@ export default function PostFeedPanel({
       return
     }
     if (!matchSelfie) {
-      setMatchError('Add a selfie first.')
+      setMatchError('Add a reference photo first.')
       return
     }
     if (!matchConsent) {
@@ -997,6 +1017,16 @@ export default function PostFeedPanel({
           <h2>Discover</h2>
         </div>
       </header>
+      {!featureFlags.faceMatchEnabled && (
+        <p className="post-feed__banner" role="status">
+          {'Visual Match is paused for maintenance. You can still delete your reference image in Settings.'}
+        </p>
+      )}
+      {!featureFlags.paywallUnlocksEnabled && (
+        <p className="post-feed__banner" role="status">
+          {'Payments are paused. Your existing unlocks are still available.'}
+        </p>
+      )}
       <div className="post-feed__search-row">
         <label className="post-feed__search">
           <span aria-hidden="true">⌕</span>
@@ -1018,27 +1048,29 @@ export default function PostFeedPanel({
             )}
           </span>
         </label>
-        <button
-          className="post-feed__find-photos"
-          onClick={openFindPhotos}
-          type="button"
-        >
-          <svg aria-hidden="true" fill="none" height="16" viewBox="0 0 24 24" width="16">
-            <path
-              d="M4 8.5h3l1.5-2h7l1.5 2h3A1.5 1.5 0 0 1 21.5 10v9A1.5 1.5 0 0 1 20 20.5H4A1.5 1.5 0 0 1 2.5 19v-9A1.5 1.5 0 0 1 4 8.5Z"
-              stroke="currentColor"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth="2"
-            />
-            <circle cx="12" cy="14" r="4" stroke="currentColor" strokeWidth="2" />
-            <path
-              d="M19 2.5l.8 2.2 2.2.8-2.2.8L19 8.5l-.8-2.2-2.2-.8 2.2-.8L19 2.5Z"
-              fill="currentColor"
-            />
-          </svg>
-          Find My Photos
-        </button>
+        {featureFlags.faceMatchEnabled && (
+          <button
+            className="post-feed__find-photos"
+            onClick={openFindPhotos}
+            type="button"
+          >
+            <svg aria-hidden="true" fill="none" height="16" viewBox="0 0 24 24" width="16">
+              <path
+                d="M4 8.5h3l1.5-2h7l1.5 2h3A1.5 1.5 0 0 1 21.5 10v9A1.5 1.5 0 0 1 20 20.5H4A1.5 1.5 0 0 1 2.5 19v-9A1.5 1.5 0 0 1 4 8.5Z"
+                stroke="currentColor"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="2"
+              />
+              <circle cx="12" cy="14" r="4" stroke="currentColor" strokeWidth="2" />
+              <path
+                d="M19 2.5l.8 2.2 2.2.8-2.2.8L19 8.5l-.8-2.2-2.2-.8 2.2-.8L19 2.5Z"
+                fill="currentColor"
+              />
+            </svg>
+            Find My Photos / Items
+          </button>
+        )}
       </div>
       <div className="post-feed__filter-strip" role="group" aria-label="Discover filters">
         {discoverFilters.map((filter, index) => {
@@ -1541,12 +1573,12 @@ export default function PostFeedPanel({
           </div>
         </BottomSheet>
       )}
-      {isFindPhotosOpen && (
+      {isFindPhotosOpen && featureFlags.faceMatchEnabled && (
         <BottomSheet
           className="find-photos-sheet"
           eyebrow="PHOTO MATCH"
           onClose={() => setIsFindPhotosOpen(false)}
-          title="Find My Photos"
+          title="Visual Search"
         >
           <form className="find-photos" onSubmit={(event) => void scanForPhotos(event)}>
             {!faceMatchOptIn ? (
@@ -1575,25 +1607,25 @@ export default function PostFeedPanel({
                   </span>
                 </div>
                 <p>
-                  Find My Photos is off. Turning it on lets you search a
-                  photographer&apos;s public gallery with a selfie.
+                  Visual Match is off. Turning it on lets you search a
+                  photographer&apos;s public gallery with a reference photo.
                 </p>
                 <p>
-                  <strong>What is sent:</strong> your selfie and the gallery
+                  <strong>What is sent:</strong> your reference photo and the gallery
                   photos in the search are sent to Google&apos;s Gemini service,
-                  which compares them to find the same person. Images are
+                  which compares them to find the same person, pet, or object. Images are
                   re-encoded and downscaled first, which removes EXIF/GPS data.
                 </p>
                 <p>
-                  <strong>Retention:</strong> we store your selfie as your
-                  reference photo until you turn this off or delete your face
-                  data here or in Settings. One-time scan results are shown
+                  <strong>Retention:</strong> we store your reference photo as your
+                  reference image until you turn this off or delete your reference
+                  image here or in Settings. One-time scan results are shown
                   only to you and are not stored on our server. Google
                   processes the images under its own terms and retention
                   policies.
                 </p>
                 <p>
-                  <strong>Deleting:</strong> tap &ldquo;Delete my face data&rdquo;
+                  <strong>Deleting:</strong> tap &ldquo;Delete my reference image&rdquo;
                   in Settings &gt; Privacy, or turn this switch off there, to
                   delete your stored reference photo and any results.
                 </p>
@@ -1612,9 +1644,9 @@ export default function PostFeedPanel({
                   <p className="find-photos__notice" role="status">{faceMatchNotice}</p>
                 )}
             <p className="find-photos__intro">
-              Choose a photographer, add a selfie showing exactly one face, and
-              we&apos;ll look for you in their public gallery. Your selfie is
-              stored as your reference photo and can change at most once every
+              Choose a photographer, add a reference photo showing the person, pet, clothing, or object clearly, and
+              we&apos;ll look for it in their public gallery. Your reference photo is
+              stored as your reference image and can change at most once every
               30 days. Matching uses Google&apos;s Gemini service. Results are
               shown only to you.
             </p>
@@ -1658,7 +1690,7 @@ export default function PostFeedPanel({
                   <img
                     className="find-photos__preview"
                     src={matchSelfie}
-                    alt="Selected selfie preview"
+                    alt="Selected reference photo preview"
                   />
                 )}
                 <label className="find-photos__consent">
@@ -1668,10 +1700,10 @@ export default function PostFeedPanel({
                     type="checkbox"
                   />
                   <span>
-                    I agree to send this selfie and the gallery photos to
+                    I agree to send this reference photo and the gallery photos to
                     Google&apos;s Gemini service to search this photographer&apos;s
-                    public gallery, and to store this selfie as my reference
-                    photo.
+                    public gallery, and to store this reference photo as my reference
+                    image.
                   </span>
                 </label>
                 <button
@@ -1687,7 +1719,7 @@ export default function PostFeedPanel({
                   onClick={() => void deleteFaceData()}
                   type="button"
                 >
-                  {isDeletingFaceData ? 'DELETING…' : 'Delete my face data'}
+                  {isDeletingFaceData ? 'DELETING…' : 'Delete my reference image'}
                 </button>
               </>
             )}
@@ -1704,7 +1736,7 @@ export default function PostFeedPanel({
                       <p>
                         Your original creator:{' '}
                         <strong>
-                          {selectedMatchCreator.businessName || selectedMatchCreator.username}
+                          {selectedMatchCreator.businessName || (selectedMatchCreator.username ? `@${selectedMatchCreator.username}` : '')}
                         </strong>
                       </p>
                       <div className="find-photos__result-actions">
@@ -1763,7 +1795,7 @@ export default function PostFeedPanel({
                 </div>
               ) : (
                 <p className="find-photos__empty" role="status">
-                  No photos matched this selfie in that gallery.
+                  No photos matched this reference photo in that gallery.
                 </p>
               )
             )}

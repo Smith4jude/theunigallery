@@ -35,6 +35,18 @@
   font-size: 20px;
 }
 
+.post-feed__banner {
+  flex: 0 0 auto;
+  margin: 0 0 10px;
+  padding: 10px 14px;
+  border: 1px solid rgba(255, 138, 61, 0.45);
+  border-radius: 14px;
+  background: rgba(255, 107, 0, 0.12);
+  color: #ffd7b5;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
 .post-feed__search-row {
   display: flex;
   flex: 0 0 auto;

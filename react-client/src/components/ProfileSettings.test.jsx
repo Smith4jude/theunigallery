@@ -282,7 +282,7 @@ describe('one settings UI (≡ = Settings)', () => {
 
     const row = screen.getByRole('button', { name: /Google/ })
     expect(row.querySelector('.settings-provider-chevron')).toBeTruthy()
-    expect(row.textContent).toContain('Not linked')
+    expect(row.textContent).toContain('Link to Google')
 
     fireEvent.click(row)
 

@@ -322,7 +322,7 @@ export default function Settings() {
       const session = await refreshSession()
       if (!session.authenticated) throw new Error('Could not refresh your settings.')
       setActionNotice(allowGeminiPhotoMatching
-        ? 'Gemini photo matching is on. Clients can search your gallery with Find My Photos.'
+        ? 'Gemini photo matching is on. Clients can search your gallery with Visual Match.'
         : 'Gemini photo matching is off. Clients can no longer search your gallery.')
     } catch (error) {
       setActionError(getErrorMessage(error, 'Could not update Gemini photo matching.'))
@@ -773,11 +773,19 @@ export default function Settings() {
                     <strong>Google</strong>
                     <span className="settings-provider-status">
                       {settings.googleLinked
-                        ? settings.passwordLoginEnabled
-                          ? 'Linked'
-                          : 'Linked · set a password to enable unlinking'
-                        : 'Not linked'}
+                        ? 'Google: Linked'
+                        : 'Link to Google'}
                     </span>
+                    {settings.googleLinked && settings.passwordLoginEnabled && (
+                      <button
+                        className="settings-link-pill"
+                        aria-label="Unlink Google account"
+                        onClick={() => void unlinkGoogleAccount()}
+                        type="button"
+                      >
+                        Unlink
+                      </button>
+                    )}
                     <span className="settings-provider-chevron" aria-hidden="true">
                       ›
                     </span>
@@ -1014,7 +1022,7 @@ export default function Settings() {
                       Show me on the map
                     </SettingsRow>
                     <SettingsRow
-                      detail="Clients can search your public gallery with Find My Photos. Your photos are sent to Google's Gemini service for matching."
+                      detail="Clients can search your public gallery with Visual Match. Your photos are sent to Google's Gemini service for matching."
                       action={(
                         <button
                           aria-label={`Gemini photo matching ${user?.allowGemini ? 'on' : 'off'}`}
@@ -1125,12 +1133,12 @@ export default function Settings() {
                 )}
 
                 <section className="settings-card" aria-labelledby="settings-face-match">
-                  <p className="settings-card__eyebrow" id="settings-face-match">FACE MATCH</p>
+                  <p className="settings-card__eyebrow" id="settings-face-match">VISUAL MATCH</p>
                   <SettingsRow
-                    detail="Find My Photos compares your saved reference photo with photos Digital Creators uploaded, using Google Gemini. Matching can be wrong. Turn it off or delete your face data any time to delete the reference photo and results."
+                    detail="Visual Match compares your saved reference photo with photos Digital Creators uploaded, using Google Gemini. Matching can be wrong. Turn it off or delete your reference image any time to delete the reference photo and results."
                     action={(
                       <button
-                        aria-label={`Find my photos ${settings.faceMatchOptIn ? 'on' : 'off'}`}
+                        aria-label={`Visual match ${settings.faceMatchOptIn ? 'on' : 'off'}`}
                         aria-pressed={settings.faceMatchOptIn === true}
                         className={`settings-switch${settings.faceMatchOptIn ? ' is-on' : ''}`}
                         disabled={pendingAction === 'face-match'}
@@ -1141,12 +1149,12 @@ export default function Settings() {
                       </button>
                     )}
                   >
-                    Find my photos
+                    Visual match
                   </SettingsRow>
                   {settings.faceMatchConsentStale && (
                     <p className="settings-help" role="status">
-                      Your saved consent is for an older version, so Find My
-                      Photos is off. Your reference photo is kept but is not
+                      Your saved consent is for an older version, so Visual
+                      Match is off. Your reference photo is kept but is not
                       used until you agree again.
                     </p>
                   )}
@@ -1156,7 +1164,7 @@ export default function Settings() {
                     onClick={() => setFaceConfirmAction('delete')}
                     type="button"
                   >
-                    {pendingAction === 'face-data' ? 'Deleting…' : 'Delete my face data'}
+                    {pendingAction === 'face-data' ? 'Deleting…' : 'Delete my reference image'}
                   </button>
                 </section>
 
@@ -1172,6 +1180,7 @@ export default function Settings() {
                             role="student"
                           />
                           <strong>{blockedUser.displayName}</strong>
+                          {blockedUser.username ? '@' + blockedUser.username : ''}
                           <button
                             aria-label={`Unblock ${blockedUser.displayName}`}
                             className="settings-link-pill"
@@ -1558,13 +1567,13 @@ export default function Settings() {
         >
           <h2 className="modal-dialog__title" id="face-confirm-title">
             {faceConfirmAction === 'off'
-              ? 'Turn off Find my photos?'
-              : 'Delete my face data?'}
+              ? 'Turn off Visual match?'
+              : 'Delete my reference image?'}
           </h2>
           <div className="modal-dialog__body" id="face-confirm-body">
             {faceConfirmAction === 'off' ? (
               <p>
-                This turns face matching off and deletes your saved reference
+                This turns Visual Match off and deletes your saved reference
                 photo and any AI-match results. Your consent record is kept.
               </p>
             ) : (

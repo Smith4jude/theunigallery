@@ -204,6 +204,11 @@ db.exec(`
     status TEXT NOT NULL DEFAULT 'pending'
       CHECK (status IN ('pending', 'accepted', 'declined')),
     completed_at INTEGER,
+    amount_minor INTEGER NOT NULL DEFAULT 0,
+    platform_fee_minor INTEGER NOT NULL DEFAULT 0,
+    creator_net_minor INTEGER NOT NULL DEFAULT 0,
+    payment_status TEXT NOT NULL DEFAULT 'pending',
+    payment_reference TEXT UNIQUE,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   );
 
@@ -516,6 +521,14 @@ function ensureSettingsStageASchema() {
         PRIMARY KEY (blocker_id, blocked_id),
         CHECK (blocker_id <> blocked_id)
       );
+
+      CREATE TABLE IF NOT EXISTS face_match_consents (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        consent_version TEXT NOT NULL,
+        consented_at INTEGER NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        revoked_at INTEGER,
+        PRIMARY KEY (user_id, consent_version)
+      );
       CREATE INDEX IF NOT EXISTS user_blocks_blocked_id_idx
         ON user_blocks(blocked_id, blocker_id);
 
@@ -525,6 +538,42 @@ function ensureSettingsStageASchema() {
         bookings INTEGER NOT NULL DEFAULT 1 CHECK (bookings IN (0, 1)),
         likes INTEGER NOT NULL DEFAULT 0 CHECK (likes IN (0, 1)),
         comments INTEGER NOT NULL DEFAULT 0 CHECK (comments IN (0, 1))
+      );
+      CREATE TABLE IF NOT EXISTS receipts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        reference_id TEXT UNIQUE NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        item_type TEXT NOT NULL,
+        item_id INTEGER NOT NULL,
+        amount_minor INTEGER NOT NULL DEFAULT 0,
+        currency TEXT NOT NULL DEFAULT 'USD',
+        payment_method TEXT NOT NULL,
+        payment_status TEXT NOT NULL DEFAULT 'pending' CHECK (payment_status IN ('pending', 'paid', 'failed', 'refunded')),
+        paid_at INTEGER,
+        created_at INTEGER NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS creator_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        receipt_id INTEGER REFERENCES receipts(id) ON DELETE SET NULL,
+        gross_minor INTEGER NOT NULL DEFAULT 0,
+        platform_fee_minor INTEGER NOT NULL DEFAULT 0,
+        net_minor INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'settled')),
+        created_at INTEGER NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS unlock_entitlements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        item_type TEXT NOT NULL,
+        item_id INTEGER NOT NULL,
+        creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        paid_at INTEGER,
+        payment_reference TEXT,
+        UNIQUE (user_id, item_type, item_id, creator_id)
       );
     `);
     db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
@@ -1496,6 +1545,42 @@ function ensurePhotoReportingSchema() {
 
 ensurePhotoReportingSchema();
 
+function ensureCreatorDriveSchema() {
+  const migrationName = 'creator_drive_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  if (applied) return;
+
+  createDatabaseBackup('Creator Drive migration');
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE creator_drive_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        identity_id INTEGER NOT NULL,
+        file_name TEXT NOT NULL,
+        folder TEXT NOT NULL DEFAULT 'root',
+        exif_stripped_at INTEGER,
+        face_match_eligible INTEGER NOT NULL DEFAULT 0,
+        published_at INTEGER,
+        amount_minor INTEGER NOT NULL DEFAULT 0,
+        platform_fee_minor INTEGER NOT NULL DEFAULT 0,
+        creator_net_minor INTEGER NOT NULL DEFAULT 0,
+        payment_status TEXT NOT NULL DEFAULT 'pending',
+        payment_reference TEXT UNIQUE,
+        created_at INTEGER NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      );
+      CREATE INDEX creator_drive_owner_idx ON creator_drive_items(owner_id, created_at DESC);
+      CREATE INDEX creator_drive_identity_idx ON creator_drive_items(identity_id, created_at DESC);
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+}
+
+ensureCreatorDriveSchema();
+
 function ensureMessagingGallerySchema() {
   const migrationName = 'messaging_gallery_v1';
   const applied = db.prepare(`
@@ -1538,6 +1623,7 @@ function ensureMessagingGallerySchema() {
         owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         identity_id INTEGER NOT NULL,
         created_at INTEGER NOT NULL,
+        unlockedBy TEXT NOT NULL DEFAULT '[]',
         FOREIGN KEY (identity_id, owner_id)
           REFERENCES profile_identities(id, account_id) ON DELETE CASCADE
       );
@@ -2037,6 +2123,101 @@ function ensureSavedCreatorsSchema() {
 
 ensureSavedCreatorsSchema();
 
+function ensureFeatureFlagsSchema() {
+  const migrationName = 'feature_flags_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const tableExists = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'feature_flags'
+  `).get();
+  if (!applied || !tableExists) {
+    createDatabaseBackup('Feature flags migration');
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS feature_flags (
+          name TEXT PRIMARY KEY,
+          enabled INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER,
+          updated_by INTEGER
+        );
+      `);
+      db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+        .run(migrationName);
+    })();
+  }
+
+  // Seed the default flags idempotently so both are on by default.
+  const now = Date.now();
+  const seed = db.prepare(`
+    INSERT OR IGNORE INTO feature_flags (name, enabled, updated_at, updated_by)
+    VALUES (?, 1, ?, NULL)
+  `);
+  db.transaction(() => {
+    seed.run('faceMatchEnabled', now);
+    seed.run('paywallUnlocksEnabled', now);
+  })();
+}
+
+ensureFeatureFlagsSchema();
+
+function ensureCreatorPhotoUnlockedBySchema() {
+  const columns = db.prepare('PRAGMA table_info(creator_photos)').all();
+  if (!columns.some((column) => column.name === 'unlockedBy')) {
+    createDatabaseBackup('Creator photo unlocks migration');
+    db.transaction(() => {
+      db.exec("ALTER TABLE creator_photos ADD COLUMN unlockedBy TEXT NOT NULL DEFAULT '[]'");
+    })();
+  }
+}
+
+ensureCreatorPhotoUnlockedBySchema();
+
+function ensureUsernameLowercaseIndex() {
+  // Report collisions without changing data.
+  const userCollisions = db.prepare(`
+    SELECT LOWER(username) AS username_lower, COUNT(*) AS c
+    FROM users
+    GROUP BY LOWER(username)
+    HAVING c > 1
+  `).all();
+  const pendingCollisions = db.prepare(`
+    SELECT LOWER(username) AS username_lower, COUNT(*) AS c
+    FROM pending_registrations
+    GROUP BY LOWER(username)
+    HAVING c > 1
+  `).all();
+  if (userCollisions.length > 0 || pendingCollisions.length > 0) {
+    console.error('[DB] Username lowercase-collision check found duplicates (no changes made):', {
+      users: userCollisions.length,
+      pendingRegistrations: pendingCollisions.length,
+    });
+    return;
+  }
+
+  const hasUsersIndex = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'users_username_lower_unique_idx'
+  `).get();
+  const hasPendingIndex = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'pending_registrations_username_lower_unique_idx'
+  `).get();
+  if (hasUsersIndex && hasPendingIndex) return;
+
+  createDatabaseBackup('username lowercase unique index migration');
+  db.transaction(() => {
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower_unique_idx
+      ON users(LOWER(username))
+    `);
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS pending_registrations_username_lower_unique_idx
+      ON pending_registrations(LOWER(username))
+    `);
+  })();
+}
+
+ensureUsernameLowercaseIndex();
+
 const statements = {
   insertUser: db.prepare(`
     INSERT INTO users (username, email, password_hash, role, spot, phone)
@@ -2457,8 +2638,16 @@ const statements = {
       )
     ORDER BY f.created_at DESC, f.user_low_id, f.user_high_id
   `),
-  deleteUserBlock: db.prepare(`
-    DELETE FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
+  deleteUserBlock: db.prepare('DELETE FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?'),
+  insertFaceMatchConsent: db.prepare(`
+    INSERT OR REPLACE INTO face_match_consents (user_id, consent_version, consented_at, revoked_at)
+    VALUES (@user_id, @consent_version, @consented_at, @revoked_at)
+  `),
+  getFaceMatchConsent: db.prepare(`
+    SELECT consented_at, revoked_at FROM face_match_consents WHERE user_id = ? AND revoked_at IS NULL
+  `),
+  listFaceMatchConsents: db.prepare(`
+    SELECT consent_version, consented_at, revoked_at FROM face_match_consents WHERE user_id = ?
   `),
   listBlockedUsers: db.prepare(`
     SELECT users.id, users.username, users.spot
@@ -3194,7 +3383,7 @@ const statements = {
     VALUES (@file_name, @owner_id, @identity_id, @created_at)
   `),
   findCreatorPhotoByFileName: db.prepare(`
-    SELECT id, file_name, owner_id, identity_id, created_at
+    SELECT id, file_name, owner_id, identity_id, created_at, unlockedBy
     FROM creator_photos WHERE file_name = ?
   `),
   listCreatorPhotosForOwner: db.prepare(`
@@ -3203,14 +3392,45 @@ const statements = {
     WHERE owner_id = ?
     ORDER BY created_at DESC, id DESC
   `),
+  listDriveItems: db.prepare(`
+    SELECT id, owner_id, identity_id, file_name, folder, exif_stripped_at,
+           face_match_eligible, published_at, created_at
+    FROM creator_drive_items
+    WHERE owner_id = ?
+    ORDER BY created_at DESC, id DESC
+  `),
+  getDriveItem: db.prepare(`
+    SELECT id, owner_id, identity_id, file_name, folder, exif_stripped_at,
+           face_match_eligible, published_at, amount_minor, platform_fee_minor,
+           creator_net_minor, payment_status, payment_reference, created_at
+    FROM creator_drive_items
+    WHERE id = ?
+  `),
+  insertDriveItem: db.prepare(`
+    INSERT INTO creator_drive_items (owner_id, identity_id, file_name, folder, exif_stripped_at, face_match_eligible, published_at)
+    VALUES (@owner_id, @identity_id, @file_name, @folder, @exif_stripped_at, @face_match_eligible, @published_at)
+  `),
+  publishDriveItem: db.prepare(`
+    UPDATE creator_drive_items SET published_at = @published_at WHERE id = @id
+  `),
+  setFaceMatchEligible: db.prepare(`
+    UPDATE creator_drive_items SET face_match_eligible = @eligible WHERE id = @id
+  `),
   listCreatorPhotosWithProfiles: db.prepare(`
     SELECT photos.id, photos.file_name, photos.owner_id, photos.identity_id,
-           photos.created_at, profiles.business_name, profiles.category
+           photos.created_at, photos.unlockedBy, profiles.business_name,
+           profiles.category
     FROM creator_photos AS photos
     JOIN creator_profiles AS profiles ON profiles.identity_id = photos.identity_id
     ORDER BY photos.created_at ASC, photos.id ASC
   `),
   deleteCreatorPhoto: db.prepare('DELETE FROM creator_photos WHERE file_name = ?'),
+  getCreatorPhotoUnlockedBy: db.prepare(`
+    SELECT unlockedBy FROM creator_photos WHERE file_name = ?
+  `),
+  setCreatorPhotoUnlockedBy: db.prepare(`
+    UPDATE creator_photos SET unlockedBy = ? WHERE file_name = ?
+  `),
   insertChatUpload: db.prepare(`
     INSERT INTO chat_uploads (file_name, owner_id, created_at)
     VALUES (@file_name, @owner_id, @created_at)
@@ -3354,8 +3574,8 @@ const statements = {
     LIMIT ?
   `),
   insertBooking: db.prepare(`
-    INSERT INTO bookings (client_id, photographer_id, event_date, event_time, details)
-    VALUES (@client_id, @photographer_id, @event_date, @event_time, @details)
+    INSERT INTO bookings (client_id, photographer_id, event_date, event_time, details, amount_minor, platform_fee_minor, creator_net_minor, payment_status, payment_reference)
+    VALUES (@client_id, @photographer_id, @event_date, @event_time, @details, @amount_minor, @platform_fee_minor, @creator_net_minor, @payment_status, @payment_reference)
   `),
   findBookingById: db.prepare(`
     SELECT id, client_id, photographer_id, event_date, event_time, details,
@@ -3618,6 +3838,54 @@ const statements = {
     SELECT id, to_user_id, text, image_url, ai_match, created_at
     FROM messages WHERE from_user_id = ?
     ORDER BY created_at, id
+  `),
+  insertReceipt: db.prepare(`
+    INSERT INTO receipts (reference_id, user_id, creator_id, item_type, item_id, amount_minor, currency, payment_method, payment_status, paid_at, created_at)
+    VALUES (@reference_id, @user_id, @creator_id, @item_type, @item_id, @amount_minor, @currency, @payment_method, @payment_status, @paid_at, @created_at)
+  `),
+  findReceiptByReferenceId: db.prepare(`
+    SELECT * FROM receipts WHERE reference_id = ?
+  `),
+  updateReceiptStatus: db.prepare(`
+    UPDATE receipts SET payment_status = @payment_status, paid_at = @paid_at WHERE reference_id = @reference_id
+  `),
+  listReceiptsForUser: db.prepare(`
+    SELECT * FROM receipts WHERE user_id = ?
+  `),
+  insertCreatorLedger: db.prepare(`
+    INSERT INTO creator_ledger (creator_id, receipt_id, gross_minor, platform_fee_minor, net_minor, status, created_at)
+    VALUES (@creator_id, @receipt_id, @gross_minor, @platform_fee_minor, @net_minor, @status, @created_at)
+  `),
+  listLedgerForCreator: db.prepare(`
+    SELECT * FROM creator_ledger WHERE creator_id = ? ORDER BY created_at DESC
+  `),
+  settleLedgerEntry: db.prepare(`
+    UPDATE creator_ledger SET status = 'settled' WHERE id = ?
+  `),
+  insertUnlockEntitlement: db.prepare(`
+      INSERT OR REPLACE INTO unlock_entitlements (user_id, item_type, item_id, creator_id, paid_at, payment_reference)
+      VALUES (@user_id, @item_type, @item_id, @creator_id, @paid_at, @payment_reference)
+  `),
+  getUnlockEntitlement: db.prepare(`
+      SELECT paid_at, payment_reference FROM unlock_entitlements WHERE user_id = ? AND item_type = ? AND item_id = ? AND creator_id = ? AND paid_at IS NOT NULL
+  `),
+  getFeatureFlag: db.prepare(`
+    SELECT name, enabled, updated_at, updated_by
+    FROM feature_flags
+    WHERE name = ?
+  `),
+  setFeatureFlag: db.prepare(`
+    INSERT INTO feature_flags (name, enabled, updated_at, updated_by)
+    VALUES (@name, @enabled, @updated_at, @updated_by)
+    ON CONFLICT (name) DO UPDATE SET
+      enabled = excluded.enabled,
+      updated_at = excluded.updated_at,
+      updated_by = excluded.updated_by
+  `),
+  listFeatureFlags: db.prepare(`
+    SELECT name, enabled, updated_at, updated_by
+    FROM feature_flags
+    ORDER BY name
   `),
 };
 
@@ -5017,6 +5285,15 @@ function deleteExpiredSessions(now = Date.now()) {
 }
 
 function setReferenceImage(userId, referenceImage, updatedAt = Date.now()) {
+  if (userId && typeof userId === 'object') {
+    const params = userId;
+    const value = params.reference_image ?? params.referenceImage ?? '';
+    return statements.setReferenceImage.run({
+      id: params.id ?? params.user_id ?? params.userId,
+      reference_image: value,
+      updated_at: value ? (params.updated_at ?? updatedAt) : null,
+    }).changes;
+  }
   return statements.setReferenceImage.run({
     id: userId,
     reference_image: referenceImage,
@@ -5479,6 +5756,110 @@ function pruneDeclinedFriendRequests(now = Date.now()) {
   ).changes;
 }
 
+function insertFaceMatchConsent(params) {
+  return statements.insertFaceMatchConsent.run(params);
+}
+
+function getFaceMatchConsent(userId) {
+  return statements.getFaceMatchConsent.get(userId) || null;
+}
+
+function listFaceMatchConsents(userId) {
+  return statements.listFaceMatchConsents.all(userId);
+}
+
+function insertReceipt(params) {
+  statements.insertReceipt.run(params);
+  return statements.findReceiptByReferenceId.get(params.reference_id) || null;
+}
+
+function findReceiptByReferenceId(referenceId) {
+  return statements.findReceiptByReferenceId.get(referenceId) || null;
+}
+
+function updateReceiptStatus(params) {
+  return statements.updateReceiptStatus.run(params);
+}
+
+function listReceiptsForUser(userId) {
+  return statements.listReceiptsForUser.all(userId);
+}
+
+function insertCreatorLedger(params) {
+  return statements.insertCreatorLedger.run(params);
+}
+
+function listLedgerForCreator(creatorId) {
+  return statements.listLedgerForCreator.all(creatorId);
+}
+
+function settleLedgerEntry(id) {
+  return statements.settleLedgerEntry.run(id);
+}
+
+function insertUnlockEntitlement(params) {
+  return statements.insertUnlockEntitlement.run(params);
+}
+
+function getUnlockEntitlement(userId, itemType, itemId, creatorId) {
+  return statements.getUnlockEntitlement.get(userId, itemType, itemId, creatorId) || null;
+}
+
+function insertDriveItem(params) {
+  return statements.insertDriveItem.run(params);
+}
+
+function listDriveItems(userId) {
+  return statements.listDriveItems.all(userId);
+}
+
+function getDriveItem(id) {
+  return statements.getDriveItem.get(id) || null;
+}
+
+function publishDriveItem(params) {
+  return statements.publishDriveItem.run(params);
+}
+
+function setFaceMatchEligible(params) {
+  return statements.setFaceMatchEligible.run(params);
+}
+
+function getFeatureFlag(name) {
+  return statements.getFeatureFlag.get(name) || null;
+}
+
+function setFeatureFlag(params, enabled, updatedBy) {
+  const input = params && typeof params === 'object'
+    ? params
+    : { name: params, enabled, updated_by: updatedBy };
+  const normalizedEnabled =
+    input.enabled === true || input.enabled === 1 ||
+    input.enabled === '1' || input.enabled === 'true' ? 1 : 0;
+  return statements.setFeatureFlag.run({
+    name: input.name,
+    enabled: normalizedEnabled,
+    updated_at: input.updated_at ?? Date.now(),
+    updated_by: input.updated_by ?? null,
+  });
+}
+
+function listFeatureFlags() {
+  return statements.listFeatureFlags.all();
+}
+
+function findDriveItemById(id) {
+  return statements.getDriveItem.get(id) || null;
+}
+
+function getCreatorPhotoUnlockedBy(fileName) {
+  return statements.getCreatorPhotoUnlockedBy.get(fileName) || null;
+}
+
+function setCreatorPhotoUnlockedBy(fileName, unlockedBy) {
+  return statements.setCreatorPhotoUnlockedBy.run(unlockedBy, fileName).changes;
+}
+
 try {
   cleanupOldMigrationBackups();
 } catch (error) {
@@ -5530,6 +5911,21 @@ module.exports = {
   listBlockedUsers,
   areUsersBlocked,
   hasAcceptedFriendship,
+  insertFaceMatchConsent,
+  getFaceMatchConsent,
+  listFaceMatchConsents,
+  insertReceipt,
+  findReceiptByReferenceId,
+  updateReceiptStatus,
+  listReceiptsForUser,
+  insertCreatorLedger,
+  listLedgerForCreator,
+  settleLedgerEntry,
+  insertUnlockEntitlement,
+  getUnlockEntitlement,
+  getFeatureFlag,
+  setFeatureFlag,
+  listFeatureFlags,
   listPeopleYouMayKnow,
   updatePeopleYouMayKnowPrefs,
   saveCreator,
@@ -5639,6 +6035,16 @@ module.exports = {
   listCreatorPhotosForOwner,
   listCreatorPhotosWithProfiles,
   deleteCreatorPhoto,
+  getCreatorPhotoUnlockedBy,
+  setCreatorPhotoUnlockedBy,
+  // Creator Drive functions
+  insertDriveItem,
+  listDriveItems,
+  getDriveItem,
+  findDriveItemById,
+  publishDriveItem,
+  setFaceMatchEligible,
+  // End Creator Drive functions
   insertChatUpload,
   findChatUploadByFileName,
   deleteChatUpload,

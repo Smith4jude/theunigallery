@@ -193,7 +193,7 @@ export default function ChatPanel({ user, initialPeer = null }) {
     [messages],
   )
   const visibleThreads = useMemo(() => {
-    const normalizedQuery = query.trim().toLocaleLowerCase()
+    const normalizedQuery = normalizeUsername(query)
     return threads.filter((thread) => {
       const peerIsCreator = isCreatorIdentity(thread.peer)
       const matchesFilter = identityFilter === 'all' ||
@@ -201,7 +201,7 @@ export default function ChatPanel({ user, initialPeer = null }) {
         (identityFilter === 'students' && !peerIsCreator)
       return matchesFilter &&
         (!normalizedQuery ||
-          thread.peer?.username?.trim().toLocaleLowerCase() === normalizedQuery)
+          normalizeUsername(thread.peer?.username) === normalizedQuery)
     })
   }, [identityFilter, query, threads])
 

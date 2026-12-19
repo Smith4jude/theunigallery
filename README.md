@@ -69,6 +69,23 @@ npm run dev
 
 Open `http://localhost:5173/login`, `/register`, `/client`, or `/photographer`. Vite proxies API requests to the existing Node server. React serves the dashboard routes through a compatibility adapter; the original HTML pages remain intact for the demo.
 
+### Automated checks
+
+Run the server test suite from the project root:
+
+```sh
+npm test
+```
+
+Run the headless UI smoke test from the project root (build the React client first if you changed it):
+
+```sh
+cd react-client && npm run build && cd ..
+npm run test:ui
+```
+
+`npm run test:ui` (`test/ui-smoke.cjs`) starts its own isolated server on a free localhost port with a temporary SQLite database and uploads folder, so the real `gpc.db`, `uploads/`, and `.env` files are not touched. It creates a student account through the real registration → email verification → role selection UI (mock email provider, test-only verification code read from server output), then opens every route in `react-client/src/App.jsx` at 390 px wide in both the dark and light themes, signed out and signed in. It also checks the CSP header and that the saved theme is applied before the first frame. The test fails on any console error, uncaught exception, blank page, missing/mismatched theme, or route navigation failure. It uses the system Microsoft Edge or Google Chrome; set `UI_BROWSER_PATH` to another Chromium-based browser executable if neither is installed. Temporary files are removed when the test exits. `playwright-core` is the only extra dev dependency; no browser download is required.
+
 ### Google sign-in
 
 The React app uses the server-managed session system. Create a Google OAuth
@@ -166,7 +183,7 @@ No other request or user data is returned. To test what Render/Cloudflare pass t
 - **Creator setup:** Business name and profile photo are required. Categories are Photographer, Videographer, Event, Portrait, and Landscape. Bio and equipment (Camera body, Prime lens, Zoom lens, Lighting, Tripod, Drone) are optional.
 - **Public identity:** Creator cards, map results, and Creator posts expose the Creator business name, Creator photo, category, and separate Creator-profile ID—not personal account details.
 - **Booking requests:** When a Creator accepts bookings, students can submit an event date, time, and details. Requests appear in the Creator profile, where they can be accepted or declined. After an accepted booking's scheduled time in Ghana, the Creator can mark it complete; both parties then see the completed status. The server enforces verified-email, active-Creator, ownership, and timing requirements.
-- **Payments:** Payments are intentionally disabled for now. Gallery photos are served cleanly without preview overlays.
+- **Payments / paywall:** Creator gallery unlocks are paid marketplace features (demo + Paystack webhook flow). Locked previews use blurred/watermarked access until unlocked; receipts/entitlements are recorded server-side. Commission/ledger logic applies per product rules (currently 20% platform fee in code). Keep payment provider secrets in environment variables only.
 
 ## Community feed
 

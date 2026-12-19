@@ -15,7 +15,12 @@ TheUniGallery keeps its existing campus photo-network features and backend while
 - **Creator profile:** Use dark raised surfaces, orange selected states, and white secondary controls for personal profile, Creator setup, profile switching, and active Creator controls. Keep the Creator form scrollable and use visible focus styles.
 - **Map and studio actions:** Preserve location consent, nearby discovery, labeled map controls, the map-anchored creator sheet, and a thumb-reachable create action.
 - **Feedback and color:** Use orange for primary emphasis, green for success states, and red for destructive/offline actions. Show progress inside the action being performed and respect reduced-motion preferences.
-- **Transactions:** Disabled for now; do not show gated previews or related actions.
+- **Gallery paywall:** Creator photos are blurred (20px) behind an "Unlock (Demo)" button. 
+  Creators set hourly prices per category (GH₵50–GH₵2,000 for Photographer, etc.). 
+  Payments are demo-only (marked server-side, no real processor). 
+  Unlocked photos remain clear for that client permanently. 
+  Student posts and paired photos stay free. 
+  See `/unlock-photo` API for demo unlock flow.
 - **Accessibility and states:** Preserve labels, live status announcements, keyboard access, reduced-motion support, loading/error/empty states, and existing server-side authorization.
 
 The client inbox uses the existing message store and adds a conversation summary response for authenticated clients. Uploads and booking/profile authorization remain server-enforced.

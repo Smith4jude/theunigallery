@@ -201,3 +201,23 @@ test('Google onboarding cannot claim an existing password account by email', () 
   }), { status: 'account_exists' });
   assert.equal(store.findByGoogleSubject('another-google-subject'), null);
 });
+
+test('googleLinked status after sign-in methods', () => {
+  // After Google sign-in, googleLinked should be true
+  const googleUserId = Number(store.insertUser({
+    username: 'google-user',
+    email: 'google@example.test',
+    password_hash: 'test-password-hash',
+    role: 'client',
+    spot: 'Google User',
+    phone: '',
+  }));
+  store.linkGoogleAccount(googleUserId, 'google-subject-123', 'google@example.test');
+  const googleAuthMethods = store.getAuthMethods(googleUserId);
+  assert.deepEqual(googleAuthMethods.googleLinked, true);
+
+  // After email/password sign-in, googleLinked should be false
+  const passwordUserId = insertPasswordAccount('password-user', 'password@example.test');
+  const passwordAuthMethods = store.getAuthMethods(passwordUserId);
+  assert.deepEqual(passwordAuthMethods.googleLinked, false);
+});

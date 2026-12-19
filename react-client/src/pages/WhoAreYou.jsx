@@ -28,6 +28,10 @@ export default function WhoAreYou() {
   const [error, setError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
 
+  // While a successful submit is navigating away, isSubmitting stays true so
+  // this guard does not race the redirect: refreshSession updates user.role
+  // before the navigation transition commits, and without the guard being
+  // skipped a new Creator would be sent to /home instead of /creator-setup.
   if ((user?.role === 'client' || user?.role === 'photographer') && !isSubmitting) {
     return <Navigate to="/home" replace />
   }
@@ -80,13 +84,15 @@ export default function WhoAreYou() {
         navigate('/home', { replace: true, state: { openProfile: true } })
       }
     } catch (submitError) {
+      // On success the component unmounts after navigation, so only an error
+      // re-enables the form; resetting isSubmitting before navigation commits
+      // would let the role guard above redirect a new Creator to /home.
+      setIsSubmitting(false)
       setError(submitError instanceof TypeError
         ? 'Cannot reach the server. Check your connection.'
         : submitError instanceof Error
           ? submitError.message
           : 'Could not save your role.')
-    } finally {
-      setIsSubmitting(false)
     }
   }
 

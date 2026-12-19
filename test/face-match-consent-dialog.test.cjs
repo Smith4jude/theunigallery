@@ -29,7 +29,7 @@ test('consent dialog covers storage, comparison, Gemini, retention, errors and d
   assert.match(text, /Google Gemini/);
   assert.match(text, /kept until/);
   assert.match(text, /can be wrong/);
-  assert.match(text, /Delete my face data/);
+  assert.match(text, /Delete my reference image/);
   assert.match(text, /\[placeholder/);
 });
 

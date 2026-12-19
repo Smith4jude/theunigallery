@@ -79,6 +79,7 @@ export default function MapPeek({
 
   const isCreator = Boolean(target.businessName)
   const displayName = target.businessName || target.name
+  const usernameDisplay = target.username ? `@${target.username}` : ''
   const price = isCreator &&
     Number.isFinite(target.hourlyRate) &&
     target.hourlyRate > 0
@@ -116,7 +117,7 @@ export default function MapPeek({
             </span>
             <span className="map-peek__identity">
               <span className="map-peek__name-row">
-                <span className="map-peek__name">{displayName}</span>
+                <span className="map-peek__name">{displayName} {usernameDisplay}</span>
                 <span className="map-peek__role">
                   {isCreator ? 'Creator' : 'Friend'}
                 </span>

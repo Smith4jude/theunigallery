@@ -31,7 +31,7 @@ function FriendRow({ item, actions, confirmation }) {
       </span>
       <span className="friends-row__identity">
         <strong>{item.displayName}</strong>
-        <span>{item.username}</span>
+        <span>{item.username ? `@${item.username}` : ''}</span>
       </span>
       <div className="friends-row__actions">
         {confirmation || actions}
@@ -224,8 +224,10 @@ export default function Friends() {
                   autoComplete="off"
                   id="friends-username"
                   maxLength={32}
-                  onChange={(event) => setUsername(event.target.value)}
+                  onChange={(event) => setUsername(event.target.value.normalize ? event.target.value.normalize('NFKC') : event.target.value)}
                   spellCheck="false"
+                  autoCapitalize="none"
+                  autoCorrect="off"
                   value={username}
                 />
                 <button disabled={isRequesting || !username.trim()} type="submit">

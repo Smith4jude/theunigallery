@@ -8,7 +8,8 @@
   "scripts": {
     "start": "node server.js",
     "backup": "node backup-database.cjs",
-    "test": "node test/run-tests"
+    "test": "node test/run-tests",
+    "test:ui": "node test/ui-smoke.cjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.0",
@@ -28,6 +29,7 @@
   "license": "ISC",
   "type": "commonjs",
   "devDependencies": {
-    "@capacitor/cli": "^8.6.0"
+    "@capacitor/cli": "^8.6.0",
+    "playwright-core": "^1.66.1"
   }
 }

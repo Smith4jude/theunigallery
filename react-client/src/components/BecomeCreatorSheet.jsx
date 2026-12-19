@@ -48,9 +48,10 @@ export default function BecomeCreatorSheet({
           ))}
         </div>
         <p className="become-creator-sheet__note">
-          Payments are arranged directly between you and your students.
-          TheUniGallery does not process payments. Switching profiles does not
-          log you out.
+          Creators set hourly prices for their gallery photos (GH₵50–GH₵2,000 per category).
+          Payment is arranged directly between you and the creator.
+          TheUniGallery does not process real payments — unlocks are recorded demo-only.
+          Switching profiles does not log you out.
         </p>
         <button
           className="become-creator-sheet__cta"

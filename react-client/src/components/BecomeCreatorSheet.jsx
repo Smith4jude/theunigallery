@@ -49,8 +49,7 @@ export default function BecomeCreatorSheet({
         </div>
         <p className="become-creator-sheet__note">
           Creators set hourly prices for their gallery photos (GH₵50–GH₵2,000 per category).
-          Payment is arranged directly between you and the creator.
-          TheUniGallery does not process real payments — unlocks are recorded demo-only.
+          The hourly price is for display only; students contact you directly to arrange payment.
           Switching profiles does not log you out.
         </p>
         <button

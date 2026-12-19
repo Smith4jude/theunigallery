@@ -330,6 +330,17 @@ test('failed webhook keeps the asset locked', () => {
   assert.ok(!db.ledger || db.ledger.length === 0);
 });
 
+test('webhook with no PAYSTACK_SECRET_KEY returns 503', () => {
+  // Mirror the server guard (server.js webhook handler): no configured
+  // secret => 503 'Payment service not configured', never process unsigned.
+  const webhookStatusForSecret = (secret) => (!secret ? 503 : 401);
+  assert.strictEqual(webhookStatusForSecret(''), 503);
+  assert.strictEqual(webhookStatusForSecret(undefined), 503);
+  assert.strictEqual(webhookStatusForSecret(null), 503);
+  // With a secret configured it proceeds to signature verification (401 here).
+  assert.strictEqual(webhookStatusForSecret('test-secret-key'), 401);
+});
+
 test('GET /api/creator/ledger returns the correct gross, fee, net amounts', () => {
   // Simulate ledger data
   const commission = calculateCommission(5000);

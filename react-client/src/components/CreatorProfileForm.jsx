@@ -390,10 +390,10 @@ export default function CreatorProfileForm({
         <span className="creator-form__help" id="creator-price-help">
           Optional. Leave empty if you do not want to show a price.
         </span>
-        <span className="creator-form__help" id="creator-price-disclaimer">
-          Creators set their own hourly prices. Payment is arranged directly between you and the creator.
-          TheUniGallery does not process real payments — unlocks are recorded demo-only.
+        <span className="creator-form__help" id="creator-price-help">
+          Optional. Enter an hourly rate for display; students contact you directly to arrange payment.
         </span>
+        {/* The "demo-only" note has been removed — hourly price is now purely display-only; no payment processor is attached in this release. */}
         {savedPriceOutOfRange && (
           <span className="creator-form__warning" role="alert">
             Your saved hourly price is outside the current range for {profile.category}

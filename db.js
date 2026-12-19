@@ -250,6 +250,11 @@ ensureColumn('users', 'profile_photo', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('users', 'accept_bookings', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('users', 'email', 'TEXT');
 ensureColumn('bookings', 'completed_at', 'INTEGER');
+ensureColumn('bookings', 'amount_minor', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('bookings', 'platform_fee_minor', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('bookings', 'creator_net_minor', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('bookings', 'payment_status', "TEXT NOT NULL DEFAULT 'pending' CHECK (payment_status IN ('pending', 'paid', 'failed', 'refunded'))");
+ensureColumn('bookings', 'payment_reference', 'TEXT UNIQUE');
 
 function ensureUserRoleSchema() {
   const userColumns = db.prepare('PRAGMA table_info(users)').all();
@@ -2147,19 +2152,151 @@ function ensureFeatureFlagsSchema() {
     })();
   }
 
-  // Seed the default flags idempotently so both are on by default.
+  // Seed the default flags idempotently.
   const now = Date.now();
-  const seed = db.prepare(`
+  
+  // faceMatchEnabled and paywallUnlocksEnabled: ON by default
+  const seedOn = db.prepare(`
     INSERT OR IGNORE INTO feature_flags (name, enabled, updated_at, updated_by)
     VALUES (?, 1, ?, NULL)
   `);
+  
+  // paymentsEnabled: OFF by default
+  const seedOff = db.prepare(`
+    INSERT OR IGNORE INTO feature_flags (name, enabled, updated_at, updated_by)
+    VALUES (?, 0, ?, NULL)
+  `);
+  
   db.transaction(() => {
-    seed.run('faceMatchEnabled', now);
-    seed.run('paywallUnlocksEnabled', now);
+    seedOn.run('faceMatchEnabled', now);
+    seedOn.run('paywallUnlocksEnabled', now);
+    seedOff.run('paymentsEnabled', now);
   })();
 }
 
 ensureFeatureFlagsSchema();
+
+const PAYMENTS_ENABLED = db.prepare(
+  `SELECT 1 FROM feature_flags WHERE name = 'paymentsEnabled' AND enabled = 1`
+).get();
+
+// At startup, verify payment configuration
+if (PAYMENTS_ENABLED === undefined) {
+  // Payments are disabled by default
+  // The webhook handler will return 503 until properly configured
+}
+
+// Ledger status transition graph:
+//   pending -> available -> paid_out -> reversed
+// Invalid transitions are rejected inside a transaction.
+const LEDGER_VALID_TRANSITIONS = new Map([
+  ['pending', ['available']],
+  ['available', ['paid_out']],
+  ['paid_out', ['reversed']],
+  ['reversed', []], // terminal state
+]);
+
+function isValidLedgerTransition(fromStatus, toStatus) {
+  const allowed = LEDGER_VALID_TRANSITIONS.get(fromStatus) || [];
+  return allowed.includes(toStatus);
+}
+
+// Ensure ledger statuses table/index exists for efficient status lookups
+function ensureLedgerStatusSchema() {
+  const migrationName = 'ledger_status_transitions_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  if (!applied) {
+    createDatabaseBackup('Ledger status transition migration');
+    db.transaction(() => {
+      // No new table needed; we enforce validity in application code
+      // via isValidLedgerTransition() and transaction-wrapped updates.
+      db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+        .run(migrationName);
+    })();
+  }
+}
+
+ensureLedgerStatusSchema();
+
+// Ensure payouts table exists
+function ensurePayoutsTableSchema() {
+  const migrationName = 'payouts_table_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const tableExists = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'payouts'
+  `).get();
+  if (!applied || !tableExists) {
+    createDatabaseBackup('Payouts table migration');
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS payouts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          date INTEGER NOT NULL,
+          amount_minor INTEGER NOT NULL,
+          bank_reference TEXT NOT NULL,
+          admin_id INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending',
+          created_at INTEGER NOT NULL
+        );
+      `);
+      db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+        .run(migrationName);
+    })();
+  }
+}
+
+// Gallery token generation and status tracking
+const GALLERY_TOKEN_PREFIX = 'ug_';
+
+// Valid receipt payment statuses
+const RECEIPT_STATUSES = ['pending', 'paid', 'refunded', 'cancelled', 'gallery_ready', 'unlocked_paid'];
+
+// Validate receipt payment status
+function isValidReceiptStatus(status) {
+  return RECEIPT_STATUSES.includes(status);
+}
+
+// Generate an opaque gallery token
+function generateGalleryToken() {
+  return crypto.randomBytes(24).toString('base64url');
+}
+
+ensurePayoutsTableSchema();
+
+// Disputes table schema migration
+function ensureDisputesTableSchema() {
+  const migrationName = 'disputes_table_v1';
+  const applied = db.prepare(`SELECT 1 FROM schema_migrations WHERE name = ?`).get(migrationName);
+  const tableExists = db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'disputes'`).get();
+  if (!applied || !tableExists) {
+    createDatabaseBackup('Disputes table migration');
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS disputes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          receipt_id INTEGER NOT NULL,
+          opened_by INTEGER NOT NULL,
+          reason TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'open',
+          opened_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000),
+          deadline_at INTEGER NOT NULL,
+          resolved_at INTEGER,
+          resolution_note TEXT,
+          FOREIGN KEY (receipt_id) REFERENCES receipts (id) ON DELETE CASCADE,
+          FOREIGN KEY (opened_by) REFERENCES users (id) ON DELETE CASCADE
+        );
+      `);
+      db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+        .run(migrationName);
+    })();
+  }
+}
+
+ensureDisputesTableSchema();
 
 function ensureCreatorPhotoUnlockedBySchema() {
   const columns = db.prepare('PRAGMA table_info(creator_photos)').all();
@@ -3886,6 +4023,59 @@ const statements = {
     SELECT name, enabled, updated_at, updated_by
     FROM feature_flags
     ORDER BY name
+  `),
+
+  // Dispute statements
+  insertDispute: db.prepare(`
+    INSERT INTO disputes (receipt_id, opened_by, reason, status, opened_at, deadline_at)
+    VALUES (?, ?, ?, 'open', ?, date(? + 7 * 24 * 60 * 60 * 1000))
+  `),
+  findDispute: db.prepare(`SELECT * FROM disputes WHERE id = ?`),
+  listDisputes: db.prepare(`
+    SELECT d.id, d.receipt_id, d.opened_by, d.reason, d.status,
+           d.opened_at, d.deadline_at, d.resolved_at, d.resolution_note,
+           u.username AS opener_username
+    FROM disputes d
+    LEFT JOIN users u ON u.id = d.opened_by
+    ORDER BY d.opened_at DESC
+  `),
+  listDisputesByStatus: db.prepare(`
+    SELECT d.id, d.receipt_id, d.opened_by, d.reason, d.status,
+           d.opened_at, d.deadline_at, d.resolved_at, d.resolution_note,
+           u.username AS opener_username
+    FROM disputes d
+    LEFT JOIN users u ON u.id = d.opened_by
+    WHERE d.status = ?
+    ORDER BY d.opened_at DESC
+  `),
+  listDisputesByOpenedBy: db.prepare(`
+    SELECT d.id, d.receipt_id, d.opened_by, d.reason, d.status,
+           d.opened_at, d.deadline_at, d.resolved_at, d.resolution_note,
+           u.username AS opener_username,
+           r.payment_status AS receipt_status
+    FROM disputes d
+    LEFT JOIN users u ON u.id = d.opened_by
+    LEFT JOIN receipts r ON r.id = d.receipt_id
+    WHERE d.opened_by = ?
+    ORDER BY d.opened_at DESC
+  `),
+  listDisputesByStatusAndOpenedBy: db.prepare(`
+    SELECT d.id, d.receipt_id, d.opened_by, d.reason, d.status,
+           d.opened_at, d.deadline_at, d.resolved_at, d.resolution_note,
+           u.username AS opener_username,
+           r.payment_status AS receipt_status
+    FROM disputes d
+    LEFT JOIN users u ON u.id = d.opened_by
+    LEFT JOIN receipts r ON r.id = d.receipt_id
+    WHERE d.status = ? AND d.opened_by = ?
+    ORDER BY d.opened_at DESC
+  `),
+  updateDisputeStatus: db.prepare(`
+    UPDATE disputes SET status = ?, resolution_note = ?, resolved_at = ?
+    WHERE id = ?
+  `),
+  findLedgerByReceipt: db.prepare(`
+    SELECT * FROM creator_ledger WHERE receipt_id = ?
   `),
 };
 
@@ -5847,6 +6037,86 @@ function setFeatureFlag(params, enabled, updatedBy) {
 function listFeatureFlags() {
   return statements.listFeatureFlags.all();
 }
+
+// --- Dispute helpers ---
+
+function insertDispute(params) {
+  return statements.insertDispute.run(params);
+}
+
+function findDispute(id) {
+  return statements.findDispute.get(id) || null;
+}
+
+function listDisputes(status = null, openedBy = null) {
+  if (status !== null && openedBy !== null) {
+    return statements.listDisputesByStatusAndOpenedBy
+      .all(status, openedBy);
+  } else if (status !== null) {
+    return statements.listDisputesByStatus.all(status);
+  } else if (openedBy !== null) {
+    return statements.listDisputesByOpenedBy.all(openedBy);
+  }
+  return statements.listDisputes.all();
+}
+
+function resolveDispute(id, resolutionNote, resolutionType) {
+  const now = Date.now();
+  return db.transaction(() => {
+    const updates = statements.updateDisputeStatus.run({
+      status: 'resolved',
+      resolution_note: resolutionNote,
+      resolved_at: now,
+    });
+    if (updates.changes !== 1) return false;
+
+    // Find the ledger entry for this receipt
+    const ledgerEntry = statements.findLedgerByReceipt.get(id);
+    if (ledgerEntry) {
+      // resolutionType: 'creator_favor' → release frozen funds back to available
+      // resolutionType: 'student_favor' → trigger reversal/refund handling
+      if (resolutionType === 'creator_favor') {
+        // Release the hold: move the ledger entry back to 'available' status
+        statements.updateLedgerStatus.run({
+          id: ledgerEntry.id,
+          status: 'available',
+        });
+      } else if (resolutionType === 'student_favor') {
+        // Trigger refund/refund handling: flag the ledger entry for clawback review.
+        // The entry stays held_in_escrow; an admin/cron job can later initiate
+        // a refund (via initiateRefund) or move it to paid_out after review.
+        statements.updateLedgerStatus.run({
+          id: ledgerEntry.id,
+          status: 'held_in_escrow',
+          // resolution_note is already set above; we add a flag reference
+          resolution_note: `${resolutionNote} | student-favorable-dispute`,
+        });
+      }
+    }
+    return true;
+  });
+}
+
+function findLedgerByReceipt(receiptId) {
+  return statements.findLedgerByReceipt.get(receiptId) || null;
+}
+
+// --- New statement definitions added below ---
+
+function listDisputesByStatus(status) {
+  return statements.listDisputesByStatus.all(status);
+}
+
+function listDisputesByOpenedBy(userId) {
+  return statements.listDisputesByOpenedBy.all(userId);
+}
+
+function listDisputesByStatusAndOpenedBy(status, userId) {
+  return statements.listDisputesByStatusAndOpenedBy
+    .all(status, userId);
+}
+
+// --- End dispute helpers ---
 
 function findDriveItemById(id) {
   return statements.getDriveItem.get(id) || null;

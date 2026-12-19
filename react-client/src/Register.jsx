@@ -88,6 +88,15 @@ function Register() {
     }
   }
 
+  function handlePasswordChange(e) {
+    const value = e.target.value
+    let strength = 'weak'
+    if (value.length >= 8) strength = 'fair'
+    if (value.length >= 12 && /[0-9]/.test(value)) strength = 'strong'
+    if (value.length >= 16 && /[0-9]/.test(value) && /[^a-z0-9]/.test(value)) strength = 'unbreakable'
+    setPasswordStrength(strength)
+  }
+
   useEffect(() => cancelPendingUsernameCheck, [])
 
   async function runUsernameCheck(target) {
@@ -185,8 +194,7 @@ function Register() {
     const ageConsent = formData.get('ageConsent') === 'on'
     const termsAccepted = formData.get('termsAccepted') === 'on'
 
-    if (submittedDisplayName.length < 2 || submittedDisplayName.length > 40 ||
-        !/[\p{L}\p{N}]/u.test(submittedDisplayName) || /[<>]/u.test(submittedDisplayName)) {
+    if (submittedDisplayName.length < 2 || submittedDisplayName.length > 40 ||        !/[\p{L}\p{N}]/u.test(submittedDisplayName) || /[<>]/u.test(submittedDisplayName)) {
       setError('Display name must be 2–40 characters and include a letter or number.')
       return
     }
@@ -236,7 +244,6 @@ function Register() {
           phone,
           ageConsent,
           termsAccepted,
-          privacyAccepted: termsAccepted,
         }),
       })
       let data = null
@@ -357,7 +364,6 @@ function Register() {
                   value={username}
                   onChange={handleUsernameChange}
                   aria-describedby="register-username-help"
-                  aria-invalid={status === 'error' || status === 'taken' ? 'true' : undefined}
                 />
               </label>
               <span className="uni-register__help" id="register-username-help">
@@ -367,8 +373,7 @@ function Register() {
                 <span className="uni-register__hint" id="username-hint" aria-live="polite">
                   Usernames are lowercase. We changed it for you.
                 </span>
-              )}
-              {status !== 'ready' && statusMessage && (
+              )}{status !== 'ready' && statusMessage && (
                 <p
                   className={status === 'available' ? 'uni-register__username-ok' : 'uni-auth__error uni-register__username-status'}
                   role="status"
@@ -376,8 +381,7 @@ function Register() {
                 >
                   {statusMessage}
                 </p>
-              )}
-              {suggestions.length > 0 && (
+              )}{suggestions.length > 0 && (
                 <div className="uni-register__suggestions" role="group" aria-label="Available username suggestions">
                   {suggestions.map((suggestion) => (
                     <button
@@ -390,8 +394,7 @@ function Register() {
                     </button>
                   ))}
                 </div>
-              )}
-              {suggestedUsername && (
+              )}{suggestedUsername && (
                 <div className="uni-register__suggestions" role="group" aria-label="Suggested username">
                   <span className="uni-register__help">Suggested from your display name:</span>
                   <button
@@ -442,23 +445,8 @@ function Register() {
                   minLength="8"
                   maxLength="128"
                   required
-                  onChange={(e) => {
-                    const value = e.target.value
-                    let strength = 'weak'
-                    if (value.length >= 8) strength = 'fair'
-                    if (value.length >= 12 && /[0-9]/.test(value)) strength = 'strong'
-                    if (value.length >= 16 && /[0-9]/.test(value) && /[^a-z0-9]/.test(value)) strength = 'unbreakable'
-                    setPasswordStrength(strength)
-                  }}
-                <button
-                  className="uni-auth__password-toggle"
-                  type="button"
-                  onClick={() => setShowPassword((visible) => !visible)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  aria-pressed={showPassword}
-                >
-                  {showPassword ? 'HIDE' : 'SHOW'}
-                </button>
+                  onChange={handlePasswordChange}
+                />
               </span>
               <span className="uni-register__help">Use at least 8 characters.</span>
             </label>

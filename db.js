@@ -2075,11 +2075,14 @@ function ensurePeopleYouMayKnowPrefsSchema() {
   createDatabaseBackup('People you may know prefs migration');
   db.transaction(() => {
     if (!userColumns.has('hide_pymk')) {
-      db.exec('ALTER TABLE users ADD COLUMN hide_pymk INTEGER NOT NULL DEFAULT 0');
+      db.exec('ALTER TABLE users ADD COLUMN hide_pymk INTEGER NOT NULL DEFAULT 1');
     }
     if (!userColumns.has('suggest_me')) {
-      db.exec('ALTER TABLE users ADD COLUMN suggest_me INTEGER NOT NULL DEFAULT 1');
+      db.exec('ALTER TABLE users ADD COLUMN suggest_me INTEGER NOT NULL DEFAULT 0');
     }
+    // Backfill existing rows to privacy-safe defaults
+    db.exec('UPDATE users SET hide_pymk = 1 WHERE hide_pymk IS NULL OR hide_pymk = 0');
+    db.exec('UPDATE users SET suggest_me = 0 WHERE suggest_me IS NULL OR suggest_me != 0');
     db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
       .run(migrationName);
   })();
@@ -2297,6 +2300,121 @@ function ensureDisputesTableSchema() {
 }
 
 ensureDisputesTableSchema();
+
+// Rebuild the payment tables so the columns and status values used by the
+// payment/receipt/ledger code (kept for when payments are enabled) exist on
+// fresh and upgraded databases without removing any payment data.
+function ensurePaymentSchemaV2() {
+  const migrationName = 'payments_schema_v2';
+  const applied = db.prepare(`SELECT 1 FROM schema_migrations WHERE name = ?`).get(migrationName);
+  const receiptColumns = new Set(
+    db.pragma('table_info(receipts)').map((column) => column.name),
+  );
+  const ledgerColumns = new Set(
+    db.pragma('table_info(creator_ledger)').map((column) => column.name),
+  );
+  const needsReceiptRebuild = !receiptColumns.has('idempotency_key');
+  const needsLedgerRebuild = !ledgerColumns.has('reference_id') ||
+    !ledgerColumns.has('amount_minor') ||
+    !ledgerColumns.has('creator_net_minor');
+  if (applied && !needsReceiptRebuild && !needsLedgerRebuild) return;
+
+  createDatabaseBackup('Payments schema v2 migration');
+  db.pragma('foreign_keys = OFF');
+  try {
+    db.transaction(() => {
+      if (needsReceiptRebuild) {
+        db.exec(`
+          CREATE TABLE receipts_payment_v2 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            reference_id TEXT UNIQUE NOT NULL,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            item_type TEXT NOT NULL,
+            item_id INTEGER NOT NULL,
+            amount_minor INTEGER NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'USD',
+            payment_method TEXT NOT NULL DEFAULT 'paystack',
+            payment_status TEXT NOT NULL DEFAULT 'pending'
+              CHECK (payment_status IN ('pending', 'paid', 'failed', 'refunded', 'cancelled')),
+            paid_at INTEGER,
+            created_at INTEGER NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            idempotency_key TEXT
+          );
+          INSERT INTO receipts_payment_v2 (
+            id, reference_id, user_id, creator_id, item_type, item_id,
+            amount_minor, currency, payment_method, payment_status, paid_at,
+            created_at, idempotency_key
+          )
+          SELECT
+            id, reference_id, user_id, creator_id, item_type, item_id,
+            amount_minor, currency, payment_method, payment_status, paid_at,
+            created_at, NULL
+          FROM receipts;
+          DROP TABLE receipts;
+          ALTER TABLE receipts_payment_v2 RENAME TO receipts;
+          CREATE UNIQUE INDEX IF NOT EXISTS receipts_idempotency_key_idx
+            ON receipts(idempotency_key) WHERE idempotency_key IS NOT NULL;
+        `);
+      }
+      if (needsLedgerRebuild) {
+        const referenceExpr = ledgerColumns.has('reference_id')
+          ? `COALESCE(reference_id, (
+               SELECT r.reference_id FROM receipts r WHERE r.id = creator_ledger.receipt_id
+             ))`
+          : `(SELECT r.reference_id FROM receipts r WHERE r.id = creator_ledger.receipt_id)`;
+        const amountExpr = ledgerColumns.has('amount_minor')
+          ? 'amount_minor'
+          : (ledgerColumns.has('gross_minor') ? 'gross_minor' : '0');
+        const netExpr = ledgerColumns.has('creator_net_minor')
+          ? 'creator_net_minor'
+          : (ledgerColumns.has('net_minor') ? 'net_minor' : '0');
+        db.exec(`
+          CREATE TABLE creator_ledger_payment_v2 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            receipt_id INTEGER REFERENCES receipts(id) ON DELETE SET NULL,
+            reference_id TEXT,
+            amount_minor INTEGER NOT NULL DEFAULT 0,
+            platform_fee_minor INTEGER NOT NULL DEFAULT 0,
+            creator_net_minor INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending'
+              CHECK (status IN (
+                'pending', 'available', 'paid_out', 'reversed',
+                'credited', 'held_in_escrow', 'settled'
+              )),
+            created_at INTEGER NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+          );
+          INSERT INTO creator_ledger_payment_v2 (
+            id, creator_id, receipt_id, reference_id, amount_minor,
+            platform_fee_minor, creator_net_minor, status, created_at
+          )
+          SELECT
+            id, creator_id, receipt_id, ${referenceExpr}, ${amountExpr},
+            platform_fee_minor, ${netExpr}, status, created_at
+          FROM creator_ledger;
+          DROP TABLE creator_ledger;
+          ALTER TABLE creator_ledger_payment_v2 RENAME TO creator_ledger;
+          CREATE INDEX IF NOT EXISTS creator_ledger_reference_idx
+            ON creator_ledger(reference_id);
+          CREATE INDEX IF NOT EXISTS creator_ledger_receipt_idx
+            ON creator_ledger(receipt_id);
+        `);
+      }
+      db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+        .run(migrationName);
+    })();
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Payments schema v2 migration left invalid foreign-key references.');
+  }
+}
+
+ensurePaymentSchemaV2();
 
 function ensureCreatorPhotoUnlockedBySchema() {
   const columns = db.prepare('PRAGMA table_info(creator_photos)').all();
@@ -3990,8 +4108,14 @@ const statements = {
     SELECT * FROM receipts WHERE user_id = ?
   `),
   insertCreatorLedger: db.prepare(`
-    INSERT INTO creator_ledger (creator_id, receipt_id, gross_minor, platform_fee_minor, net_minor, status, created_at)
-    VALUES (@creator_id, @receipt_id, @gross_minor, @platform_fee_minor, @net_minor, @status, @created_at)
+    INSERT INTO creator_ledger (
+      creator_id, receipt_id, reference_id, amount_minor,
+      platform_fee_minor, creator_net_minor, status, created_at
+    )
+    VALUES (
+      @creator_id, @receipt_id, @reference_id, @amount_minor,
+      @platform_fee_minor, @creator_net_minor, @status, @created_at
+    )
   `),
   listLedgerForCreator: db.prepare(`
     SELECT * FROM creator_ledger WHERE creator_id = ? ORDER BY created_at DESC
@@ -4028,7 +4152,7 @@ const statements = {
   // Dispute statements
   insertDispute: db.prepare(`
     INSERT INTO disputes (receipt_id, opened_by, reason, status, opened_at, deadline_at)
-    VALUES (?, ?, ?, 'open', ?, date(? + 7 * 24 * 60 * 60 * 1000))
+    VALUES (@receipt_id, @opened_by, @reason, 'open', @opened_at, @deadline_at)
   `),
   findDispute: db.prepare(`SELECT * FROM disputes WHERE id = ?`),
   listDisputes: db.prepare(`
@@ -4071,11 +4195,15 @@ const statements = {
     ORDER BY d.opened_at DESC
   `),
   updateDisputeStatus: db.prepare(`
-    UPDATE disputes SET status = ?, resolution_note = ?, resolved_at = ?
-    WHERE id = ?
+    UPDATE disputes
+    SET status = @status, resolution_note = @resolution_note, resolved_at = @resolved_at
+    WHERE id = @id
   `),
   findLedgerByReceipt: db.prepare(`
     SELECT * FROM creator_ledger WHERE receipt_id = ?
+  `),
+  updateLedgerStatus: db.prepare(`
+    UPDATE creator_ledger SET status = @status WHERE id = @id
   `),
 };
 
@@ -6063,38 +6191,35 @@ function listDisputes(status = null, openedBy = null) {
 function resolveDispute(id, resolutionNote, resolutionType) {
   const now = Date.now();
   return db.transaction(() => {
+    const dispute = statements.findDispute.get(id);
+    if (!dispute) return false;
     const updates = statements.updateDisputeStatus.run({
+      id: dispute.id,
       status: 'resolved',
       resolution_note: resolutionNote,
       resolved_at: now,
     });
     if (updates.changes !== 1) return false;
 
-    // Find the ledger entry for this receipt
-    const ledgerEntry = statements.findLedgerByReceipt.get(id);
+    // Find the ledger entry for the disputed receipt.
+    const ledgerEntry = statements.findLedgerByReceipt.get(dispute.receipt_id);
     if (ledgerEntry) {
       // resolutionType: 'creator_favor' → release frozen funds back to available
-      // resolutionType: 'student_favor' → trigger reversal/refund handling
+      // resolutionType: 'student_favor' → keep funds held for refund/review handling
       if (resolutionType === 'creator_favor') {
-        // Release the hold: move the ledger entry back to 'available' status
         statements.updateLedgerStatus.run({
           id: ledgerEntry.id,
           status: 'available',
         });
       } else if (resolutionType === 'student_favor') {
-        // Trigger refund/refund handling: flag the ledger entry for clawback review.
-        // The entry stays held_in_escrow; an admin/cron job can later initiate
-        // a refund (via initiateRefund) or move it to paid_out after review.
         statements.updateLedgerStatus.run({
           id: ledgerEntry.id,
           status: 'held_in_escrow',
-          // resolution_note is already set above; we add a flag reference
-          resolution_note: `${resolutionNote} | student-favorable-dispute`,
         });
       }
     }
     return true;
-  });
+  })();
 }
 
 function findLedgerByReceipt(receiptId) {
@@ -6136,6 +6261,110 @@ try {
   console.warn(`[DB] Migration backup cleanup failed: ${error instanceof Error ? error.name : 'Unknown error'}`);
 }
 
+
+function ensureWaitlistSchema() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS waitlist_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      role_intent TEXT NOT NULL DEFAULT 'student',
+      campus_tag TEXT DEFAULT '',
+      referral_code TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'waiting',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS invite_codes (
+      code TEXT PRIMARY KEY,
+      wave_label TEXT NOT NULL,
+      max_uses INTEGER NOT NULL DEFAULT 200,
+      used_count INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS invite_redemptions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT NOT NULL REFERENCES invite_codes(code),
+      email TEXT NOT NULL COLLATE NOCASE,
+      redeemed_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(code, email)
+    );
+    CREATE INDEX IF NOT EXISTS waitlist_entries_status_idx ON waitlist_entries(status, created_at);
+    CREATE INDEX IF NOT EXISTS invite_codes_active_idx ON invite_codes(is_active, expires_at);
+  `);
+}
+ensureWaitlistSchema();
+
+function normalizeWaitlistEmail(email) {
+  return String(email || '').trim().toLowerCase();
+}
+
+function insertWaitlistEntry({ email, roleIntent = 'student', campusTag = '', referralCode = '' } = {}) {
+  const normalizedEmail = normalizeWaitlistEmail(email);
+  const role = roleIntent === 'creator' ? 'creator' : 'student';
+  const stmt = db.prepare(`
+    INSERT OR IGNORE INTO waitlist_entries (email, role_intent, campus_tag, referral_code, status)
+    VALUES (?, ?, ?, ?, 'waiting')
+  `);
+  const info = stmt.run(normalizedEmail, role, String(campusTag || '').trim().slice(0, 80), String(referralCode || '').trim().slice(0, 80));
+  const row = db.prepare('SELECT * FROM waitlist_entries WHERE email = ?').get(normalizedEmail);
+  return { created: info.changes > 0, entry: row || null };
+}
+
+function findWaitlistByEmail(email) {
+  return db.prepare('SELECT * FROM waitlist_entries WHERE email = ?').get(normalizeWaitlistEmail(email)) || null;
+}
+
+function markWaitlistJoined(email) {
+  return db.prepare("UPDATE waitlist_entries SET status = 'joined' WHERE email = ?").run(normalizeWaitlistEmail(email)).changes;
+}
+
+function findInviteCode(code) {
+  const normalizedCode = String(code || '').trim().toUpperCase();
+  if (!normalizedCode) return null;
+  return db.prepare('SELECT code, wave_label, max_uses, used_count, expires_at, is_active, created_at FROM invite_codes WHERE code = ?').get(normalizedCode) || null;
+}
+
+const redeemInviteCode = db.transaction(({ code, email }) => {
+  const normalizedCode = String(code || '').trim().toUpperCase();
+  const normalizedEmail = normalizeWaitlistEmail(email);
+  const invite = db.prepare(`
+    SELECT code, max_uses, used_count, expires_at, is_active
+    FROM invite_codes
+    WHERE code = ?
+  `).get(normalizedCode);
+
+  if (!invite || !invite.is_active) {
+    return { ok: false, status: 403, error: 'Invalid or inactive invite code.' };
+  }
+  if (invite.expires_at && new Date(invite.expires_at).getTime() <= Date.now()) {
+    return { ok: false, status: 403, error: 'This wave invite code has expired.' };
+  }
+  if (invite.used_count >= invite.max_uses) {
+    return { ok: false, status: 403, error: 'This wave is full. Join the waitlist for the next drop.' };
+  }
+
+  const updated = db.prepare(`
+    UPDATE invite_codes
+    SET used_count = used_count + 1
+    WHERE code = ? AND is_active = 1 AND used_count < max_uses
+  `).run(normalizedCode);
+
+  if (updated.changes === 0) {
+    return { ok: false, status: 403, error: 'This wave just filled up.' };
+  }
+
+  db.prepare(`
+    INSERT OR IGNORE INTO invite_redemptions (code, email)
+    VALUES (?, ?)
+  `).run(normalizedCode, normalizedEmail);
+
+  db.prepare(`
+    UPDATE waitlist_entries SET status = 'joined' WHERE email = ?
+  `).run(normalizedEmail);
+
+  return { ok: true, code: normalizedCode };
+});
 module.exports = {
   db,
   databasePath,
@@ -6196,6 +6425,11 @@ module.exports = {
   getFeatureFlag,
   setFeatureFlag,
   listFeatureFlags,
+  insertDispute,
+  findDispute,
+  listDisputes,
+  resolveDispute,
+  findLedgerByReceipt,
   listPeopleYouMayKnow,
   updatePeopleYouMayKnowPrefs,
   saveCreator,
@@ -6365,4 +6599,9 @@ module.exports = {
   grantAccountExport,
   consumeAccountExportGrant,
   buildAccountExport,
+  insertWaitlistEntry,
+  findWaitlistByEmail,
+  markWaitlistJoined,
+  findInviteCode,
+  redeemInviteCode,
 };

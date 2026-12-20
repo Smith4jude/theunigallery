@@ -138,10 +138,10 @@ export default function TermsOfService() {
           <h2>7. Bookings</h2>
           <ul>
             <li>
-              <p>Digital Creators set their own price and decide whether to accept requests. A booking request is not confirmed until the Digital Creator accepts it.</p>
+              <p>Digital Creators set their own price within approved category bounds and decide whether to accept requests. Approved hourly ranges are: Photographer GH₵50–GH₵2,000; Videographer GH₵100–GH₵3,000; Event GH₵150–GH₵5,000; Portrait GH₵50–GH₵1,500; Landscape GH₵75–GH₵2,500. A booking request is not confirmed until the Digital Creator accepts it.</p>
             </li>
             <li>
-              <p>[Payments: describe how and where payment happens today, for example directly between the student and the Digital Creator outside the app. If the app later takes payments, add payment, fee, cancellation and refund terms.]</p>
+              <p>In-app escrow and payments are currently off for launch. If you pay a Digital Creator, you arrange and complete payment directly with them outside the app. If TheUniGallery later takes in-app payments, we will add payment, fee, cancellation and refund terms before enabling them.</p>
             </li>
             <li>
               <p>Be honest and on time. Cancel as early as you can. Repeated no-shows or cancellations may lead to restrictions on your account.</p>
@@ -160,7 +160,7 @@ export default function TermsOfService() {
               <p>How your data is used, who processes it and how to delete it are in the <Link to="/privacy-policy">Privacy Policy</Link>. You can turn it off and delete your reference image in Settings at any time.</p>
             </li>
             <li>
-              <p>Matching is automatic and <strong>may be wrong</strong>. Do not rely on it as proof of anything.</p>
+              <p>Matching is automatic and <strong>may be wrong</strong>. Per upload, up to 25 opted-in clients are checked for a match. Do not rely on it as proof of anything.</p>
             </li>
           </ul>
 

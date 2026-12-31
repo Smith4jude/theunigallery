@@ -33,8 +33,23 @@ function formatTime(timestamp) {
 const TOP_REACTIONS = ['😂', '❤️', '👍', '😮', '😢', '🙏']
 const EXTRA_REACTIONS = ['🔥', '🎉', '💯', '😍', '😅', '🤔']
 
-function MessageActionButton({ message, isOwnMessage, onReply, onDelete, onEdit, onReport }) {
+function MessageActionButton({
+  message,
+  isOwnMessage,
+  onReply,
+  onDelete,
+  onEdit,
+  onReport,
+  reactions = [],
+  onToggleReaction,
+  forceOpen = false,
+}) {
   const [open, setOpen] = useState(false)
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false)
+  const [customEmoji, setCustomEmoji] = useState('')
+  useEffect(() => {
+    if (forceOpen) setOpen(true)
+  }, [forceOpen])
   const copyMessageText = async () => {
     try {
       await navigator.clipboard.writeText(
@@ -43,6 +58,9 @@ function MessageActionButton({ message, isOwnMessage, onReply, onDelete, onEdit,
     } catch {
       // Clipboard unavailable; nothing to do.
     }
+  }
+  const toggleReaction = (emoji) => {
+    if (onToggleReaction) onToggleReaction(emoji)
   }
   return (
     <div className="chat-message__menu-wrap">
@@ -58,16 +76,55 @@ function MessageActionButton({ message, isOwnMessage, onReply, onDelete, onEdit,
         <>
           <div className="chat-message__menu-backdrop" onClick={() => setOpen(false)} />
           <div className="chat-message__menu" role="menu">
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                void copyMessageText()
-                setOpen(false)
-              }}
-            >
-              Copy
-            </button>
+            <div className="chat-message__reaction-row">
+              {TOP_REACTIONS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  className={`chat-message__reaction${reactions.includes(emoji) ? ' chat-message__reaction--active' : ''}`}
+                  aria-label={`React with ${emoji}`}
+                  onClick={() => {
+                    toggleReaction(emoji);
+                    setEmojiPickerOpen(false);
+                  }}
+                >{emoji}</button>
+              ))}
+              <button
+                type="button"
+                className="chat-message__reaction-add"
+                aria-label="Add reaction"
+                aria-expanded={emojiPickerOpen}
+                onClick={() => setEmojiPickerOpen((value) => !value)}
+              >+</button>
+            </div>
+            {emojiPickerOpen && (
+              <div className="chat-message__emoji-picker">
+                <input
+                  autoFocus
+                  className="chat-message__emoji-input"
+                  onChange={(event) => setCustomEmoji(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && customEmoji.trim()) {
+                      toggleReaction(customEmoji.trim())
+                      setCustomEmoji('')
+                      setEmojiPickerOpen(false)
+                    }
+                  }}
+                  placeholder="Custom emoji"
+                  value={customEmoji}
+                />
+                {EXTRA_REACTIONS.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => {
+                      toggleReaction(emoji)
+                      setEmojiPickerOpen(false)
+                    }}
+                  >{emoji}</button>
+                ))}
+              </div>
+            )}
             <button
               type="button"
               role="menuitem"
@@ -78,18 +135,6 @@ function MessageActionButton({ message, isOwnMessage, onReply, onDelete, onEdit,
             >
               Reply
             </button>
-            {!isOwnMessage && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false)
-                  onReport(message)
-                }}
-              >
-                Report
-              </button>
-            )}
             {isOwnMessage && (
               <button
                 type="button"
@@ -102,6 +147,16 @@ function MessageActionButton({ message, isOwnMessage, onReply, onDelete, onEdit,
                 Edit
               </button>
             )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                void copyMessageText()
+                setOpen(false)
+              }}
+            >
+              Copy
+            </button>
             {isOwnMessage && (
               <button
                 type="button"
@@ -114,13 +169,24 @@ function MessageActionButton({ message, isOwnMessage, onReply, onDelete, onEdit,
                 Delete
               </button>
             )}
+            {!isOwnMessage && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false)
+                  onReport(message)
+                }}
+              >
+                Report
+              </button>
+            )}
           </div>
         </>
       )}
     </div>
   )
 }
-
 function creatorThreadsFromMessages(items, activeIdentityId) {
   const grouped = new Map()
   for (const message of items) {
@@ -621,12 +687,17 @@ export default function ChatPanel({ user, initialPeer = null }) {
               const identity = message.sender || (isOwnMessage ? user.activeIdentity : activePeer)
               const nextMessage = sortedMessages[index + 1]
               const isTail = !nextMessage || nextMessage.sender?.id !== message.sender?.id
+              const reactions = getMessageReactions(message.id)
               return (
                 <article
                   className={`chat-message${isOwnMessage ? ' chat-message--own' : ''}${isTail ? ' chat-message--tail' : ''}`}
                   key={message.id}
                   onTouchStart={handleTouchStart}
                   onTouchEnd={(event) => handleTouchEnd(message, event)}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    setMenuOpenForId(message.id)
+                  }}
                 >
                   <span className="sr-only">
                     {isOwnMessage ? 'You' : identityName(identity)}:
@@ -657,6 +728,17 @@ export default function ChatPanel({ user, initialPeer = null }) {
                         <span className="chat-message__ticks" aria-hidden="true">✓</span>
                       )}
                     </div>
+                    {reactions.length > 0 && (
+                      <div className="chat-message__reactions">
+                        {reactions.map((emoji) => (
+                          <span
+                            key={emoji}
+                            className="chat-message__reaction"
+                            aria-label={`Reacted with ${emoji}`}
+                          >{emoji}</span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <div className={`chat-message__actions${isOwnMessage ? ' chat-message__actions--own' : ''}`}>
                     <MessageActionButton
@@ -666,6 +748,9 @@ export default function ChatPanel({ user, initialPeer = null }) {
                       onDelete={() => deleteOwnMessage(message.id)}
                       onEdit={() => startEdit(message)}
                       onReport={() => setReportedMessageId(message.id)}
+                      reactions={getMessageReactions(message.id)}
+                      onToggleReaction={(emoji) => toggleMessageReaction(message.id, emoji)}
+                      forceOpen={menuOpenForId === message.id}
                     />
                   </div>
                 </article>

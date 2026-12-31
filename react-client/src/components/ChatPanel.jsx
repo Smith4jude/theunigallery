@@ -38,6 +38,7 @@ function MessageActionButton({
   isOwnMessage,
   onReply,
   onDelete,
+  onDeleteForEveryone,
   onEdit,
   onReport,
   reactions = [],
@@ -45,6 +46,7 @@ function MessageActionButton({
   forceOpen = false,
 }) {
   const [open, setOpen] = useState(false)
+  const [deleteSubmenuOpen, setDeleteSubmenuOpen] = useState(false)
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false)
   const [customEmoji, setCustomEmoji] = useState('')
   useEffect(() => {
@@ -62,6 +64,14 @@ function MessageActionButton({
   const toggleReaction = (emoji) => {
     if (onToggleReaction) onToggleReaction(emoji)
   }
+  const deleteForMe = () => {
+    onDelete(message.id)
+    setOpen(false)
+  }
+  const deleteForEveryone = () => {
+    onDeleteForEveryone(message.id)
+    setOpen(false)
+  }
   return (
     <div className="chat-message__menu-wrap">
       <button
@@ -76,110 +86,145 @@ function MessageActionButton({
         <>
           <div className="chat-message__menu-backdrop" onClick={() => setOpen(false)} />
           <div className="chat-message__menu" role="menu">
-            <div className="chat-message__reaction-row">
-              {TOP_REACTIONS.map((emoji) => (
+            {deleteSubmenuOpen ? (
+              <>
                 <button
-                  key={emoji}
                   type="button"
-                  className={`chat-message__reaction${reactions.includes(emoji) ? ' chat-message__reaction--active' : ''}`}
-                  aria-label={`React with ${emoji}`}
+                  role="menuitem"
                   onClick={() => {
-                    toggleReaction(emoji);
-                    setEmojiPickerOpen(false);
+                    deleteForMe()
+                    setDeleteSubmenuOpen(false)
                   }}
-                >{emoji}</button>
-              ))}
-              <button
-                type="button"
-                className="chat-message__reaction-add"
-                aria-label="Add reaction"
-                aria-expanded={emojiPickerOpen}
-                onClick={() => setEmojiPickerOpen((value) => !value)}
-              >+</button>
-            </div>
-            {emojiPickerOpen && (
-              <div className="chat-message__emoji-picker">
-                <input
-                  autoFocus
-                  className="chat-message__emoji-input"
-                  onChange={(event) => setCustomEmoji(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' && customEmoji.trim()) {
-                      toggleReaction(customEmoji.trim())
-                      setCustomEmoji('')
-                      setEmojiPickerOpen(false)
-                    }
-                  }}
-                  placeholder="Custom emoji"
-                  value={customEmoji}
-                />
-                {EXTRA_REACTIONS.map((emoji) => (
+                >
+                  Delete for me
+                </button>
+                {isOwnMessage && (
                   <button
-                    key={emoji}
                     type="button"
+                    role="menuitem"
                     onClick={() => {
-                      toggleReaction(emoji)
-                      setEmojiPickerOpen(false)
+                      deleteForEveryone()
+                      setDeleteSubmenuOpen(false)
                     }}
-                  >{emoji}</button>
-                ))}
-              </div>
-            )}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false)
-                onReply(message)
-              }}
-            >
-              Reply
-            </button>
-            {isOwnMessage && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false)
-                  onEdit(message)
-                }}
-              >
-                Edit
-              </button>
-            )}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                void copyMessageText()
-                setOpen(false)
-              }}
-            >
-              Copy
-            </button>
-            {isOwnMessage && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false)
-                  onDelete(message)
-                }}
-              >
-                Delete
-              </button>
-            )}
-            {!isOwnMessage && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false)
-                  onReport(message)
-                }}
-              >
-                Report
-              </button>
+                  >
+                    Delete for everyone
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => setDeleteSubmenuOpen(false)}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="chat-message__reaction-row">
+                  {TOP_REACTIONS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      className={`chat-message__reaction${reactions.includes(emoji) ? ' chat-message__reaction--active' : ''}`}
+                      aria-label={`React with ${emoji}`}
+                      onClick={() => {
+                        toggleReaction(emoji);
+                        setEmojiPickerOpen(false);
+                      }}
+                    >{emoji}</button>
+                  ))}
+                  <button
+                    type="button"
+                    className="chat-message__reaction-add"
+                    aria-label="Add reaction"
+                    aria-expanded={emojiPickerOpen}
+                    onClick={() => setEmojiPickerOpen((value) => !value)}
+                  >+</button>
+                </div>
+                {emojiPickerOpen && (
+                  <div className="chat-message__emoji-picker">
+                    <input
+                      autoFocus
+                      className="chat-message__emoji-input"
+                      onChange={(event) => setCustomEmoji(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' && customEmoji.trim()) {
+                          toggleReaction(customEmoji.trim())
+                          setCustomEmoji('')
+                          setEmojiPickerOpen(false)
+                        }
+                      }}
+                      placeholder="Custom emoji"
+                      value={customEmoji}
+                    />
+                    {EXTRA_REACTIONS.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => {
+                          toggleReaction(emoji)
+                          setEmojiPickerOpen(false)
+                        }}
+                      >{emoji}</button>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false)
+                    onReply(message)
+                  }}
+                >
+                  Reply
+                </button>
+                {isOwnMessage && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpen(false)
+                      onEdit(message)
+                    }}
+                  >
+                    Edit
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    void copyMessageText()
+                    setOpen(false)
+                  }}
+                >
+                  Copy
+                </button>
+                {isOwnMessage && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setDeleteSubmenuOpen(true)
+                    }}
+                  >
+                    Delete
+                  </button>
+                )}
+                {!isOwnMessage && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpen(false)
+                      onReport(message)
+                    }}
+                  >
+                    Report
+                  </button>
+                )}
+              </>
             )}
           </div>
         </>
@@ -272,6 +317,8 @@ export default function ChatPanel({ user, initialPeer = null }) {
   const [messageReactions, setMessageReactions] = useState({})
   // Message id whose action menu was force-opened (e.g. via long-press/context menu).
   const [menuOpenForId, setMenuOpenForId] = useState(null)
+  // Message id whose delete submenu is open (WhatsApp-style: Delete for me / for everyone).
+  const [deleteMenuOpenForId, setDeleteMenuOpenForId] = useState(null)
   const photoInputRef = useRef(null)
   const messageInputRef = useRef(null)
   const threadRef = useRef(null)
@@ -423,6 +470,17 @@ export default function ChatPanel({ user, initialPeer = null }) {
         ))
       }
       setThreads((current) => upsertThreadMessage(current, peer, message))
+    })
+    socket.on('chat:delete', (payload) => {
+      const id = payload?.id
+      if (!id) return
+      setMessages((current) => current.filter((m) => m.id !== id))
+      setThreads((current) =>
+        current.map((t) => ({
+          ...t,
+          lastMessage: t.lastMessage?.id === id ? null : t.lastMessage,
+        })),
+      )
     })
     socket.on('connect', () => {
       if (!hasConnected) {
@@ -579,6 +637,22 @@ export default function ChatPanel({ user, initialPeer = null }) {
 
   async function deleteOwnMessage(messageId) {
     setMessages((current) => current.filter((message) => message.id !== messageId))
+  }
+
+  async function deleteForEveryone(messageId) {
+    try {
+      const data = await requestJson(`/messages/${messageId}`, {
+        method: 'DELETE',
+      })
+      if (!data?.ok) {
+        throw new Error('Delete failed.')
+      }
+      // Server broadcasts the deletion; local optimistic remove keeps UI snappy.
+      setMessages((current) => current.filter((message) => message.id !== messageId))
+      setNotice('Message deleted for everyone.')
+    } catch (deleteError) {
+      setError(getErrorMessage(deleteError, 'Could not delete message.'))
+    }
   }
 
   async function startEdit(message) {
@@ -745,7 +819,8 @@ export default function ChatPanel({ user, initialPeer = null }) {
                       message={message}
                       isOwnMessage={isOwnMessage}
                       onReply={() => setReplyTarget(message)}
-                      onDelete={() => deleteOwnMessage(message.id)}
+                      onDelete={(messageId) => deleteOwnMessage(messageId)}
+                      onDeleteForEveryone={(messageId) => deleteForEveryone(messageId)}
                       onEdit={() => startEdit(message)}
                       onReport={() => setReportedMessageId(message.id)}
                       reactions={getMessageReactions(message.id)}

@@ -2700,6 +2700,21 @@ function broadcastChatMessage(message) {
   }
 }
 
+function broadcastChatDelete(messageId, fromId, toId) {
+  if (!io) return;
+  const payload = { id: messageId };
+  const rooms = new Set();
+  if (Number.isSafeInteger(Number(fromId))) {
+    rooms.add(`user:${fromId}`);
+  }
+  if (Number.isSafeInteger(Number(toId))) {
+    rooms.add(`user:${toId}`);
+  }
+  for (const room of rooms) {
+    io.to(room).emit('chat:delete', payload);
+  }
+}
+
 function pushMessage(fields) {
   const message = db.insertMessage({ ...fields, time: Date.now() });
   broadcastChatMessage(message);
@@ -8319,6 +8334,32 @@ async function handleRequest(req, res) {
         ok: true,
         message: publicMessage(updated),
       });
+      return;
+    }
+
+    const deleteMessageMatch = pathname.match(/^\/messages\/([0-9]+)$/);
+    if (deleteMessageMatch && req.method === 'DELETE') {
+      const user = requireMemberIdentity(req);
+      const messageId = Number(deleteMessageMatch[1]);
+      if (!isValidId(messageId)) {
+        throw new HttpError(400, 'Invalid message id.');
+      }
+      const message = db.findMessageById(messageId);
+      if (!message) {
+        throw new HttpError(404, 'Message not found.');
+      }
+      if (message.fromIdentityId !== user.activeIdentityId) {
+        throw new HttpError(403, 'Only the sender can delete this message.');
+      }
+      if (Date.now() - Number(message.time) > 2 * 24 * 60 * 60 * 1000) {
+        throw new HttpError(409, 'Messages can only be deleted within 2 days.');
+      }
+      const removed = db.deleteMessage(messageId);
+      if (!removed) {
+        throw new HttpError(409, 'Message could not be deleted.');
+      }
+      broadcastChatDelete(messageId, message.fromId, message.toId);
+      sendJSON(res, 200, { ok: true, id: messageId });
       return;
     }
 

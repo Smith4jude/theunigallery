@@ -1698,6 +1698,8 @@ function ensureMessageReplyColumn() {
   }
 }
 ensureMessageReplyColumn();
+ensureColumn('messages', 'reactions_json', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('messages', 'deleted_for_json', "TEXT NOT NULL DEFAULT '[]'");
 
 function ensureCommunityEventsSchema() {
   const migrationName = 'community_events_polls_v1';
@@ -3895,16 +3897,24 @@ const statements = {
   findMessageById: db.prepare(`
     SELECT id, from_user_id, from_identity_id, sender_name,
            to_user_id, to_identity_id, recipient_name,
-           text, image_url, ai_match, reply_to_id, created_at
+           text, image_url, ai_match, reply_to_id, created_at,
+           reactions_json, deleted_for_json
     FROM messages WHERE id = ?
   `),
   updateMessageText: db.prepare(`
     UPDATE messages SET text = ? WHERE id = ?
   `),
+  updateMessageReactionsJson: db.prepare(`
+    UPDATE messages SET reactions_json = ? WHERE id = ?
+  `),
+  updateMessageDeletedForJson: db.prepare(`
+    UPDATE messages SET deleted_for_json = ? WHERE id = ?
+  `),
   listMessagesForUser: db.prepare(`
     SELECT id, from_user_id, from_identity_id, sender_name,
            to_user_id, to_identity_id, recipient_name,
-           text, image_url, ai_match, reply_to_id, created_at
+           text, image_url, ai_match, reply_to_id, created_at,
+           reactions_json, deleted_for_json
     FROM messages
     WHERE (from_user_id = ? OR to_user_id = ?)
       AND NOT EXISTS (
@@ -3918,7 +3928,8 @@ const statements = {
   listMessagesBetween: db.prepare(`
     SELECT id, from_user_id, from_identity_id, sender_name,
            to_user_id, to_identity_id, recipient_name,
-           text, image_url, ai_match, reply_to_id, created_at
+           text, image_url, ai_match, reply_to_id, created_at,
+           reactions_json, deleted_for_json
     FROM messages
     WHERE (
       (from_user_id = @first_user_id AND to_user_id = @second_user_id)
@@ -4614,8 +4625,28 @@ function mapMessage(row) {
     ...(row.image_url ? { imageUrl: row.image_url } : {}),
     ...(row.ai_match === 1 ? { aiMatch: true } : {}),
     replyToId: row.reply_to_id || null,
+    reactions: parseJsonArray(row.reactions_json).filter(
+      (entry) => entry && typeof entry.emoji === 'string' &&
+        Number.isSafeInteger(Number(entry.identityId)),
+    ).map((entry) => ({
+      emoji: entry.emoji,
+      identityId: Number(entry.identityId),
+    })),
+    deletedFor: parseJsonArray(row.deleted_for_json)
+      .map((id) => Number(id))
+      .filter((id) => Number.isSafeInteger(id)),
     time: row.created_at,
   };
+}
+
+function parseJsonArray(raw) {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
 function insertMessage(message) {
@@ -4671,6 +4702,37 @@ function findMessageById(messageId) {
 function updateMessageText(messageId, text) {
   statements.updateMessageText.run(text, messageId);
   return findMessageById(messageId);
+}
+
+function toggleMessageReaction(messageId, identityId, emoji) {
+  const current = findMessageById(messageId);
+  if (!current) return null;
+  const idNum = Number(identityId);
+  const reactions = Array.isArray(current.reactions) ? current.reactions : [];
+  const hadSame = reactions.some(
+    (entry) => Number(entry.identityId) === idNum && entry.emoji === emoji,
+  );
+  const withoutUser = reactions.filter(
+    (entry) => Number(entry.identityId) !== idNum,
+  );
+  const next = hadSame ? withoutUser : [...withoutUser, { emoji, identityId: idNum }];
+  statements.updateMessageReactionsJson.run(JSON.stringify(next), messageId);
+  return findMessageById(messageId);
+}
+
+function hideMessageForIdentity(messageId, identityId) {
+  const current = findMessageById(messageId);
+  if (!current) return null;
+  const deletedFor = Array.isArray(current.deletedFor) ? [...current.deletedFor] : [];
+  const idNum = Number(identityId);
+  if (!deletedFor.includes(idNum)) deletedFor.push(idNum);
+  statements.updateMessageDeletedForJson.run(JSON.stringify(deletedFor), messageId);
+  return findMessageById(messageId);
+}
+
+function isMessageHiddenForIdentity(message, identityId) {
+  if (!message || !Array.isArray(message.deletedFor)) return false;
+  return message.deletedFor.includes(Number(identityId));
 }
 
 function hasMessageWithImageForUser(fileName, userId) {
@@ -7010,6 +7072,9 @@ module.exports = {
   insertMessage,
   findMessageById,
   updateMessageText,
+  toggleMessageReaction,
+  hideMessageForIdentity,
+  isMessageHiddenForIdentity,
   listMessagesForUser,
   listMessagesBetween,
   listAiMatchMessages,

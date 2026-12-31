@@ -2736,6 +2736,9 @@ function publicMessage(message) {
     text: message.text,
     imageUrl: message.imageUrl || null,
     time: message.time,
+    reactions: (Array.isArray(message.reactions) ? message.reactions : []).map(
+      (entry) => ({ emoji: entry.emoji, identityId: Number(entry.identityId) }),
+    ),
     ...(replyTo ? { replyTo } : {}),
   };
 }
@@ -3411,7 +3414,6 @@ async function handleRequest(req, res) {
   const requestUrl = new URL(req.url, 'http://localhost');
   const pathname = requestUrl.pathname;
   const query = requestUrl.searchParams;
-  if (req.method === 'DELETE') console.log('DBG DELETE', pathname);
   const sessionId = parseCookies(req.headers.cookie)[SESSION_COOKIE];
   req.session = sessionId ? db.findSession(sessionId) : null;
   if (sessionId && !req.session) clearSessionCookie(res);
@@ -4635,6 +4637,7 @@ async function handleRequest(req, res) {
       if (user.activeIdentityType === 'creator') {
         const photographerId = user.id;
         const messages = db.listMessagesForUser(photographerId, 5000)
+          .filter((message) => !db.isMessageHiddenForIdentity(message, user.activeIdentityId))
           .filter((message) => !db.areUsersBlocked(
             photographerId,
             message.fromId === photographerId ? message.toId : message.fromId,
@@ -4659,6 +4662,7 @@ async function handleRequest(req, res) {
         const conversations = new Map();
         db.listMessagesForUser(user.id, 5000).forEach((message) => {
           if (message.fromId !== user.id && message.toId !== user.id) return;
+          if (db.isMessageHiddenForIdentity(message, user.activeIdentityId)) return;
           const peerAccountId = message.fromId === user.id ? message.toId : message.fromId;
           const peerIdentityId = message.fromId === user.id
             ? message.toIdentityId
@@ -4701,6 +4705,7 @@ async function handleRequest(req, res) {
           throw new HttpError(404, 'Conversation not found.');
         }
         const conversation = db.listMessagesBetween(user.id, peerAccount.id, 200)
+          .filter((message) => !db.isMessageHiddenForIdentity(message, user.activeIdentityId))
           .filter((message) =>
             (message.fromIdentityId === user.activeIdentityId &&
               message.toIdentityId === peerIdentity.id) ||
@@ -4730,6 +4735,7 @@ async function handleRequest(req, res) {
         return;
       }
       const conversation = db.listMessagesBetween(user.id, theirId, 200)
+        .filter((message) => !db.isMessageHiddenForIdentity(message, user.activeIdentityId))
         .map((message) => publicMessage(message));
       sendJSON(res, 200, { messages: conversation });
       return;
@@ -8363,6 +8369,73 @@ async function handleRequest(req, res) {
         ok: true,
         message: publicMessage(updated),
       });
+      return;
+    }
+
+    const reactionMessageMatch = pathname.match(/^\/messages\/([0-9]+)\/reactions$/);
+    if (reactionMessageMatch) {
+      if (req.method !== 'PATCH') {
+        sendJSON(res, 404, { ok: false, error: 'Not found' });
+        return;
+      }
+      requireSameOriginMutation(req);
+      const user = requireMemberIdentity(req);
+      const messageId = Number(reactionMessageMatch[1]);
+      if (!isValidId(messageId)) {
+        throw new HttpError(400, 'Invalid message id.');
+      }
+      const message = db.findMessageById(messageId);
+      if (!message) {
+        throw new HttpError(404, 'Message not found.');
+      }
+      if (message.fromId !== user.id && message.toId !== user.id) {
+        throw new HttpError(403, 'You are not part of this conversation.');
+      }
+      const peerAccountId = message.fromId === user.id ? message.toId : message.fromId;
+      if (db.areUsersBlocked(user.id, peerAccountId)) {
+        throw new HttpError(403, 'You cannot react in this conversation.');
+      }
+      const body = await readJSON(req);
+      const emoji = typeof body.emoji === 'string' ? body.emoji.trim() : '';
+      if (!emoji || emoji.length > 32 || Array.from(emoji).length > 16 || /\s/.test(emoji)) {
+        throw new HttpError(400, 'A single valid emoji is required.');
+      }
+      const updated = db.toggleMessageReaction(messageId, user.activeIdentityId, emoji);
+      broadcastChatMessage(updated);
+      sendJSON(res, 200, {
+        ok: true,
+        message: publicMessage(updated),
+      });
+      return;
+    }
+
+    const deleteForMeMatch = pathname.match(/^\/messages\/([0-9]+)\/delete-for-me$/);
+    if (deleteForMeMatch) {
+      if (req.method !== 'POST') {
+        sendJSON(res, 404, { ok: false, error: 'Not found' });
+        return;
+      }
+      requireSameOriginMutation(req);
+      const user = requireMemberIdentity(req);
+      const messageId = Number(deleteForMeMatch[1]);
+      if (!isValidId(messageId)) {
+        throw new HttpError(400, 'Invalid message id.');
+      }
+      const message = db.findMessageById(messageId);
+      if (!message) {
+        throw new HttpError(404, 'Message not found.');
+      }
+      if (message.fromId !== user.id && message.toId !== user.id) {
+        throw new HttpError(403, 'You are not part of this conversation.');
+      }
+      db.hideMessageForIdentity(messageId, user.activeIdentityId);
+      if (io) {
+        io.to(`user:${user.id}`).emit('chat:hidden', {
+          id: messageId,
+          identityId: user.activeIdentityId,
+        });
+      }
+      sendJSON(res, 200, { ok: true, id: messageId });
       return;
     }
 

@@ -44,6 +44,7 @@ function MessageActionButton({
   reactions = [],
   onToggleReaction,
   forceOpen = false,
+  onClose,
 }) {
   const [open, setOpen] = useState(false)
   const [deleteSubmenuOpen, setDeleteSubmenuOpen] = useState(false)
@@ -52,10 +53,18 @@ function MessageActionButton({
   useEffect(() => {
     if (forceOpen) setOpen(true)
   }, [forceOpen])
+
+  const closeMenu = () => {
+    setOpen(false)
+    setDeleteSubmenuOpen(false)
+    setEmojiPickerOpen(false)
+    setCustomEmoji('')
+    if (onClose) onClose()
+  }
   const copyMessageText = async () => {
     try {
       await navigator.clipboard.writeText(
-        message.text || (message.imageUrl ? '📷 Photo' : ''),
+        message.text || (message.imageUrl ? 'Photo' : ''),
       )
     } catch {
       // Clipboard unavailable; nothing to do.
@@ -66,11 +75,11 @@ function MessageActionButton({
   }
   const deleteForMe = () => {
     onDelete(message.id)
-    setOpen(false)
+    closeMenu()
   }
   const deleteForEveryone = () => {
     onDeleteForEveryone(message.id)
-    setOpen(false)
+    closeMenu()
   }
   return (
     <div className="chat-message__menu-wrap">
@@ -80,21 +89,24 @@ function MessageActionButton({
         aria-label="Message actions"
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          if (open) {
+            closeMenu()
+          } else {
+            setOpen(true)
+          }
+        }}
       >⋮</button>
       {open && (
         <>
-          <div className="chat-message__menu-backdrop" onClick={() => setOpen(false)} />
+          <div className="chat-message__menu-backdrop" onClick={closeMenu} />
           <div className="chat-message__menu" role="menu">
             {deleteSubmenuOpen ? (
               <>
                 <button
                   type="button"
                   role="menuitem"
-                  onClick={() => {
-                    deleteForMe()
-                    setDeleteSubmenuOpen(false)
-                  }}
+                  onClick={deleteForMe}
                 >
                   Delete for me
                 </button>
@@ -102,10 +114,7 @@ function MessageActionButton({
                   <button
                     type="button"
                     role="menuitem"
-                    onClick={() => {
-                      deleteForEveryone()
-                      setDeleteSubmenuOpen(false)
-                    }}
+                    onClick={deleteForEveryone}
                   >
                     Delete for everyone
                   </button>
@@ -128,8 +137,8 @@ function MessageActionButton({
                       className={`chat-message__reaction${reactions.includes(emoji) ? ' chat-message__reaction--active' : ''}`}
                       aria-label={`React with ${emoji}`}
                       onClick={() => {
-                        toggleReaction(emoji);
-                        setEmojiPickerOpen(false);
+                        toggleReaction(emoji)
+                        closeMenu()
                       }}
                     >{emoji}</button>
                   ))}
@@ -150,8 +159,7 @@ function MessageActionButton({
                       onKeyDown={(event) => {
                         if (event.key === 'Enter' && customEmoji.trim()) {
                           toggleReaction(customEmoji.trim())
-                          setCustomEmoji('')
-                          setEmojiPickerOpen(false)
+                          closeMenu()
                         }
                       }}
                       placeholder="Custom emoji"
@@ -163,7 +171,7 @@ function MessageActionButton({
                         type="button"
                         onClick={() => {
                           toggleReaction(emoji)
-                          setEmojiPickerOpen(false)
+                          closeMenu()
                         }}
                       >{emoji}</button>
                     ))}
@@ -173,7 +181,7 @@ function MessageActionButton({
                   type="button"
                   role="menuitem"
                   onClick={() => {
-                    setOpen(false)
+                    closeMenu()
                     onReply(message)
                   }}
                 >
@@ -184,7 +192,7 @@ function MessageActionButton({
                     type="button"
                     role="menuitem"
                     onClick={() => {
-                      setOpen(false)
+                      closeMenu()
                       onEdit(message)
                     }}
                   >
@@ -196,29 +204,25 @@ function MessageActionButton({
                   role="menuitem"
                   onClick={() => {
                     void copyMessageText()
-                    setOpen(false)
+                    closeMenu()
                   }}
                 >
                   Copy
                 </button>
-                {isOwnMessage && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setDeleteSubmenuOpen(true)
-                    }}
-                  >
-                    Delete
-                  </button>
-                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => setDeleteSubmenuOpen(true)}
+                >
+                  Delete
+                </button>
                 {!isOwnMessage && (
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => {
-                      setOpen(false)
-                      onReport(message)
+                      closeMenu()
+                      onReport(message.id)
                     }}
                   >
                     Report
@@ -289,6 +293,9 @@ function combineThreads(friendThreads, messageThreads) {
 function upsertThreadMessage(current, peer, message) {
   if (!peer?.id || !message?.id) return current
   const existing = current.find((thread) => thread.peer.id === peer.id)
+  if (existing?.lastMessage && Number(message.time) < Number(existing.lastMessage.time)) {
+    return current
+  }
   const updated = existing
     ? { ...existing, peer: { ...existing.peer, ...peer }, lastMessage: message }
     : { peer, lastMessage: message }
@@ -313,35 +320,68 @@ export default function ChatPanel({ user, initialPeer = null }) {
   const [editingMessageId, setEditingMessageId] = useState(null)
   const [editDraft, setEditDraft] = useState('')
   const [reportedMessageId, setReportedMessageId] = useState(null)
-  // Client-side reaction state: messageId -> array of unique emojis.
-  const [messageReactions, setMessageReactions] = useState({})
   // Message id whose action menu was force-opened (e.g. via long-press/context menu).
   const [menuOpenForId, setMenuOpenForId] = useState(null)
-  // Message id whose delete submenu is open (WhatsApp-style: Delete for me / for everyone).
-  const [deleteMenuOpenForId, setDeleteMenuOpenForId] = useState(null)
   const photoInputRef = useRef(null)
   const messageInputRef = useRef(null)
   const threadRef = useRef(null)
   const touchStartRef = useRef({ x: 0, y: 0 })
   const activePeerRef = useRef(activePeer)
+  const hiddenMessageIdsRef = useRef(new Set())
   const activeIdentityId = user?.activeIdentity?.id
   const isCreator = user?.activeIdentity?.type === 'creator'
 
-  // Client-side reaction state helpers.
-  const toggleMessageReaction = useCallback((messageId, emoji) => {
-    setMessageReactions((prev) => {
-      const current = prev[messageId] || []
-      const next = current.includes(emoji)
-        ? current.filter((e) => e !== emoji)
-        : [...current, emoji]
-      return { ...prev, [messageId]: next }
-    })
-  }, [])
-  const getMessageReactions = useCallback((messageId) => messageReactions[messageId] || [], [messageReactions])
+  function toggleLocalReaction(list, identityId, emoji) {
+    const current = Array.isArray(list) ? list : []
+    const idNum = Number(identityId)
+    const exists = current.some(
+      (entry) => Number(entry.identityId) === idNum && entry.emoji === emoji,
+    )
+    const without = current.filter(
+      (entry) => Number(entry.identityId) !== idNum,
+    )
+    return exists ? without : [...without, { emoji, identityId: idNum }]
+  }
+
+  const toggleMessageReaction = useCallback(async (messageId, emoji) => {
+    if (!messageId || !emoji || !activeIdentityId) return
+    setMessages((current) => current.map((message) => (
+      message.id === messageId
+        ? { ...message, reactions: toggleLocalReaction(message.reactions, activeIdentityId, emoji) }
+        : message
+    )))
+    try {
+      const data = await requestJson(`/messages/${messageId}/reactions`, {
+        method: 'PATCH',
+        body: JSON.stringify({ emoji }),
+      })
+      if (data?.message?.id) {
+        setMessages((current) => current.map((message) => (
+          message.id === data.message.id ? data.message : message
+        )))
+      }
+    } catch (reactionError) {
+      setError(getErrorMessage(reactionError, 'Could not update reaction.'))
+      if (activePeerRef.current?.id) {
+        void refreshThreadRef.current?.(activePeerRef.current)
+      }
+    }
+  }, [activeIdentityId])
+
+  function getMyMessageReactions(message) {
+    if (!Array.isArray(message?.reactions) || !activeIdentityId) return []
+    return message.reactions
+      .filter((entry) => Number(entry.identityId) === Number(activeIdentityId))
+      .map((entry) => entry.emoji)
+  }
 
   useEffect(() => {
     activePeerRef.current = activePeer
   }, [activePeer])
+
+  useEffect(() => {
+    hiddenMessageIdsRef.current = new Set()
+  }, [activeIdentityId])
 
   // When reply mode activates, focus the input so typing works right away.
   useEffect(() => {
@@ -458,18 +498,24 @@ export default function ChatPanel({ user, initialPeer = null }) {
     let hasConnected = false
     socket.on('chat:message', (payload) => {
       const message = payload?.message
-      if (!message?.id) return
+      if (!message?.id || hiddenMessageIdsRef.current.has(message.id)) return
       const peer = message.sender?.id === activeIdentityId
         ? message.recipient
         : message.sender
       if (peer?.id && activePeerRef.current?.id === peer.id) {
         setMessages((current) => (
           current.some((item) => item.id === message.id)
-            ? current
+            ? current.map((item) => (item.id === message.id ? message : item))
             : [...current, message]
         ))
       }
       setThreads((current) => upsertThreadMessage(current, peer, message))
+    })
+    socket.on('chat:hidden', (payload) => {
+      const id = payload?.id
+      if (!id || Number(payload.identityId) !== Number(activeIdentityId)) return
+      hiddenMessageIdsRef.current.add(id)
+      setMessages((current) => current.filter((m) => m.id !== id))
     })
     socket.on('chat:delete', (payload) => {
       const id = payload?.id
@@ -636,7 +682,29 @@ export default function ChatPanel({ user, initialPeer = null }) {
   }
 
   async function deleteOwnMessage(messageId) {
-    setMessages((current) => current.filter((message) => message.id !== messageId))
+    let removedSnapshot = null
+    hiddenMessageIdsRef.current.add(messageId)
+    setMessages((current) => {
+      removedSnapshot = current.find((message) => message.id === messageId) || null
+      return current.filter((message) => message.id !== messageId)
+    })
+    try {
+      const data = await requestJson(`/messages/${messageId}/delete-for-me`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+      if (!data?.ok) throw new Error('Delete failed.')
+      setNotice('Message deleted for you.')
+    } catch (deleteError) {
+      hiddenMessageIdsRef.current.delete(messageId)
+      if (removedSnapshot) {
+        const snapshot = removedSnapshot
+        setMessages((current) => (
+          current.some((m) => m.id === snapshot.id) ? current : [...current, snapshot]
+        ))
+      }
+      setError(getErrorMessage(deleteError, 'Could not delete message.'))
+    }
   }
 
   async function deleteForEveryone(messageId) {
@@ -761,7 +829,16 @@ export default function ChatPanel({ user, initialPeer = null }) {
               const identity = message.sender || (isOwnMessage ? user.activeIdentity : activePeer)
               const nextMessage = sortedMessages[index + 1]
               const isTail = !nextMessage || nextMessage.sender?.id !== message.sender?.id
-              const reactions = getMessageReactions(message.id)
+              const reactionGroups = []
+              for (const entry of (Array.isArray(message.reactions) ? message.reactions : [])) {
+                let group = reactionGroups.find((g) => g.emoji === entry.emoji)
+                if (!group) {
+                  group = { emoji: entry.emoji, count: 0, mine: false }
+                  reactionGroups.push(group)
+                }
+                group.count += 1
+                if (Number(entry.identityId) === Number(activeIdentityId)) group.mine = true
+              }
               return (
                 <article
                   className={`chat-message${isOwnMessage ? ' chat-message--own' : ''}${isTail ? ' chat-message--tail' : ''}`}
@@ -802,14 +879,19 @@ export default function ChatPanel({ user, initialPeer = null }) {
                         <span className="chat-message__ticks" aria-hidden="true">✓</span>
                       )}
                     </div>
-                    {reactions.length > 0 && (
+                    {reactionGroups.length > 0 && (
                       <div className="chat-message__reactions">
-                        {reactions.map((emoji) => (
-                          <span
-                            key={emoji}
-                            className="chat-message__reaction"
-                            aria-label={`Reacted with ${emoji}`}
-                          >{emoji}</span>
+                        {reactionGroups.map((group) => (
+                          <button
+                            key={group.emoji}
+                            type="button"
+                            className={`chat-message__reaction-chip${group.mine ? ' chat-message__reaction-chip--active' : ''}`}
+                            aria-label={`React with ${group.emoji}`}
+                            onClick={() => toggleMessageReaction(message.id, group.emoji)}
+                          >
+                            <span>{group.emoji}</span>
+                            {group.count > 1 && <span className="chat-message__reaction-count">{group.count}</span>}
+                          </button>
                         ))}
                       </div>
                     )}
@@ -823,9 +905,10 @@ export default function ChatPanel({ user, initialPeer = null }) {
                       onDeleteForEveryone={(messageId) => deleteForEveryone(messageId)}
                       onEdit={() => startEdit(message)}
                       onReport={() => setReportedMessageId(message.id)}
-                      reactions={getMessageReactions(message.id)}
-                      onToggleReaction={(emoji) => toggleMessageReaction(message.id, emoji)}
+                      reactions={getMyMessageReactions(message)}
+                      onToggleReaction={(emoji) => { void toggleMessageReaction(message.id, emoji) }}
                       forceOpen={menuOpenForId === message.id}
+                      onClose={() => setMenuOpenForId(null)}
                     />
                   </div>
                 </article>

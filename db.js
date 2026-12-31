@@ -1,5 +1,12 @@
 'use strict';
 
+// Payment and Creator Drive schema/code are gated at start-up. They stay off
+// unless explicitly enabled with an environment variable set to "true".
+// This keeps databases without payment tables booting cleanly in the free build.
+const PAYMENTS_ENABLED = process.env.PAYMENTS_ENABLED === 'true';
+const DRIVE_ENABLED = process.env.DRIVE_ENABLED === 'true';
+const FEATURE_FLAGS_SCHEMA_ENABLED = PAYMENTS_ENABLED || DRIVE_ENABLED;
+
 const fs = require('node:fs');
 const path = require('node:path');
 const Database = require('better-sqlite3');
@@ -236,7 +243,63 @@ db.exec(`
 `);
 
 // Databases created before a column existed need it added in place.
+// SQLite cannot add a UNIQUE column to an existing table via ALTER TABLE.
+// This function strips UNIQUE (and other unsupported constraints) from the
+// definition, adds the column, then creates a proper UNIQUE INDEX (with
+// duplicate reporting).  It throws a clear error for constraints SQLite
+// cannot add to an existing table (e.g. PRIMARY KEY, REFERENCES with
+// a non‑NULL default).
 function ensureColumn(table, column, definition) {
+  // --- detect SQLite‑incompatible clauses ---
+  const upper = definition.toUpperCase();
+
+  // ----- UNIQUE -------------------------------------------------------
+  // SQLite cannot add a UNIQUE column to an existing table via ALTER TABLE.
+  // First check if the column already exists; if not, add it without UNIQUE
+  // then create the partial unique index.
+  if (upper.includes('UNIQUE')) {
+    // Check if the column already exists in the table.
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all()
+      .map((entry) => entry.name);
+    if (!columns.includes(column)) {
+      // Add the column without UNIQUE so the ALTER TABLE succeeds.
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition.replace(/\bUNIQUE\b/gi, '').replace(/\s{2,}/g, ' ').trim()}`);
+    }
+
+    // Now check for duplicate non-NULL values before creating a unique index.
+    // If the column was just added, there are no rows yet, so this is safe.
+    const existing = db.prepare(`SELECT ${column} FROM ${table} WHERE ${column} IS NOT NULL GROUP BY ${column} HAVING COUNT(*) > 1`).all();
+    if (existing.length) {
+      // Report only the count of duplicate groups — never the values themselves.
+      const dupCount = existing.length;
+      throw new Error(`ensureColumn: duplicates found in ${table}.${column}: ${dupCount} duplicate value${dupCount !== 1 ? 's' : ''}. Remove/fix duplicates then re‑run the migration, or create a non‑unique index manually.`);
+    }
+
+    // Create a partial unique index so NULLs are allowed but no two non‑NULL values repeat.
+    try {
+      db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_${table}_${column}_unique ON ${table} (${column}) WHERE ${column} IS NOT NULL`);
+    } catch (e) {
+      // If the index already exists (idempotent re‑run), that’s fine.
+      if (!e.message || !e.message.includes('already exists')) throw e;
+    }
+    return;
+  }
+
+  // ----- PRIMARY KEY ---------------------------------------------------
+  // SQLite does not allow adding a PRIMARY KEY to an existing table.
+  if (upper.includes('PRIMARY KEY')) {
+    throw new Error(`ensureColumn: cannot add a PRIMARY KEY column to an existing table (${table}.${column}). Add the column first, then create a unique index manually.`);
+  }
+
+  // ----- REFERENCES with non‑NULL default ----------------------------
+  // SQLite does not support adding a column with REFERENCES … DEFAULT … 
+  // to an existing table.
+  const refMatch = definition.match(/REFERENCES\s+\w+/i);
+  if (refMatch && upper.includes('DEFAULT')) {
+    throw new Error(`ensureColumn: cannot add a column with REFERENCES and a DEFAULT to an existing table (${table}.${column}). Add the column first, then add the foreign‑key constraint manually.`);
+  }
+
+  // ----- Normal case: just add the column ----------------------------
   const columns = db.prepare(`PRAGMA table_info(${table})`).all()
     .map((entry) => entry.name);
   if (!columns.includes(column)) {
@@ -250,6 +313,9 @@ ensureColumn('users', 'profile_photo', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('users', 'accept_bookings', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('users', 'email', 'TEXT');
 ensureColumn('bookings', 'completed_at', 'INTEGER');
+// Booking payment columns are read/written by core booking queries in every
+// release, so they remain part of the core bookings schema.
+ensureColumn('bookings', 'paid_at', 'INTEGER');
 ensureColumn('bookings', 'amount_minor', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('bookings', 'platform_fee_minor', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('bookings', 'creator_net_minor', 'INTEGER NOT NULL DEFAULT 0');
@@ -497,13 +563,14 @@ function ensureSettingsStageASchema() {
   const settingsTables = new Set(db.prepare(`
     SELECT name FROM sqlite_master
     WHERE type = 'table'
-      AND name IN ('user_blocks', 'notification_preferences')
+      AND name IN ('user_blocks', 'notification_preferences', 'face_match_consents')
   `).all().map((row) => row.name));
   if (applied &&
       userColumns.has('face_match_opt_in') &&
       creatorColumns.has('message_policy') &&
       settingsTables.has('user_blocks') &&
-      settingsTables.has('notification_preferences')) {
+      settingsTables.has('notification_preferences') &&
+      settingsTables.has('face_match_consents')) {
     return;
   }
 
@@ -543,42 +610,6 @@ function ensureSettingsStageASchema() {
         bookings INTEGER NOT NULL DEFAULT 1 CHECK (bookings IN (0, 1)),
         likes INTEGER NOT NULL DEFAULT 0 CHECK (likes IN (0, 1)),
         comments INTEGER NOT NULL DEFAULT 0 CHECK (comments IN (0, 1))
-      );
-      CREATE TABLE IF NOT EXISTS receipts (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        reference_id TEXT UNIQUE NOT NULL,
-        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        item_type TEXT NOT NULL,
-        item_id INTEGER NOT NULL,
-        amount_minor INTEGER NOT NULL DEFAULT 0,
-        currency TEXT NOT NULL DEFAULT 'USD',
-        payment_method TEXT NOT NULL,
-        payment_status TEXT NOT NULL DEFAULT 'pending' CHECK (payment_status IN ('pending', 'paid', 'failed', 'refunded')),
-        paid_at INTEGER,
-        created_at INTEGER NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-      );
-
-      CREATE TABLE IF NOT EXISTS creator_ledger (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        receipt_id INTEGER REFERENCES receipts(id) ON DELETE SET NULL,
-        gross_minor INTEGER NOT NULL DEFAULT 0,
-        platform_fee_minor INTEGER NOT NULL DEFAULT 0,
-        net_minor INTEGER NOT NULL DEFAULT 0,
-        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'settled')),
-        created_at INTEGER NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-      );
-
-      CREATE TABLE IF NOT EXISTS unlock_entitlements (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        item_type TEXT NOT NULL,
-        item_id INTEGER NOT NULL,
-        creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        paid_at INTEGER,
-        payment_reference TEXT,
-        UNIQUE (user_id, item_type, item_id, creator_id)
       );
     `);
     db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
@@ -1584,7 +1615,9 @@ function ensureCreatorDriveSchema() {
   })();
 }
 
-ensureCreatorDriveSchema();
+if (DRIVE_ENABLED) {
+  ensureCreatorDriveSchema();
+}
 
 function ensureMessagingGallerySchema() {
   const migrationName = 'messaging_gallery_v1';
@@ -1607,6 +1640,7 @@ function ensureMessagingGallerySchema() {
         text TEXT NOT NULL DEFAULT '',
         image_url TEXT,
         ai_match INTEGER NOT NULL DEFAULT 0 CHECK (ai_match IN (0, 1)),
+        reply_to_id INTEGER,
         created_at INTEGER NOT NULL
       );
       CREATE INDEX messages_from_time_idx
@@ -1656,6 +1690,14 @@ function ensureMessagingGallerySchema() {
 }
 
 ensureMessagingGallerySchema();
+
+function ensureMessageReplyColumn() {
+  const columns = db.pragma('table_info(messages)').map((column) => column.name);
+  if (!columns.includes('reply_to_id')) {
+    db.exec('ALTER TABLE messages ADD COLUMN reply_to_id INTEGER');
+  }
+}
+ensureMessageReplyColumn();
 
 function ensureCommunityEventsSchema() {
   const migrationName = 'community_events_polls_v1';
@@ -2058,7 +2100,9 @@ function ensureBookingPaymentSchema() {
   }
 }
 
-ensureBookingPaymentSchema();
+if (PAYMENTS_ENABLED) {
+  ensureBookingPaymentSchema();
+}
 
 function ensurePeopleYouMayKnowPrefsSchema() {
   const migrationName = 'people_you_may_know_prefs_v1';
@@ -2094,6 +2138,106 @@ function ensurePeopleYouMayKnowPrefsSchema() {
 }
 
 ensurePeopleYouMayKnowPrefsSchema();
+
+// Mutual-friends-only People you may know:
+// - existing accounts are opted OUT of both settings and asked once (so they
+//   see the one-time prompt), without touching data anywhere else
+// - "Not interested" pairs and daily/reroll state live in dedicated tables
+function ensurePeopleYouMayKnowMutualOnlySchema() {
+  const migrationName = 'people_you_may_know_mutual_only_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const userColumns = new Set(
+    db.pragma('table_info(users)').map((column) => column.name),
+  );
+  const tableNames = new Set(
+    db.prepare(`
+      SELECT name FROM sqlite_master
+      WHERE type = 'table'
+        AND name IN (
+          'pymk_hidden_interests',
+          'pymk_daily_cards',
+          'pymk_daily_state'
+        )
+    `).all().map((row) => row.name),
+  );
+  const schemaReady = userColumns.has('hide_pymk') &&
+    userColumns.has('suggest_me') &&
+    userColumns.has('pymk_prompt_answered') &&
+    tableNames.has('pymk_hidden_interests') &&
+    tableNames.has('pymk_daily_cards') &&
+    tableNames.has('pymk_daily_state');
+  if (applied && schemaReady) return;
+
+  createDatabaseBackup('People you may know mutual-only migration');
+  db.transaction(() => {
+    const addingPromptState = !userColumns.has('pymk_prompt_answered');
+    if (!userColumns.has('hide_pymk')) {
+      db.exec('ALTER TABLE users ADD COLUMN hide_pymk INTEGER NOT NULL DEFAULT 1');
+    }
+    if (!userColumns.has('suggest_me')) {
+      db.exec('ALTER TABLE users ADD COLUMN suggest_me INTEGER NOT NULL DEFAULT 0');
+    }
+    if (addingPromptState) {
+      db.exec(`
+        ALTER TABLE users
+        ADD COLUMN pymk_prompt_answered INTEGER NOT NULL DEFAULT 0
+          CHECK (pymk_prompt_answered IN (0, 1))
+      `);
+      // Force both opt-in settings OFF for existing accounts and mark the
+      // one-time prompt unanswered so every existing account gets it once.
+      // Only do this when adding the prompt column, so a retried partial
+      // migration never resets accounts that already answered the prompt.
+      db.exec(`
+        UPDATE users
+        SET hide_pymk = 1, suggest_me = 0, pymk_prompt_answered = 0
+      `);
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS pymk_hidden_interests (
+        viewer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        candidate_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (viewer_user_id, candidate_user_id),
+        CHECK (viewer_user_id <> candidate_user_id)
+      );
+      CREATE INDEX IF NOT EXISTS pymk_hidden_interests_candidate_idx
+        ON pymk_hidden_interests(candidate_user_id, viewer_user_id);
+
+      CREATE TABLE IF NOT EXISTS pymk_daily_state (
+        viewer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        state_date TEXT NOT NULL,
+        reroll_used INTEGER NOT NULL DEFAULT 0
+          CHECK (reroll_used IN (0, 1)),
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (viewer_user_id, state_date)
+      );
+
+      CREATE TABLE IF NOT EXISTS pymk_daily_cards (
+        viewer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        served_date TEXT NOT NULL,
+        candidate_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (viewer_user_id, served_date, candidate_user_id),
+        CHECK (viewer_user_id <> candidate_user_id)
+      );
+      CREATE INDEX IF NOT EXISTS pymk_daily_cards_active_idx
+        ON pymk_daily_cards(viewer_user_id, served_date, active, position);
+    `);
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('People you may know mutual-only migration left invalid foreign-key references.');
+  }
+}
+
+ensurePeopleYouMayKnowMutualOnlySchema();
 
 function ensureSavedCreatorsSchema() {
   const migrationName = 'saved_creators_v1';
@@ -2157,36 +2301,94 @@ function ensureFeatureFlagsSchema() {
 
   // Seed the default flags idempotently.
   const now = Date.now();
-  
-  // faceMatchEnabled and paywallUnlocksEnabled: ON by default
-  const seedOn = db.prepare(`
-    INSERT OR IGNORE INTO feature_flags (name, enabled, updated_at, updated_by)
-    VALUES (?, 1, ?, NULL)
-  `);
-  
-  // paymentsEnabled: OFF by default
+
+  // Off by default for all feature flags.
   const seedOff = db.prepare(`
     INSERT OR IGNORE INTO feature_flags (name, enabled, updated_at, updated_by)
     VALUES (?, 0, ?, NULL)
   `);
-  
+
   db.transaction(() => {
-    seedOn.run('faceMatchEnabled', now);
-    seedOn.run('paywallUnlocksEnabled', now);
+    seedOff.run('faceMatchEnabled', now);
+    seedOff.run('paywallUnlocksEnabled', now);
     seedOff.run('paymentsEnabled', now);
+    seedOff.run('fellowCreatorsEnabled', now);
+    seedOff.run('driveEnabled', now);
   })();
 }
 
-ensureFeatureFlagsSchema();
+if (FEATURE_FLAGS_SCHEMA_ENABLED) {
+  ensureFeatureFlagsSchema();
+}
 
-const PAYMENTS_ENABLED = db.prepare(
-  `SELECT 1 FROM feature_flags WHERE name = 'paymentsEnabled' AND enabled = 1`
-).get();
+function ensureFaceMatchDefaultOffSchema() {
+  const migrationName = 'face_match_default_off_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const tableExists = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'feature_flags'
+  `).get();
+  if (applied && tableExists) return;
 
-// At startup, verify payment configuration
-if (PAYMENTS_ENABLED === undefined) {
-  // Payments are disabled by default
-  // The webhook handler will return 503 until properly configured
+  createDatabaseBackup('Face match default-off migration');
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS feature_flags (
+        name TEXT PRIMARY KEY,
+        enabled INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER,
+        updated_by INTEGER
+      );
+    `);
+    db.prepare(`
+      INSERT INTO feature_flags (name, enabled, updated_at, updated_by)
+      VALUES ('faceMatchEnabled', 0, ?, NULL)
+      ON CONFLICT(name) DO UPDATE SET enabled = 0, updated_at = excluded.updated_at
+    `).run(Date.now());
+    db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+      .run(migrationName);
+  })();
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Face match default-off migration left invalid foreign-key references.');
+  }
+}
+
+if (FEATURE_FLAGS_SCHEMA_ENABLED) {
+  ensureFaceMatchDefaultOffSchema();
+}
+
+function ensurePaywallUnlocksDefaultOffSchema() {
+  const migrationName = 'paywall_unlocks_default_off_v1';
+  const applied = db.prepare(`
+    SELECT 1 FROM schema_migrations WHERE name = ?
+  `).get(migrationName);
+  const tableExists = db.prepare(`
+    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'feature_flags'
+  `).get();
+  if (!tableExists) return;
+
+  if (!applied) {
+    createDatabaseBackup('Paywall unlocks default-off migration');
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE feature_flags SET enabled = 0, updated_at = ? WHERE name = 'paywallUnlocksEnabled'
+      `).run(Date.now());
+      db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)')
+        .run(migrationName);
+    })();
+  }
+
+  const violations = db.pragma('foreign_key_check');
+  if (violations.length > 0) {
+    throw new Error('Paywall unlocks default-off migration left invalid foreign-key references.');
+  }
+}
+
+if (FEATURE_FLAGS_SCHEMA_ENABLED) {
+  ensurePaywallUnlocksDefaultOffSchema();
 }
 
 // Ledger status transition graph:
@@ -2221,7 +2423,9 @@ function ensureLedgerStatusSchema() {
   }
 }
 
-ensureLedgerStatusSchema();
+if (PAYMENTS_ENABLED) {
+  ensureLedgerStatusSchema();
+}
 
 // Ensure payouts table exists
 function ensurePayoutsTableSchema() {
@@ -2268,7 +2472,9 @@ function generateGalleryToken() {
   return crypto.randomBytes(24).toString('base64url');
 }
 
-ensurePayoutsTableSchema();
+if (PAYMENTS_ENABLED) {
+  ensurePayoutsTableSchema();
+}
 
 // Disputes table schema migration
 function ensureDisputesTableSchema() {
@@ -2299,7 +2505,9 @@ function ensureDisputesTableSchema() {
   }
 }
 
-ensureDisputesTableSchema();
+if (PAYMENTS_ENABLED) {
+  ensureDisputesTableSchema();
+}
 
 // Rebuild the payment tables so the columns and status values used by the
 // payment/receipt/ledger code (kept for when payments are enabled) exist on
@@ -2307,6 +2515,62 @@ ensureDisputesTableSchema();
 function ensurePaymentSchemaV2() {
   const migrationName = 'payments_schema_v2';
   const applied = db.prepare(`SELECT 1 FROM schema_migrations WHERE name = ?`).get(migrationName);
+  // Ensure the receipts table exists before inspecting its columns.
+  // This makes the migration idempotent for fresh databases or
+  // databases that skipped an earlier migration step.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS receipts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      reference_id TEXT UNIQUE NOT NULL,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      item_type TEXT NOT NULL,
+      item_id INTEGER NOT NULL,
+      amount_minor INTEGER NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT 'USD',
+      payment_method TEXT NOT NULL DEFAULT 'paystack',
+      payment_status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (payment_status IN ('pending', 'paid', 'failed', 'refunded', 'cancelled')),
+      paid_at INTEGER,
+      created_at INTEGER NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      idempotency_key TEXT
+    )
+  `);
+
+  // Ensure the creator_ledger table exists before referencing it.
+  // This makes the migration idempotent for fresh databases or
+  // databases that skipped an earlier migration step.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS creator_ledger (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      receipt_id INTEGER REFERENCES receipts(id) ON DELETE SET NULL,
+      gross_minor INTEGER NOT NULL DEFAULT 0,
+      platform_fee_minor INTEGER NOT NULL DEFAULT 0,
+      net_minor INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'settled')),
+      created_at INTEGER NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    )
+  `);
+
+  // Ensure the unlock_entitlements table exists, as it is referenced
+  // inside this migration (e.g. insertUnlockEntitlement, getUnlockEntitlement).
+  // This makes the migration idempotent for fresh databases or
+  // databases that skipped an earlier migration step.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS unlock_entitlements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      item_type TEXT NOT NULL,
+      item_id INTEGER NOT NULL,
+      creator_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      paid_at INTEGER,
+      payment_reference TEXT,
+      UNIQUE (user_id, item_type, item_id, creator_id)
+    )
+  `);
+
   const receiptColumns = new Set(
     db.pragma('table_info(receipts)').map((column) => column.name),
   );
@@ -2414,7 +2678,9 @@ function ensurePaymentSchemaV2() {
   }
 }
 
-ensurePaymentSchemaV2();
+if (PAYMENTS_ENABLED) {
+  ensurePaymentSchemaV2();
+}
 
 function ensureCreatorPhotoUnlockedBySchema() {
   const columns = db.prepare('PRAGMA table_info(creator_photos)').all();
@@ -2426,7 +2692,9 @@ function ensureCreatorPhotoUnlockedBySchema() {
   }
 }
 
-ensureCreatorPhotoUnlockedBySchema();
+if (PAYMENTS_ENABLED) {
+  ensureCreatorPhotoUnlockedBySchema();
+}
 
 function ensureUsernameLowercaseIndex() {
   // Report collisions without changing data.
@@ -2483,7 +2751,9 @@ const statements = {
     WHERE user_low_id = ? AND user_high_id = ? AND status = 'accepted'
   `),
   updatePeopleYouMayKnowPrefs: db.prepare(`
-    UPDATE users SET hide_pymk = ?, suggest_me = ? WHERE id = ?
+    UPDATE users
+    SET hide_pymk = ?, suggest_me = ?, pymk_prompt_answered = 1
+    WHERE id = ?
   `),
   saveCreator: db.prepare(`
     INSERT OR IGNORE INTO saved_creators (user_id, creator_identity_id, created_at)
@@ -2518,47 +2788,125 @@ const statements = {
     FROM friendships
     WHERE status = 'accepted' AND (user_low_id = ? OR user_high_id = ?)
   `),
-  pendingPeerIds: db.prepare(`
-    SELECT DISTINCT CASE WHEN user_low_id = ? THEN user_high_id ELSE user_low_id END AS other_id
-    FROM friendships
-    WHERE status = 'pending' AND (user_low_id = ? OR user_high_id = ?)
-  `),
-  hubPeersForCreators: db.prepare(`
-    SELECT client_id AS student_user_id, photographer_id AS creator_user_id FROM bookings
-    WHERE photographer_id IN (SELECT photographer_id FROM bookings WHERE client_id = ?)
-    UNION
-    SELECT student_user_id, creator_user_id FROM pairing_tokens
-    WHERE creator_user_id IN (
-      SELECT creator_user_id FROM pairing_tokens
-      WHERE student_user_id = ? AND claimed_at IS NOT NULL AND revoked_at IS NULL
-    ) AND claimed_at IS NOT NULL AND revoked_at IS NULL
-  `),
-  sharedCreatorIds: db.prepare(`
-    SELECT photographer_id AS creator_user_id FROM bookings
-    WHERE client_id = ?
-      AND photographer_id IN (SELECT photographer_id FROM bookings WHERE client_id = ?)
-    UNION
-    SELECT creator_user_id FROM pairing_tokens
-    WHERE student_user_id = ? AND claimed_at IS NOT NULL AND revoked_at IS NULL
-      AND creator_user_id IN (
-        SELECT creator_user_id FROM pairing_tokens
-        WHERE student_user_id = ? AND claimed_at IS NOT NULL AND revoked_at IS NULL
+  pymkEligibleCandidates: db.prepare(`
+    WITH viewer_friends AS (
+      SELECT CASE WHEN user_low_id = @viewer THEN user_high_id ELSE user_low_id END AS friend_id
+      FROM friendships
+      WHERE status = 'accepted'
+        AND (user_low_id = @viewer OR user_high_id = @viewer)
+    ),
+    mutual AS (
+      SELECT CASE WHEN f.user_low_id = vf.friend_id THEN f.user_high_id ELSE f.user_low_id END AS candidate_id,
+             COUNT(DISTINCT vf.friend_id) AS mutual_friends
+      FROM viewer_friends vf
+      JOIN friendships f
+        ON f.status = 'accepted'
+       AND (f.user_low_id = vf.friend_id OR f.user_high_id = vf.friend_id)
+      GROUP BY candidate_id
+    )
+    SELECT u.id AS id,
+           pi.id AS identityId,
+           COALESCE(NULLIF(TRIM(u.spot), ''), u.username) AS name,
+           u.username AS username,
+           CASE WHEN pi.id IS NOT NULL AND u.profile_photo <> ''
+             THEN '/identity/' || pi.id || '/photo'
+             ELSE NULL END AS photoUrl,
+           m.mutual_friends AS mutualFriends
+    FROM mutual m
+    JOIN users u ON u.id = m.candidate_id
+    JOIN users viewer ON viewer.id = @viewer
+    LEFT JOIN profile_identities pi
+      ON pi.account_id = u.id AND pi.identity_type = 'personal'
+    WHERE m.mutual_friends >= 2
+      AND u.id <> @viewer
+      AND COALESCE(u.role, '') <> 'admin'
+      AND u.email_verified = 1
+      AND u.age_confirmed_at IS NOT NULL AND u.age_confirmed_at > 0
+      AND u.suggest_me = 1
+      AND viewer.hide_pymk = 0
+      AND COALESCE(viewer.role, '') <> 'admin'
+      AND viewer.email_verified = 1
+      AND viewer.age_confirmed_at IS NOT NULL AND viewer.age_confirmed_at > 0
+      AND NOT EXISTS (
+        SELECT 1 FROM account_suspensions s
+        WHERE s.user_id = u.id AND s.status = 'active'
+          AND (s.ends_at IS NULL OR s.ends_at > @now)
       )
+      AND NOT EXISTS (
+        SELECT 1 FROM account_suspensions s
+        WHERE s.user_id = @viewer AND s.status = 'active'
+          AND (s.ends_at IS NULL OR s.ends_at > @now)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM friendships f2
+        WHERE f2.user_low_id = CASE WHEN @viewer < u.id THEN @viewer ELSE u.id END
+          AND f2.user_high_id = CASE WHEN @viewer < u.id THEN u.id ELSE @viewer END
+          AND f2.status IN ('pending', 'accepted')
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM declined_friend_requests d
+        WHERE d.user_low_id = CASE WHEN @viewer < u.id THEN @viewer ELSE u.id END
+          AND d.user_high_id = CASE WHEN @viewer < u.id THEN u.id ELSE @viewer END
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM user_blocks b
+        WHERE (b.blocker_id = @viewer AND b.blocked_id = u.id)
+           OR (b.blocker_id = u.id AND b.blocked_id = @viewer)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM pymk_hidden_interests h
+        WHERE (h.viewer_user_id = @viewer AND h.candidate_user_id = u.id)
+           OR (h.viewer_user_id = u.id AND h.candidate_user_id = @viewer)
+      )
+    ORDER BY m.mutual_friends DESC, u.id ASC
   `),
-  upcomingEventPeers: db.prepare(`
-    SELECT DISTINCT rc.account_id AS student_user_id
-    FROM campus_event_rsvps rv
-    JOIN campus_event_rsvps rc ON rc.event_id = rv.event_id
-    JOIN campus_events e ON e.id = rv.event_id
-    WHERE rv.account_id = ? AND rc.account_id <> ? AND e.starts_at > ?
+  getPymkDailyState: db.prepare(`
+    SELECT reroll_used FROM pymk_daily_state
+    WHERE viewer_user_id = ? AND state_date = ?
   `),
-  sharedUpcomingEvents: db.prepare(`
-    SELECT e.title
-    FROM campus_event_rsvps rv
-    JOIN campus_event_rsvps rc ON rc.event_id = rv.event_id
-    JOIN campus_events e ON e.id = rv.event_id
-    WHERE rv.account_id = ? AND rc.account_id = ? AND e.starts_at > ?
-    ORDER BY e.starts_at ASC LIMIT 2
+  insertPymkDailyState: db.prepare(`
+    INSERT OR IGNORE INTO pymk_daily_state (
+      viewer_user_id, state_date, reroll_used, updated_at
+    ) VALUES (?, ?, 0, ?)
+  `),
+  markPymkDailyRerollUsed: db.prepare(`
+    UPDATE pymk_daily_state
+    SET reroll_used = 1, updated_at = ?
+    WHERE viewer_user_id = ? AND state_date = ? AND reroll_used = 0
+  `),
+  deactivatePymkDailyCards: db.prepare(`
+    UPDATE pymk_daily_cards
+    SET active = 0
+    WHERE viewer_user_id = ? AND served_date = ? AND active = 1
+  `),
+  insertPymkDailyCard: db.prepare(`
+    INSERT OR IGNORE INTO pymk_daily_cards (
+      viewer_user_id, served_date, candidate_user_id, position, active, created_at
+    ) VALUES (?, ?, ?, ?, 1, ?)
+  `),
+  listPymkDailyActiveIds: db.prepare(`
+    SELECT candidate_user_id
+    FROM pymk_daily_cards
+    WHERE viewer_user_id = ? AND served_date = ? AND active = 1
+    ORDER BY position ASC, candidate_user_id ASC
+  `),
+  listPymkDailyServedIds: db.prepare(`
+    SELECT candidate_user_id
+    FROM pymk_daily_cards
+    WHERE viewer_user_id = ? AND served_date = ?
+  `),
+  prunePymkDailyState: db.prepare(`
+    DELETE FROM pymk_daily_state
+    WHERE state_date < ?
+  `),
+  prunePymkDailyCards: db.prepare(`
+    DELETE FROM pymk_daily_cards
+    WHERE served_date < ?
+  `),
+  insertPymkHiddenInterest: db.prepare(`
+    INSERT OR IGNORE INTO pymk_hidden_interests (
+      viewer_user_id, candidate_user_id, created_at
+    ) VALUES (?, ?, ?)
   `),
   setPersonalMapVisibility: db.prepare(`
     UPDATE profile_identities
@@ -2879,7 +3227,10 @@ const statements = {
   listFriendshipsForAccount: db.prepare(`
     SELECT f.user_low_id, f.user_high_id, f.requester_id, f.status,
            f.created_at, u.id AS other_user_id, u.username, u.spot,
-           (u.profile_photo <> '') AS has_avatar_photo
+           (u.profile_photo <> '') AS has_avatar_photo,
+           (SELECT pi.id FROM profile_identities pi
+            WHERE pi.account_id = u.id AND pi.identity_type = 'personal'
+            LIMIT 1) AS personal_identity_id
     FROM friendships f
     JOIN users u ON u.id = CASE
       WHEN f.user_low_id = @user_id THEN f.user_high_id
@@ -3131,7 +3482,8 @@ const statements = {
   `),
   findById: db.prepare(`
     SELECT id, username, email, email_verified, role, spot, phone, bio, verified, allow_gemini,
-           hourly_rate, accept_bookings, face_match_opt_in, hide_pymk, suggest_me,
+           hourly_rate, accept_bookings, face_match_opt_in, age_confirmed_at,
+           hide_pymk, suggest_me, pymk_prompt_answered,
            (profile_photo <> '') AS has_profile_photo,
            created_at
     FROM users
@@ -3174,7 +3526,7 @@ const statements = {
            u.privacy_policy_accepted_at, u.privacy_policy_version,
            u.terms_accepted_at, u.terms_version,
            u.bio, u.verified, u.allow_gemini, u.face_match_opt_in,
-           u.hide_pymk, u.suggest_me,
+           u.hide_pymk, u.suggest_me, u.pymk_prompt_answered,
            u.hourly_rate, u.accept_bookings,
            (u.profile_photo <> '') AS has_profile_photo, u.created_at,
            i.identity_type AS active_identity_type,
@@ -3532,24 +3884,27 @@ const statements = {
     INSERT INTO messages (
       from_user_id, from_identity_id, sender_name,
       to_user_id, to_identity_id, recipient_name,
-      text, image_url, ai_match, created_at
+      text, image_url, ai_match, reply_to_id, created_at
     )
     VALUES (
       @from_user_id, @from_identity_id, @sender_name,
       @to_user_id, @to_identity_id, @recipient_name,
-      @text, @image_url, @ai_match, @created_at
+      @text, @image_url, @ai_match, @reply_to_id, @created_at
     )
   `),
   findMessageById: db.prepare(`
     SELECT id, from_user_id, from_identity_id, sender_name,
            to_user_id, to_identity_id, recipient_name,
-           text, image_url, ai_match, created_at
+           text, image_url, ai_match, reply_to_id, created_at
     FROM messages WHERE id = ?
+  `),
+  updateMessageText: db.prepare(`
+    UPDATE messages SET text = ? WHERE id = ?
   `),
   listMessagesForUser: db.prepare(`
     SELECT id, from_user_id, from_identity_id, sender_name,
            to_user_id, to_identity_id, recipient_name,
-           text, image_url, ai_match, created_at
+           text, image_url, ai_match, reply_to_id, created_at
     FROM messages
     WHERE (from_user_id = ? OR to_user_id = ?)
       AND NOT EXISTS (
@@ -3563,7 +3918,7 @@ const statements = {
   listMessagesBetween: db.prepare(`
     SELECT id, from_user_id, from_identity_id, sender_name,
            to_user_id, to_identity_id, recipient_name,
-           text, image_url, ai_match, created_at
+           text, image_url, ai_match, reply_to_id, created_at
     FROM messages
     WHERE (
       (from_user_id = @first_user_id AND to_user_id = @second_user_id)
@@ -3580,7 +3935,7 @@ const statements = {
   listAiMatchMessages: db.prepare(`
     SELECT id, from_user_id, from_identity_id, sender_name,
            to_user_id, to_identity_id, recipient_name,
-           text, image_url, ai_match, created_at
+           text, image_url, ai_match, reply_to_id, created_at
     FROM messages
     WHERE to_user_id = ? AND ai_match = 1 AND image_url IS NOT NULL
       AND NOT EXISTS (
@@ -3609,7 +3964,7 @@ const statements = {
   listAdjacentMessages: db.prepare(`
     SELECT id, from_user_id, from_identity_id, sender_name,
            to_user_id, to_identity_id, recipient_name,
-           text, image_url, ai_match, created_at
+           text, image_url, ai_match, reply_to_id, created_at
     FROM messages
     WHERE (
       from_user_id = @from_user_id AND to_user_id = @to_user_id
@@ -3638,7 +3993,7 @@ const statements = {
     VALUES (@file_name, @owner_id, @identity_id, @created_at)
   `),
   findCreatorPhotoByFileName: db.prepare(`
-    SELECT id, file_name, owner_id, identity_id, created_at, unlockedBy
+    SELECT id, file_name, owner_id, identity_id, created_at
     FROM creator_photos WHERE file_name = ?
   `),
   listCreatorPhotosForOwner: db.prepare(`
@@ -3647,45 +4002,14 @@ const statements = {
     WHERE owner_id = ?
     ORDER BY created_at DESC, id DESC
   `),
-  listDriveItems: db.prepare(`
-    SELECT id, owner_id, identity_id, file_name, folder, exif_stripped_at,
-           face_match_eligible, published_at, created_at
-    FROM creator_drive_items
-    WHERE owner_id = ?
-    ORDER BY created_at DESC, id DESC
-  `),
-  getDriveItem: db.prepare(`
-    SELECT id, owner_id, identity_id, file_name, folder, exif_stripped_at,
-           face_match_eligible, published_at, amount_minor, platform_fee_minor,
-           creator_net_minor, payment_status, payment_reference, created_at
-    FROM creator_drive_items
-    WHERE id = ?
-  `),
-  insertDriveItem: db.prepare(`
-    INSERT INTO creator_drive_items (owner_id, identity_id, file_name, folder, exif_stripped_at, face_match_eligible, published_at)
-    VALUES (@owner_id, @identity_id, @file_name, @folder, @exif_stripped_at, @face_match_eligible, @published_at)
-  `),
-  publishDriveItem: db.prepare(`
-    UPDATE creator_drive_items SET published_at = @published_at WHERE id = @id
-  `),
-  setFaceMatchEligible: db.prepare(`
-    UPDATE creator_drive_items SET face_match_eligible = @eligible WHERE id = @id
-  `),
   listCreatorPhotosWithProfiles: db.prepare(`
     SELECT photos.id, photos.file_name, photos.owner_id, photos.identity_id,
-           photos.created_at, photos.unlockedBy, profiles.business_name,
-           profiles.category
+           photos.created_at, profiles.business_name, profiles.category
     FROM creator_photos AS photos
     JOIN creator_profiles AS profiles ON profiles.identity_id = photos.identity_id
     ORDER BY photos.created_at ASC, photos.id ASC
   `),
   deleteCreatorPhoto: db.prepare('DELETE FROM creator_photos WHERE file_name = ?'),
-  getCreatorPhotoUnlockedBy: db.prepare(`
-    SELECT unlockedBy FROM creator_photos WHERE file_name = ?
-  `),
-  setCreatorPhotoUnlockedBy: db.prepare(`
-    UPDATE creator_photos SET unlockedBy = ? WHERE file_name = ?
-  `),
   insertChatUpload: db.prepare(`
     INSERT INTO chat_uploads (file_name, owner_id, created_at)
     VALUES (@file_name, @owner_id, @created_at)
@@ -3841,6 +4165,14 @@ const statements = {
   findPendingBookingByClientAndPhotographer: db.prepare(`
     SELECT id FROM bookings
     WHERE client_id = ? AND photographer_id = ? AND status = 'pending'
+      AND completed_at IS NULL
+    LIMIT 1
+  `),
+  findAcceptedBookingByClientAndPhotographer: db.prepare(`
+    SELECT id, client_id, photographer_id, event_date, event_time, details,
+           status, completed_at, created_at, payment_status, paid_at
+    FROM bookings
+    WHERE client_id = ? AND photographer_id = ? AND status = 'accepted'
       AND completed_at IS NULL
     LIMIT 1
   `),
@@ -4094,118 +4426,165 @@ const statements = {
     FROM messages WHERE from_user_id = ?
     ORDER BY created_at, id
   `),
-  insertReceipt: db.prepare(`
-    INSERT INTO receipts (reference_id, user_id, creator_id, item_type, item_id, amount_minor, currency, payment_method, payment_status, paid_at, created_at)
-    VALUES (@reference_id, @user_id, @creator_id, @item_type, @item_id, @amount_minor, @currency, @payment_method, @payment_status, @paid_at, @created_at)
-  `),
-  findReceiptByReferenceId: db.prepare(`
-    SELECT * FROM receipts WHERE reference_id = ?
-  `),
-  updateReceiptStatus: db.prepare(`
-    UPDATE receipts SET payment_status = @payment_status, paid_at = @paid_at WHERE reference_id = @reference_id
-  `),
-  listReceiptsForUser: db.prepare(`
-    SELECT * FROM receipts WHERE user_id = ?
-  `),
-  insertCreatorLedger: db.prepare(`
-    INSERT INTO creator_ledger (
-      creator_id, receipt_id, reference_id, amount_minor,
-      platform_fee_minor, creator_net_minor, status, created_at
-    )
-    VALUES (
-      @creator_id, @receipt_id, @reference_id, @amount_minor,
-      @platform_fee_minor, @creator_net_minor, @status, @created_at
-    )
-  `),
-  listLedgerForCreator: db.prepare(`
-    SELECT * FROM creator_ledger WHERE creator_id = ? ORDER BY created_at DESC
-  `),
-  settleLedgerEntry: db.prepare(`
-    UPDATE creator_ledger SET status = 'settled' WHERE id = ?
-  `),
-  insertUnlockEntitlement: db.prepare(`
-      INSERT OR REPLACE INTO unlock_entitlements (user_id, item_type, item_id, creator_id, paid_at, payment_reference)
-      VALUES (@user_id, @item_type, @item_id, @creator_id, @paid_at, @payment_reference)
-  `),
-  getUnlockEntitlement: db.prepare(`
-      SELECT paid_at, payment_reference FROM unlock_entitlements WHERE user_id = ? AND item_type = ? AND item_id = ? AND creator_id = ? AND paid_at IS NOT NULL
-  `),
-  getFeatureFlag: db.prepare(`
-    SELECT name, enabled, updated_at, updated_by
-    FROM feature_flags
-    WHERE name = ?
-  `),
-  setFeatureFlag: db.prepare(`
-    INSERT INTO feature_flags (name, enabled, updated_at, updated_by)
-    VALUES (@name, @enabled, @updated_at, @updated_by)
-    ON CONFLICT (name) DO UPDATE SET
-      enabled = excluded.enabled,
-      updated_at = excluded.updated_at,
-      updated_by = excluded.updated_by
-  `),
-  listFeatureFlags: db.prepare(`
-    SELECT name, enabled, updated_at, updated_by
-    FROM feature_flags
-    ORDER BY name
-  `),
-
-  // Dispute statements
-  insertDispute: db.prepare(`
-    INSERT INTO disputes (receipt_id, opened_by, reason, status, opened_at, deadline_at)
-    VALUES (@receipt_id, @opened_by, @reason, 'open', @opened_at, @deadline_at)
-  `),
-  findDispute: db.prepare(`SELECT * FROM disputes WHERE id = ?`),
-  listDisputes: db.prepare(`
-    SELECT d.id, d.receipt_id, d.opened_by, d.reason, d.status,
-           d.opened_at, d.deadline_at, d.resolved_at, d.resolution_note,
-           u.username AS opener_username
-    FROM disputes d
-    LEFT JOIN users u ON u.id = d.opened_by
-    ORDER BY d.opened_at DESC
-  `),
-  listDisputesByStatus: db.prepare(`
-    SELECT d.id, d.receipt_id, d.opened_by, d.reason, d.status,
-           d.opened_at, d.deadline_at, d.resolved_at, d.resolution_note,
-           u.username AS opener_username
-    FROM disputes d
-    LEFT JOIN users u ON u.id = d.opened_by
-    WHERE d.status = ?
-    ORDER BY d.opened_at DESC
-  `),
-  listDisputesByOpenedBy: db.prepare(`
-    SELECT d.id, d.receipt_id, d.opened_by, d.reason, d.status,
-           d.opened_at, d.deadline_at, d.resolved_at, d.resolution_note,
-           u.username AS opener_username,
-           r.payment_status AS receipt_status
-    FROM disputes d
-    LEFT JOIN users u ON u.id = d.opened_by
-    LEFT JOIN receipts r ON r.id = d.receipt_id
-    WHERE d.opened_by = ?
-    ORDER BY d.opened_at DESC
-  `),
-  listDisputesByStatusAndOpenedBy: db.prepare(`
-    SELECT d.id, d.receipt_id, d.opened_by, d.reason, d.status,
-           d.opened_at, d.deadline_at, d.resolved_at, d.resolution_note,
-           u.username AS opener_username,
-           r.payment_status AS receipt_status
-    FROM disputes d
-    LEFT JOIN users u ON u.id = d.opened_by
-    LEFT JOIN receipts r ON r.id = d.receipt_id
-    WHERE d.status = ? AND d.opened_by = ?
-    ORDER BY d.opened_at DESC
-  `),
-  updateDisputeStatus: db.prepare(`
-    UPDATE disputes
-    SET status = @status, resolution_note = @resolution_note, resolved_at = @resolved_at
-    WHERE id = @id
-  `),
-  findLedgerByReceipt: db.prepare(`
-    SELECT * FROM creator_ledger WHERE receipt_id = ?
-  `),
-  updateLedgerStatus: db.prepare(`
-    UPDATE creator_ledger SET status = @status WHERE id = @id
-  `),
 };
+
+// Statements that touch payment/feature-flag tables are only prepared when
+// the matching environment gate is on. While off, none of these tables need
+// to exist and no statement referencing them is compiled at module load.
+if (DRIVE_ENABLED) {
+  Object.assign(statements, {
+    listDriveItems: db.prepare(`
+      SELECT id, owner_id, identity_id, file_name, folder, exif_stripped_at,
+             face_match_eligible, published_at, created_at
+      FROM creator_drive_items
+      WHERE owner_id = ?
+      ORDER BY created_at DESC, id DESC
+    `),
+    getDriveItem: db.prepare(`
+      SELECT id, owner_id, identity_id, file_name, folder, exif_stripped_at,
+             face_match_eligible, published_at, amount_minor, platform_fee_minor,
+             creator_net_minor, payment_status, payment_reference, created_at
+      FROM creator_drive_items
+      WHERE id = ?
+    `),
+    insertDriveItem: db.prepare(`
+      INSERT INTO creator_drive_items (owner_id, identity_id, file_name, folder, exif_stripped_at, face_match_eligible, published_at)
+      VALUES (@owner_id, @identity_id, @file_name, @folder, @exif_stripped_at, @face_match_eligible, @published_at)
+    `),
+    publishDriveItem: db.prepare(`
+      UPDATE creator_drive_items SET published_at = @published_at WHERE id = @id
+    `),
+    setFaceMatchEligible: db.prepare(`
+      UPDATE creator_drive_items SET face_match_eligible = @eligible WHERE id = @id
+    `),
+  });
+}
+
+if (FEATURE_FLAGS_SCHEMA_ENABLED) {
+  Object.assign(statements, {
+    getFeatureFlag: db.prepare(`
+      SELECT name, enabled, updated_at, updated_by
+      FROM feature_flags
+      WHERE name = ?
+    `),
+    setFeatureFlag: db.prepare(`
+      INSERT INTO feature_flags (name, enabled, updated_at, updated_by)
+      VALUES (@name, @enabled, @updated_at, @updated_by)
+      ON CONFLICT (name) DO UPDATE SET
+        enabled = excluded.enabled,
+        updated_at = excluded.updated_at,
+        updated_by = excluded.updated_by
+    `),
+    listFeatureFlags: db.prepare(`
+      SELECT name, enabled, updated_at, updated_by
+      FROM feature_flags
+      ORDER BY name
+    `),
+  });
+}
+
+if (PAYMENTS_ENABLED) {
+  Object.assign(statements, {
+    insertReceipt: db.prepare(`
+      INSERT INTO receipts (reference_id, user_id, creator_id, item_type, item_id, amount_minor, currency, payment_method, payment_status, paid_at, created_at)
+      VALUES (@reference_id, @user_id, @creator_id, @item_type, @item_id, @amount_minor, @currency, @payment_method, @payment_status, @paid_at, @created_at)
+    `),
+    findReceiptByReferenceId: db.prepare(`
+      SELECT * FROM receipts WHERE reference_id = ?
+    `),
+    updateReceiptStatus: db.prepare(`
+      UPDATE receipts SET payment_status = @payment_status, paid_at = @paid_at WHERE reference_id = @reference_id
+    `),
+    listReceiptsForUser: db.prepare(`
+      SELECT * FROM receipts WHERE user_id = ?
+    `),
+    insertCreatorLedger: db.prepare(`
+      INSERT INTO creator_ledger (
+        creator_id, receipt_id, reference_id, amount_minor,
+        platform_fee_minor, creator_net_minor, status, created_at
+      )
+      VALUES (
+        @creator_id, @receipt_id, @reference_id, @amount_minor,
+        @platform_fee_minor, @creator_net_minor, @status, @created_at
+      )
+    `),
+    listLedgerForCreator: db.prepare(`
+      SELECT * FROM creator_ledger WHERE creator_id = ? ORDER BY created_at DESC
+    `),
+    settleLedgerEntry: db.prepare(`
+      UPDATE creator_ledger SET status = 'settled' WHERE id = ?
+    `),
+    insertUnlockEntitlement: db.prepare(`
+        INSERT OR REPLACE INTO unlock_entitlements (user_id, item_type, item_id, creator_id, paid_at, payment_reference)
+        VALUES (@user_id, @item_type, @item_id, @creator_id, @paid_at, @payment_reference)
+    `),
+    getUnlockEntitlement: db.prepare(`
+        SELECT paid_at, payment_reference FROM unlock_entitlements WHERE user_id = ? AND item_type = ? AND item_id = ? AND creator_id = ? AND paid_at IS NOT NULL
+    `),
+    getCreatorPhotoUnlockedBy: db.prepare(`
+      SELECT unlockedBy FROM creator_photos WHERE file_name = ?
+    `),
+    setCreatorPhotoUnlockedBy: db.prepare(`
+      UPDATE creator_photos SET unlockedBy = ? WHERE file_name = ?
+    `),
+    // Dispute statements
+    insertDispute: db.prepare(`
+      INSERT INTO disputes (receipt_id, opened_by, reason, status, opened_at, deadline_at)
+      VALUES (@receipt_id, @opened_by, @reason, 'open', @opened_at, @deadline_at)
+    `),
+    findDispute: db.prepare(`SELECT * FROM disputes WHERE id = ?`),
+    listDisputes: db.prepare(`
+      SELECT d.id, d.receipt_id, d.opened_by, d.reason, d.status,
+             d.opened_at, d.deadline_at, d.resolved_at, d.resolution_note,
+             u.username AS opener_username
+      FROM disputes d
+      LEFT JOIN users u ON u.id = d.opened_by
+      ORDER BY d.opened_at DESC
+    `),
+    listDisputesByStatus: db.prepare(`
+      SELECT d.id, d.receipt_id, d.opened_by, d.reason, d.status,
+             d.opened_at, d.deadline_at, d.resolved_at, d.resolution_note,
+             u.username AS opener_username
+      FROM disputes d
+      LEFT JOIN users u ON u.id = d.opened_by
+      WHERE d.status = ?
+      ORDER BY d.opened_at DESC
+    `),
+    listDisputesByOpenedBy: db.prepare(`
+      SELECT d.id, d.receipt_id, d.opened_by, d.reason, d.status,
+             d.opened_at, d.deadline_at, d.resolved_at, d.resolution_note,
+             u.username AS opener_username,
+             r.payment_status AS receipt_status
+      FROM disputes d
+      LEFT JOIN users u ON u.id = d.opened_by
+      LEFT JOIN receipts r ON r.id = d.receipt_id
+      WHERE d.opened_by = ?
+      ORDER BY d.opened_at DESC
+    `),
+    listDisputesByStatusAndOpenedBy: db.prepare(`
+      SELECT d.id, d.receipt_id, d.opened_by, d.reason, d.status,
+             d.opened_at, d.deadline_at, d.resolved_at, d.resolution_note,
+             u.username AS opener_username,
+             r.payment_status AS receipt_status
+      FROM disputes d
+      LEFT JOIN users u ON u.id = d.opened_by
+      LEFT JOIN receipts r ON r.id = d.receipt_id
+      WHERE d.status = ? AND d.opened_by = ?
+      ORDER BY d.opened_at DESC
+    `),
+    updateDisputeStatus: db.prepare(`
+      UPDATE disputes
+      SET status = @status, resolution_note = @resolution_note, resolved_at = @resolved_at
+      WHERE id = @id
+    `),
+    findLedgerByReceipt: db.prepare(`
+      SELECT * FROM creator_ledger WHERE receipt_id = ?
+    `),
+    updateLedgerStatus: db.prepare(`
+      UPDATE creator_ledger SET status = @status WHERE id = @id
+    `),
+  });
+}
 
 function mapMessage(row) {
   if (!row) return null;
@@ -4234,6 +4613,7 @@ function mapMessage(row) {
     text: row.text,
     ...(row.image_url ? { imageUrl: row.image_url } : {}),
     ...(row.ai_match === 1 ? { aiMatch: true } : {}),
+    replyToId: row.reply_to_id || null,
     time: row.created_at,
   };
 }
@@ -4249,6 +4629,7 @@ function insertMessage(message) {
     text: message.text || '',
     image_url: message.imageUrl || null,
     ai_match: message.aiMatch === true ? 1 : 0,
+    reply_to_id: message.replyToId || null,
     created_at: message.time || Date.now(),
   });
   return mapMessage(statements.findMessageById.get(Number(result.lastInsertRowid)));
@@ -4285,6 +4666,11 @@ function listMessagesAround(messageId, radius = 2) {
 
 function findMessageById(messageId) {
   return mapMessage(statements.findMessageById.get(messageId));
+}
+
+function updateMessageText(messageId, text) {
+  statements.updateMessageText.run(text, messageId);
+  return findMessageById(messageId);
 }
 
 function hasMessageWithImageForUser(fileName, userId) {
@@ -4383,7 +4769,8 @@ function findSession(sessionId, now = Date.now()) {
       verified: row.verified === 1,
       allowGemini: row.allow_gemini === 1,
       hidePeopleYouMayKnow: row.hide_pymk === 1,
-      suggestMe: row.suggest_me !== 0,
+      suggestMe: row.suggest_me === 1,
+      pymkPromptAnswered: row.pymk_prompt_answered === 1,
       faceMatchOptIn: row.face_match_opt_in === 1,
       hourly_rate: row.hourly_rate,
       accept_bookings: row.accept_bookings,
@@ -4798,6 +5185,7 @@ function listFriendshipsForAccount(userId, now = Date.now()) {
       avatarInitials,
       hasAvatarPhoto: row.has_avatar_photo === 1,
       createdAt: row.created_at,
+      peerId: row.personal_identity_id || null,
     };
     if (row.status === 'accepted') {
       friends.push(friendship);
@@ -4862,72 +5250,120 @@ function areUsersBlocked(firstId, secondId) {
   ));
 }
 
+const PYMK_DAILY_CARD_LIMIT = 10;
+const PYMK_DAILY_RETENTION_DAYS = 30;
+
+function utcDayKey(now) {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+function mapPymkCard(row) {
+  return {
+    id: row.id,
+    identityId: row.identityId ?? null,
+    name: row.name || row.username || 'Student',
+    username: row.username || '',
+    photoUrl: row.photoUrl ?? null,
+    mutualFriends: Number(row.mutualFriends) || 0,
+  };
+}
+
+function listEligiblePymkCandidates(viewerUserId, now) {
+  return statements.pymkEligibleCandidates.all({
+    viewer: viewerUserId,
+    now,
+  });
+}
+
+function pruneOldPymkDailyState(now) {
+  const cutoff = utcDayKey(now - PYMK_DAILY_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+  statements.prunePymkDailyCards.run(cutoff);
+  statements.prunePymkDailyState.run(cutoff);
+}
+
 function listPeopleYouMayKnow(viewerUserId, now = Date.now()) {
   if (!Number.isSafeInteger(viewerUserId) || viewerUserId <= 0) return [];
-  const friendIds = statements.acceptedFriendIds
-    .all(viewerUserId, viewerUserId, viewerUserId)
-    .map((row) => row.other_id);
-  const friendSet = new Set(friendIds);
-  const pendingSet = new Set(
-    statements.pendingPeerIds
-      .all(viewerUserId, viewerUserId, viewerUserId)
-      .map((row) => row.other_id),
-  );
-  const mutualByCandidate = new Map();
-  for (const friendId of friendIds) {
-    const friendsOfFriend = statements.acceptedFriendIds
-      .all(friendId, friendId, friendId)
-      .map((row) => row.other_id);
-    for (const candidateId of friendsOfFriend) {
-      if (candidateId === viewerUserId) continue;
-      mutualByCandidate.set(candidateId, (mutualByCandidate.get(candidateId) || 0) + 1);
+  const servedDate = utcDayKey(now);
+  return db.transaction(() => {
+    const state = statements.getPymkDailyState.get(viewerUserId, servedDate);
+    if (!state) {
+      pruneOldPymkDailyState(now);
+      statements.insertPymkDailyState.run(viewerUserId, servedDate, now);
+      const eligible = listEligiblePymkCandidates(viewerUserId, now);
+      eligible.slice(0, PYMK_DAILY_CARD_LIMIT).forEach((row, index) => {
+        statements.insertPymkDailyCard.run(
+          viewerUserId,
+          servedDate,
+          row.id,
+          index,
+          now,
+        );
+      });
     }
+    const eligibleById = new Map(
+      listEligiblePymkCandidates(viewerUserId, now).map((row) => [row.id, row]),
+    );
+    return statements.listPymkDailyActiveIds
+      .all(viewerUserId, servedDate)
+      .map((row) => eligibleById.get(row.candidate_user_id))
+      .filter(Boolean)
+      .map(mapPymkCard);
+  })();
+}
+
+function rerollPeopleYouMayKnow(viewerUserId, now = Date.now()) {
+  if (!Number.isSafeInteger(viewerUserId) || viewerUserId <= 0) {
+    return { allowed: false, people: [] };
   }
-  const candidateIds = new Set([
-    ...mutualByCandidate.keys(),
-    ...statements.hubPeersForCreators
-      .all(viewerUserId, viewerUserId)
-      .map((row) => row.student_user_id),
-    ...statements.upcomingEventPeers
-      .all(viewerUserId, viewerUserId, now)
-      .map((row) => row.student_user_id),
-  ]);
-  const results = [];
-  for (const candidateId of candidateIds) {
-    if (candidateId === viewerUserId || friendSet.has(candidateId) ||
-        pendingSet.has(candidateId)) {
-      continue;
+  const servedDate = utcDayKey(now);
+  return db.transaction(() => {
+    const state = statements.getPymkDailyState.get(viewerUserId, servedDate);
+    if (!state) {
+      pruneOldPymkDailyState(now);
+      statements.insertPymkDailyState.run(viewerUserId, servedDate, now);
+    } else if (state.reroll_used === 1) {
+      return { allowed: false, people: [] };
     }
-    if (areUsersBlocked(viewerUserId, candidateId)) continue;
-    const account = findById(candidateId);
-    if (!account || account.role === 'admin' || account.suggest_me === 0 ||
-        account.email_verified !== 1 || isAccountSuspended(candidateId, now)) {
-      continue;
-    }
-    const mutualFriends = mutualByCandidate.get(candidateId) || 0;
-    const sharedCreatorIds = statements.sharedCreatorIds
-      .all(viewerUserId, candidateId, viewerUserId, candidateId)
-      .map((row) => row.creator_user_id);
-    const sharedEvents = statements.sharedUpcomingEvents
-      .all(viewerUserId, candidateId, now)
-      .map((row) => row.title);
-    // Creator hubs only boost ranking; they never surface someone on
-    // their own and creator names are never exposed to the viewer.
-    const eligible = mutualFriends >= 2 ||
-      sharedEvents.length >= 1 ||
-      (sharedCreatorIds.length >= 1 && mutualFriends >= 1);
-    if (!eligible) continue;
-    results.push({
-      userId: candidateId,
-      mutualFriends,
-      sharedCreatorCount: sharedCreatorIds.length,
-      sharedEvents,
-      score: mutualFriends * 2 + sharedCreatorIds.length * 3 + sharedEvents.length * 2,
+    const marked = statements.markPymkDailyRerollUsed.run(
+      now,
+      viewerUserId,
+      servedDate,
+    ).changes === 1;
+    if (!marked) return { allowed: false, people: [] };
+
+    const servedIds = new Set(
+      statements.listPymkDailyServedIds
+        .all(viewerUserId, servedDate)
+        .map((row) => row.candidate_user_id),
+    );
+    const fresh = listEligiblePymkCandidates(viewerUserId, now)
+      .filter((row) => !servedIds.has(row.id))
+      .slice(0, PYMK_DAILY_CARD_LIMIT);
+    statements.deactivatePymkDailyCards.run(viewerUserId, servedDate);
+    fresh.forEach((row, index) => {
+      statements.insertPymkDailyCard.run(
+        viewerUserId,
+        servedDate,
+        row.id,
+        index,
+        now,
+      );
     });
+    return { allowed: true, people: fresh.map(mapPymkCard) };
+  })();
+}
+
+function hidePymkCandidateForViewer(viewerUserId, candidateUserId, now = Date.now()) {
+  if (!Number.isSafeInteger(viewerUserId) || viewerUserId <= 0 ||
+      !Number.isSafeInteger(candidateUserId) || candidateUserId <= 0 ||
+      viewerUserId === candidateUserId) {
+    return 0;
   }
-  return results
-    .sort((left, right) => right.score - left.score || left.userId - right.userId)
-    .slice(0, 12);
+  return statements.insertPymkHiddenInterest.run(
+    viewerUserId,
+    candidateUserId,
+    now,
+  ).changes;
 }
 
 function updatePeopleYouMayKnowPrefs(userId, { hidePeopleYouMayKnow, suggestMe } = {}) {
@@ -4937,7 +5373,7 @@ function updatePeopleYouMayKnowPrefs(userId, { hidePeopleYouMayKnow, suggestMe }
     ? current.hide_pymk === 1
     : Boolean(hidePeopleYouMayKnow);
   const suggest = suggestMe === undefined
-    ? current.suggest_me !== 0
+    ? current.suggest_me === 1
     : Boolean(suggestMe);
   return statements.updatePeopleYouMayKnowPrefs.run(hide ? 1 : 0, suggest ? 1 : 0, userId).changes;
 }
@@ -5908,6 +6344,10 @@ function findPendingBookingByClientAndPhotographer(clientId, photographerId) {
   return statements.findPendingBookingByClientAndPhotographer.get(clientId, photographerId) || null;
 }
 
+function findAcceptedBookingByClientAndPhotographer(clientId, photographerId) {
+  return statements.findAcceptedBookingByClientAndPhotographer.get(clientId, photographerId) || null;
+}
+
 function markBookingPaid(id, clientId, paidAt = Date.now()) {
   return statements.markBookingPaid.run({ id, client_id: clientId, paid_at: paidAt }).changes;
 }
@@ -6086,64 +6526,92 @@ function listFaceMatchConsents(userId) {
   return statements.listFaceMatchConsents.all(userId);
 }
 
+function paymentsStatement(name) {
+  const statement = statements[name];
+  if (!statement) {
+    throw new Error(`Payments are disabled: set PAYMENTS_ENABLED=true to use ${name}.`);
+  }
+  return statement;
+}
+
+function driveStatement(name) {
+  const statement = statements[name];
+  if (!statement) {
+    throw new Error(`Creator Drive is disabled: set DRIVE_ENABLED=true to use ${name}.`);
+  }
+  return statement;
+}
+
+function featureFlagStatement(name) {
+  const statement = statements[name];
+  if (!statement) {
+    throw new Error('Feature flags are disabled: set PAYMENTS_ENABLED=true or DRIVE_ENABLED=true.');
+  }
+  return statement;
+}
+
 function insertReceipt(params) {
-  statements.insertReceipt.run(params);
-  return statements.findReceiptByReferenceId.get(params.reference_id) || null;
+  paymentsStatement('insertReceipt').run(params);
+  return paymentsStatement('findReceiptByReferenceId').get(params.reference_id) || null;
 }
 
 function findReceiptByReferenceId(referenceId) {
+  if (!statements.findReceiptByReferenceId) return null;
   return statements.findReceiptByReferenceId.get(referenceId) || null;
 }
 
 function updateReceiptStatus(params) {
-  return statements.updateReceiptStatus.run(params);
+  return paymentsStatement('updateReceiptStatus').run(params);
 }
 
 function listReceiptsForUser(userId) {
-  return statements.listReceiptsForUser.all(userId);
+  return paymentsStatement('listReceiptsForUser').all(userId);
 }
 
 function insertCreatorLedger(params) {
-  return statements.insertCreatorLedger.run(params);
+  return paymentsStatement('insertCreatorLedger').run(params);
 }
 
 function listLedgerForCreator(creatorId) {
-  return statements.listLedgerForCreator.all(creatorId);
+  return paymentsStatement('listLedgerForCreator').all(creatorId);
 }
 
 function settleLedgerEntry(id) {
-  return statements.settleLedgerEntry.run(id);
+  return paymentsStatement('settleLedgerEntry').run(id);
 }
 
 function insertUnlockEntitlement(params) {
-  return statements.insertUnlockEntitlement.run(params);
+  return paymentsStatement('insertUnlockEntitlement').run(params);
 }
 
 function getUnlockEntitlement(userId, itemType, itemId, creatorId) {
+  if (!statements.getUnlockEntitlement) return null;
   return statements.getUnlockEntitlement.get(userId, itemType, itemId, creatorId) || null;
 }
 
 function insertDriveItem(params) {
-  return statements.insertDriveItem.run(params);
+  return driveStatement('insertDriveItem').run(params);
 }
 
 function listDriveItems(userId) {
-  return statements.listDriveItems.all(userId);
+  return driveStatement('listDriveItems').all(userId);
 }
 
 function getDriveItem(id) {
+  if (!statements.getDriveItem) return null;
   return statements.getDriveItem.get(id) || null;
 }
 
 function publishDriveItem(params) {
-  return statements.publishDriveItem.run(params);
+  return driveStatement('publishDriveItem').run(params);
 }
 
 function setFaceMatchEligible(params) {
-  return statements.setFaceMatchEligible.run(params);
+  return driveStatement('setFaceMatchEligible').run(params);
 }
 
 function getFeatureFlag(name) {
+  if (!statements.getFeatureFlag) return null;
   return statements.getFeatureFlag.get(name) || null;
 }
 
@@ -6154,7 +6622,7 @@ function setFeatureFlag(params, enabled, updatedBy) {
   const normalizedEnabled =
     input.enabled === true || input.enabled === 1 ||
     input.enabled === '1' || input.enabled === 'true' ? 1 : 0;
-  return statements.setFeatureFlag.run({
+  return featureFlagStatement('setFeatureFlag').run({
     name: input.name,
     enabled: normalizedEnabled,
     updated_at: input.updated_at ?? Date.now(),
@@ -6163,20 +6631,23 @@ function setFeatureFlag(params, enabled, updatedBy) {
 }
 
 function listFeatureFlags() {
+  if (!statements.listFeatureFlags) return [];
   return statements.listFeatureFlags.all();
 }
 
 // --- Dispute helpers ---
 
 function insertDispute(params) {
-  return statements.insertDispute.run(params);
+  return paymentsStatement('insertDispute').run(params);
 }
 
 function findDispute(id) {
+  if (!statements.findDispute) return null;
   return statements.findDispute.get(id) || null;
 }
 
 function listDisputes(status = null, openedBy = null) {
+  if (!statements.listDisputes) return [];
   if (status !== null && openedBy !== null) {
     return statements.listDisputesByStatusAndOpenedBy
       .all(status, openedBy);
@@ -6189,6 +6660,9 @@ function listDisputes(status = null, openedBy = null) {
 }
 
 function resolveDispute(id, resolutionNote, resolutionType) {
+  if (!statements.findDispute || !statements.updateDisputeStatus) {
+    throw new Error('Payments are disabled: set PAYMENTS_ENABLED=true to resolve disputes.');
+  }
   const now = Date.now();
   return db.transaction(() => {
     const dispute = statements.findDispute.get(id);
@@ -6223,20 +6697,24 @@ function resolveDispute(id, resolutionNote, resolutionType) {
 }
 
 function findLedgerByReceipt(receiptId) {
+  if (!statements.findLedgerByReceipt) return null;
   return statements.findLedgerByReceipt.get(receiptId) || null;
 }
 
 // --- New statement definitions added below ---
 
 function listDisputesByStatus(status) {
+  if (!statements.listDisputesByStatus) return [];
   return statements.listDisputesByStatus.all(status);
 }
 
 function listDisputesByOpenedBy(userId) {
+  if (!statements.listDisputesByOpenedBy) return [];
   return statements.listDisputesByOpenedBy.all(userId);
 }
 
 function listDisputesByStatusAndOpenedBy(status, userId) {
+  if (!statements.listDisputesByStatusAndOpenedBy) return [];
   return statements.listDisputesByStatusAndOpenedBy
     .all(status, userId);
 }
@@ -6244,15 +6722,17 @@ function listDisputesByStatusAndOpenedBy(status, userId) {
 // --- End dispute helpers ---
 
 function findDriveItemById(id) {
+  if (!statements.getDriveItem) return null;
   return statements.getDriveItem.get(id) || null;
 }
 
 function getCreatorPhotoUnlockedBy(fileName) {
+  if (!statements.getCreatorPhotoUnlockedBy) return null;
   return statements.getCreatorPhotoUnlockedBy.get(fileName) || null;
 }
 
 function setCreatorPhotoUnlockedBy(fileName, unlockedBy) {
-  return statements.setCreatorPhotoUnlockedBy.run(unlockedBy, fileName).changes;
+  return paymentsStatement('setCreatorPhotoUnlockedBy').run(unlockedBy, fileName).changes;
 }
 
 try {
@@ -6431,6 +6911,8 @@ module.exports = {
   resolveDispute,
   findLedgerByReceipt,
   listPeopleYouMayKnow,
+  rerollPeopleYouMayKnow,
+  hidePymkCandidateForViewer,
   updatePeopleYouMayKnowPrefs,
   saveCreator,
   unsaveCreator,
@@ -6527,6 +7009,7 @@ module.exports = {
   voteFeedPoll,
   insertMessage,
   findMessageById,
+  updateMessageText,
   listMessagesForUser,
   listMessagesBetween,
   listAiMatchMessages,
@@ -6561,6 +7044,7 @@ module.exports = {
   insertBooking,
   markBookingPaid,
   findPendingBookingByClientAndPhotographer,
+  findAcceptedBookingByClientAndPhotographer,
   findBookingById,
   listBookingsForPhotographer,
   listBookingsForClient,

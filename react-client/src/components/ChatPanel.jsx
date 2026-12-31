@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { io } from 'socket.io-client'
 import EmailVerificationNotice from './EmailVerificationNotice.jsx'
 import Avatar from './Avatar.jsx'
 import { getErrorMessage, requestJson } from '../lib/api.js'
@@ -26,6 +27,94 @@ function formatTime(timestamp) {
     hour: 'numeric',
     minute: '2-digit',
   }).format(date)
+}
+
+function MessageActionButton({ message, isOwnMessage, onReply, onDelete, onEdit, onReport }) {
+  const [open, setOpen] = useState(false)
+  const copyMessageText = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        message.text || (message.imageUrl ? '📷 Photo' : ''),
+      )
+    } catch {
+      // Clipboard unavailable; nothing to do.
+    }
+  }
+  return (
+    <div className="chat-message__menu-wrap">
+      <button
+        type="button"
+        className="chat-message__menu-button"
+        aria-label="Message actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >⋮</button>
+      {open && (
+        <>
+          <div className="chat-message__menu-backdrop" onClick={() => setOpen(false)} />
+          <div className="chat-message__menu" role="menu">
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                void copyMessageText()
+                setOpen(false)
+              }}
+            >
+              Copy
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false)
+                onReply(message)
+              }}
+            >
+              Reply
+            </button>
+            {!isOwnMessage && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false)
+                  onReport(message)
+                }}
+              >
+                Report
+              </button>
+            )}
+            {isOwnMessage && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false)
+                  onEdit(message)
+                }}
+              >
+                Edit
+              </button>
+            )}
+            {isOwnMessage && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false)
+                  onDelete(message)
+                }}
+              >
+                Delete
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
 }
 
 function creatorThreadsFromMessages(items, activeIdentityId) {
@@ -72,6 +161,25 @@ async function fetchThreadMessages(peer, isCreator) {
     : allMessages
 }
 
+function combineThreads(friendThreads, messageThreads) {
+  const seen = new Set()
+  return [...friendThreads, ...messageThreads].filter((thread) => {
+    const peerId = thread?.peer?.id
+    if (!peerId || seen.has(peerId)) return false
+    seen.add(peerId)
+    return true
+  })
+}
+
+function upsertThreadMessage(current, peer, message) {
+  if (!peer?.id || !message?.id) return current
+  const existing = current.find((thread) => thread.peer.id === peer.id)
+  const updated = existing
+    ? { ...existing, peer: { ...existing.peer, ...peer }, lastMessage: message }
+    : { peer, lastMessage: message }
+  return [updated, ...current.filter((thread) => thread.peer.id !== peer.id)]
+}
+
 export default function ChatPanel({ user, initialPeer = null }) {
   const [threads, setThreads] = useState([])
   const [activePeer, setActivePeer] = useState(initialPeer)
@@ -86,33 +194,86 @@ export default function ChatPanel({ user, initialPeer = null }) {
   const [error, setError] = useState('')
   const [inboxError, setInboxError] = useState('')
   const [notice, setNotice] = useState('')
+  const [replyTarget, setReplyTarget] = useState(null)
+  const [editingMessageId, setEditingMessageId] = useState(null)
+  const [editDraft, setEditDraft] = useState('')
   const [reportedMessageId, setReportedMessageId] = useState(null)
   const photoInputRef = useRef(null)
+  const messageInputRef = useRef(null)
+  const threadRef = useRef(null)
+  const touchStartRef = useRef({ x: 0, y: 0 })
+  const activePeerRef = useRef(activePeer)
   const activeIdentityId = user?.activeIdentity?.id
   const isCreator = user?.activeIdentity?.type === 'creator'
+
+  useEffect(() => {
+    activePeerRef.current = activePeer
+  }, [activePeer])
+
+  // When reply mode activates, focus the input so typing works right away.
+  useEffect(() => {
+    if (replyTarget && messageInputRef.current) {
+      messageInputRef.current.focus()
+    }
+  }, [replyTarget])
+
+  // Profile friends (from /api/friends) shown at the top of chat inbox, like IG.
+  const [profileFriends, setProfileFriends] = useState([])
+  useEffect(() => {
+    if (!user?.emailVerified) return
+    let active = true
+    requestJson('/api/friends')
+      .then((data) => {
+        if (!active) return
+        const friends = Array.isArray(data?.friends) ? data.friends : []
+        // Show only accepted friends who are not the user themselves
+        const friendList = friends
+          .filter((f) => f.peerId && f.peerId !== user?.activeIdentity?.id)
+          .map((f) => {
+            const username = String(f.username || '').replace(/^@/, '')
+            return {
+              peer: {
+                id: f.peerId,
+                username,
+                name: f.displayName || username,
+                photoUrl: null,
+                type: 'personal',
+              },
+              lastMessage: null, // friends have no message until user starts one
+            }
+          })
+        setProfileFriends(friendList)
+      })
+      .catch(() => setProfileFriends([]))
+    return () => { active = false }
+  }, [user?.emailVerified, user?.activeIdentity?.id])
 
   const loadInbox = useCallback(async () => {
     if (!user?.emailVerified) return []
     try {
-      const nextThreads = await fetchInboxThreads(isCreator, activeIdentityId)
-      setThreads(nextThreads)
+      const messageThreads = await fetchInboxThreads(isCreator, activeIdentityId)
+      // Profile friends shown first (like IG chat shows favorites/conversations top).
+      const unique = combineThreads(profileFriends, messageThreads)
+      setThreads(unique)
       setInboxError('')
-      return nextThreads
+      return unique
     } catch (requestError) {
       setInboxError(getErrorMessage(requestError, 'Could not load your conversations.'))
       return []
     }
-  }, [activeIdentityId, isCreator, user?.emailVerified])
+  }, [activeIdentityId, isCreator, user?.emailVerified, profileFriends])
 
   const loadThread = useCallback(async (peer) => {
     if (!peer?.id || !user?.emailVerified) return
+    setActivePeer(peer)
+    setMessages([])
+    setReplyTarget(null)
     setIsLoading(true)
     setError('')
     setNotice('')
     try {
       const threadMessages = await fetchThreadMessages(peer, isCreator)
       setMessages(threadMessages)
-      setActivePeer(peer)
       setError('')
     } catch (requestError) {
       setError(getErrorMessage(requestError, 'Could not load this conversation.'))
@@ -132,13 +293,20 @@ export default function ChatPanel({ user, initialPeer = null }) {
     }
   }, [isCreator, user?.emailVerified])
 
+  const refreshThreadRef = useRef(refreshThread)
+  const loadInboxRef = useRef(loadInbox)
+  useEffect(() => {
+    refreshThreadRef.current = refreshThread
+    loadInboxRef.current = loadInbox
+  }, [loadInbox, refreshThread])
+
   useEffect(() => {
     if (!user?.emailVerified) return
     let active = true
     fetchInboxThreads(isCreator, activeIdentityId)
-      .then((nextThreads) => {
+      .then((messageThreads) => {
         if (!active) return
-        setThreads(nextThreads)
+        setThreads(combineThreads(profileFriends, messageThreads))
         setInboxError('')
       })
       .catch((requestError) => {
@@ -149,13 +317,53 @@ export default function ChatPanel({ user, initialPeer = null }) {
     return () => {
       active = false
     }
-  }, [activeIdentityId, isCreator, user?.emailVerified])
+  }, [activeIdentityId, isCreator, profileFriends, user?.emailVerified])
+
+  useEffect(() => {
+    if (!user?.emailVerified || !activeIdentityId) return undefined
+    const socket = io({ withCredentials: true })
+    let hasConnected = false
+    socket.on('chat:message', (payload) => {
+      const message = payload?.message
+      if (!message?.id) return
+      const peer = message.sender?.id === activeIdentityId
+        ? message.recipient
+        : message.sender
+      if (peer?.id && activePeerRef.current?.id === peer.id) {
+        setMessages((current) => (
+          current.some((item) => item.id === message.id)
+            ? current
+            : [...current, message]
+        ))
+      }
+      setThreads((current) => upsertThreadMessage(current, peer, message))
+    })
+    socket.on('connect', () => {
+      if (!hasConnected) {
+        hasConnected = true
+        return
+      }
+      void loadInboxRef.current?.()
+      if (activePeerRef.current?.id) {
+        void refreshThreadRef.current?.(activePeerRef.current)
+      }
+    })
+    return () => {
+      socket.disconnect()
+    }
+  }, [activeIdentityId, user?.emailVerified])
+
+  useEffect(() => {
+    if (!notice) return undefined
+    const timeoutId = window.setTimeout(() => setNotice(''), 2600)
+    return () => window.clearTimeout(timeoutId)
+  }, [notice])
 
   useEffect(() => {
     if (!user?.emailVerified) return undefined
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') void loadInbox()
-    }, 10000)
+    }, 20000)
     return () => window.clearInterval(intervalId)
   }, [loadInbox, user?.emailVerified])
 
@@ -185,7 +393,7 @@ export default function ChatPanel({ user, initialPeer = null }) {
     if (!activePeer?.id || !user?.emailVerified) return undefined
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') void refreshThread(activePeer)
-    }, 10000)
+    }, 20000)
     return () => window.clearInterval(intervalId)
   }, [activePeer, refreshThread, user?.emailVerified])
 
@@ -193,6 +401,12 @@ export default function ChatPanel({ user, initialPeer = null }) {
     () => [...messages].sort((left, right) => Number(left.time) - Number(right.time)),
     [messages],
   )
+  const lastMessageId = sortedMessages[sortedMessages.length - 1]?.id
+  useEffect(() => {
+    const thread = threadRef.current
+    if (!thread) return
+    thread.scrollTop = thread.scrollHeight
+  }, [activePeer?.id, isLoading, lastMessageId])
   const visibleThreads = useMemo(() => {
     const normalizedQuery = normalizeUsername(query)
     return threads.filter((thread) => {
@@ -208,6 +422,30 @@ export default function ChatPanel({ user, initialPeer = null }) {
 
   async function sendMessage(event) {
     event.preventDefault()
+    if (editingMessageId) {
+      const text = editDraft.trim()
+      if (!text || text.length > 1000) return
+      try {
+        const data = await requestJson(`/messages/${editingMessageId}/edit`, {
+          method: 'PATCH',
+          body: JSON.stringify({ text }),
+        })
+        if (!data?.ok || !data.message?.id) {
+          throw new Error('The server returned an invalid edit response.')
+        }
+        const edited = data.message
+        setMessages((current) => current.map((message) => (
+          message.id === edited.id ? edited : message
+        )))
+        setEditingMessageId(null)
+        setEditDraft('')
+        setNotice('Message edited.')
+        return
+      } catch (editError) {
+        setError(getErrorMessage(editError, 'Could not edit your message.'))
+        return
+      }
+    }
     const text = draft.trim()
     if ((!text && !photoDraft) || !activePeer?.id || isSending || !user?.emailVerified) return
     setError('')
@@ -231,18 +469,51 @@ export default function ChatPanel({ user, initialPeer = null }) {
           toIdentityId: activePeer.id,
           text,
           ...(imageUrl ? { imageUrl } : {}),
+          ...(replyTarget ? { replyToId: replyTarget.id } : {}),
         }),
       })
       if (!data?.message?.id) throw new Error('The server returned an invalid message.')
-      setMessages((current) => [...current, data.message])
+      const sentMessage = data.message
+      setMessages((current) => (
+        current.some((message) => message.id === sentMessage.id)
+          ? current
+          : [...current, sentMessage]
+      ))
+      setThreads((current) => upsertThreadMessage(current, activePeer, sentMessage))
       setDraft('')
       setPhotoDraft('')
+      setReplyTarget(null)
       setNotice('Message sent.')
-      await loadInbox()
     } catch (sendError) {
       setError(getErrorMessage(sendError, 'Could not send your message.'))
     } finally {
       setIsSending(false)
+    }
+  }
+
+  async function deleteOwnMessage(messageId) {
+    setMessages((current) => current.filter((message) => message.id !== messageId))
+  }
+
+  async function startEdit(message) {
+    setEditingMessageId(message.id)
+    setEditDraft(message.text || '')
+    setReplyTarget(null)
+  }
+
+  const SWIPE_THRESHOLD = 50
+
+  function handleTouchStart(event) {
+    touchStartRef.current = { x: event.touches[0].clientX, y: event.touches[0].clientY }
+  }
+
+  function handleTouchEnd(message, event) {
+    const end = { x: event.changedTouches[0].clientX, y: event.changedTouches[0].clientY }
+    const dx = end.x - touchStartRef.current.x
+    const dy = end.y - touchStartRef.current.y
+    // Swipe right, mostly horizontal → set this message as the reply target
+    if (dx > SWIPE_THRESHOLD && Math.abs(dx) > Math.abs(dy)) {
+      setReplyTarget(message)
     }
   }
 
@@ -261,28 +532,58 @@ export default function ChatPanel({ user, initialPeer = null }) {
     }
   }
 
+  const isThreadView = Boolean(user?.emailVerified && activePeer)
+
   return (
-    <section className="chat-panel" aria-label="Messages">
-      <header className="chat-panel__header">
-        <div>
-          <p className="account-panel__eyebrow">THEUNIGALLERY</p>
-          <h2>{activePeer ? identityName(activePeer) : 'Chat'}</h2>
-          {activePeer && identityUsername(activePeer) && (
-            <small className="chat-panel__username">{identityUsername(activePeer)}</small>
-          )}
-        </div>
-        {activePeer && (
-          <button
-            type="button"
-            className="chat-panel__back"
-            onClick={() => {
-              setActivePeer(null)
-              setMessages([])
-              setError('')
-            }}
-          >
-            INBOX
-          </button>
+    <section
+      className={`chat-panel${isThreadView ? ' chat-panel--thread' : ''}`}
+      aria-label="Messages"
+    >
+      <header className={`chat-panel__header${activePeer ? ' chat-panel__header--thread' : ''}`}>
+        {activePeer ? (
+          <>
+            <button
+              type="button"
+              className="chat-panel__back"
+              aria-label="Back to inbox"
+              onClick={() => {
+                setActivePeer(null)
+                setMessages([])
+                setError('')
+                setNotice('')
+                setReplyTarget(null)
+              }}
+            >
+              <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                <path
+                  d="M15 5l-7 7 7 7"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2.4"
+                />
+              </svg>
+            </button>
+            <Avatar
+              className="chat-avatar chat-panel__peer-avatar"
+              identity={activePeer}
+              name={identityName(activePeer)}
+              photoUrl={activePeer?.photoUrl || activePeer?.profilePhotoUrl}
+              role={isCreatorIdentity(activePeer) ? 'creator' : 'student'}
+            />
+            <div className="chat-panel__peer">
+              <h2>{identityName(activePeer)}</h2>
+              {identityUsername(activePeer) && (
+                <small className="chat-panel__username">{identityUsername(activePeer)}</small>
+              )}
+            </div>
+          </>
+        ) : (
+          <div>
+            <p className="account-panel__eyebrow">THEUNIGALLERY</p>
+            <h2>Chats</h2>
+          </div>
         )}
       </header>
 
@@ -290,37 +591,39 @@ export default function ChatPanel({ user, initialPeer = null }) {
         <EmailVerificationNotice email={user?.email} />
       ) : activePeer ? (
         <>
-          <div className="chat-panel__thread" aria-live="polite">
+          <div className="chat-panel__thread" aria-live="polite" ref={threadRef}>
             {isLoading && <p className="chat-panel__empty">Loading messages…</p>}
             {!isLoading && sortedMessages.length === 0 && (
               <p className="chat-panel__empty">Start a conversation with {identityName(activePeer)}.</p>
             )}
-            {sortedMessages.map((message) => {
+            {sortedMessages.map((message, index) => {
               const isOwnMessage = message.sender?.id === activeIdentityId
               const identity = message.sender || (isOwnMessage ? user.activeIdentity : activePeer)
+              const nextMessage = sortedMessages[index + 1]
+              const isTail = !nextMessage || nextMessage.sender?.id !== message.sender?.id
               return (
                 <article
-                  className={`chat-message${isOwnMessage ? ' chat-message--own' : ''}`}
+                  className={`chat-message${isOwnMessage ? ' chat-message--own' : ''}${isTail ? ' chat-message--tail' : ''}`}
                   key={message.id}
+                  onTouchStart={handleTouchStart}
+                  onTouchEnd={(event) => handleTouchEnd(message, event)}
                 >
-                  <Avatar
-                    className="chat-avatar"
-                    identity={identity}
-                    name={identityName(identity)}
-                    photoUrl={identity?.photoUrl || identity?.profilePhotoUrl}
-                    role={isCreatorIdentity(identity) ? 'creator' : 'student'}
-                  />
+                  <span className="sr-only">
+                    {isOwnMessage ? 'You' : identityName(identity)}:
+                  </span>
                   <div className="chat-message__body">
-                    <div className="chat-message__meta">
-                      <strong>{identityName(identity)}</strong>
-                      {identityUsername(identity) && (
-                        <small className="chat-panel__username">
-                          {identityUsername(identity)}
-                        </small>
-                      )}
-                      <time>{formatTime(message.time)}</time>
-                    </div>
-                    {message.text && <p>{message.text}</p>}
+                    {message.replyTo && (
+                      <div className={`chat-message__quote${isOwnMessage ? ' chat-message__quote--own' : ''}`}>
+                        <div className="chat-message__quote-meta">
+                          <strong>{identityName(message.replyTo.sender)}</strong>
+                          <time>{formatTime(message.replyTo.time)}</time>
+                        </div>
+                        <p className="chat-message__quote-text">
+                          {message.replyTo.text || (message.replyTo.imageUrl ? '📷 Photo' : '')}
+                        </p>
+                      </div>
+                    )}
+                    {message.text && <p className="chat-message__text">{message.text}</p>}
                     {message.imageUrl && (
                       <img
                         className="chat-message__image"
@@ -328,16 +631,22 @@ export default function ChatPanel({ user, initialPeer = null }) {
                         alt="Photo shared in chat"
                       />
                     )}
-                    {!isOwnMessage && (
-                      <button
-                        className="chat-message__report"
-                        onClick={() => setReportedMessageId(message.id)}
-                        type="button"
-                        aria-label={`Report message from ${identityName(identity)}`}
-                      >
-                        REPORT
-                      </button>
-                    )}
+                    <div className="chat-message__meta">
+                      <time>{formatTime(message.time)}</time>
+                      {isOwnMessage && (
+                        <span className="chat-message__ticks" aria-hidden="true">✓</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className={`chat-message__actions${isOwnMessage ? ' chat-message__actions--own' : ''}`}>
+                    <MessageActionButton
+                      message={message}
+                      isOwnMessage={isOwnMessage}
+                      onReply={() => setReplyTarget(message)}
+                      onDelete={() => deleteOwnMessage(message.id)}
+                      onEdit={() => startEdit(message)}
+                      onReport={() => setReportedMessageId(message.id)}
+                    />
                   </div>
                 </article>
               )
@@ -353,6 +662,18 @@ export default function ChatPanel({ user, initialPeer = null }) {
               >×</button>
             </div>
           )}
+          {replyTarget && (
+            <div className="chat-panel__reply-bar">
+              <span className="chat-panel__reply-bar-text">
+                {identityName(replyTarget.sender)}: {replyTarget.text || (replyTarget.imageUrl ? '📷 Photo' : '')}
+              </span>
+              <button
+                aria-label="Cancel reply"
+                onClick={() => setReplyTarget(null)}
+                type="button"
+              >×</button>
+            </div>
+          )}
           <form className="chat-panel__composer" onSubmit={sendMessage}>
             <button
               aria-label="Attach a photo"
@@ -360,7 +681,18 @@ export default function ChatPanel({ user, initialPeer = null }) {
               disabled={isPreparingPhoto || isSending}
               onClick={() => photoInputRef.current?.click()}
               type="button"
-            >＋</button>
+            >
+              <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+                <path
+                  d="M20.5 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.9-8.9a3.4 3.4 0 0 1 4.8 4.8l-8.9 8.9a1.8 1.8 0 0 1-2.5-2.5l8.1-8.1"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="1.9"
+                />
+              </svg>
+            </button>
             <input
               accept="image/jpeg,image/png,image/webp"
               className="sr-only"
@@ -371,17 +703,44 @@ export default function ChatPanel({ user, initialPeer = null }) {
             <label className="sr-only" htmlFor="chat-message-input">Message</label>
             <input
               id="chat-message-input"
+              type="text"
               maxLength={1000}
-              onChange={(event) => setDraft(event.target.value)}
-              placeholder="Write a message…"
-              value={draft}
+              ref={messageInputRef}
+              onChange={(event) => {
+                if (editingMessageId) {
+                  setEditDraft(event.target.value)
+                } else {
+                  setDraft(event.target.value)
+                }
+              }}
+              placeholder={editingMessageId ? 'Edit message…' : 'Message'}
+              value={editingMessageId ? editDraft : draft}
             />
             <button
+              className="chat-panel__send"
               type="submit"
-              disabled={(!draft.trim() && !photoDraft) || isSending || isPreparingPhoto}
+              disabled={((editingMessageId && !editDraft.trim()) ||
+                (!editingMessageId && (!draft.trim() && !photoDraft))) ||
+                isSending || isPreparingPhoto}
               aria-busy={isSending}
+              aria-label={isSending
+                ? 'Sending message'
+                : editingMessageId
+                  ? 'Save edit'
+                  : photoDraft && !draft.trim() ? 'Send photo' : 'Send message'}
             >
-              {isSending ? '…' : photoDraft && !draft.trim() ? 'PHOTO' : 'SEND'}
+              {isSending ? (
+                <span className="chat-panel__send-glyph" aria-hidden="true">…</span>
+              ) : editingMessageId ? (
+                <span className="chat-panel__send-glyph" aria-hidden="true">✓</span>
+              ) : (
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                  <path
+                    d="M4 12l16-8-6 16-3.2-6.8L4 12z"
+                    fill="currentColor"
+                  />
+                </svg>
+              )}
             </button>
           </form>
         </>
@@ -416,36 +775,47 @@ export default function ChatPanel({ user, initialPeer = null }) {
           {inboxError && <p className="account-panel__error" role="alert">{inboxError}</p>}
           {threads.length === 0 && !inboxError && (
             <p className="chat-panel__empty">
-              No conversations yet. Find someone nearby to start chatting.
-              Open Discover, tap a person, and send your first message.
+              {profileFriends.length > 0
+                ? `Start a conversation with one of ${profileFriends.length} friend${profileFriends.length !== 1 ? 's' : ''}.`
+                : `No conversations yet. Find someone nearby to start chatting. Open Discover, tap a person, and send your first message.`}
             </p>
           )}
           {threads.length > 0 && visibleThreads.length === 0 && (
             <p className="chat-panel__empty">No conversations match your search. Try a different username.</p>
           )}
-          {visibleThreads.map((thread) => (
-            <button
-              className="chat-thread"
-              key={thread.peer.id}
-              type="button"
-              onClick={() => void loadThread(thread.peer)}
-            >
-              <Avatar identity={thread.peer} className="chat-avatar" />
-              <span className="chat-thread__copy">
-                <strong>{identityName(thread.peer)}</strong>
-                {identityUsername(thread.peer) && (
-                  <small className="chat-panel__username">
-                    {identityUsername(thread.peer)}
+          {visibleThreads.map((thread) => {
+            const isFriendThread = profileFriends.some((pf) => pf.peer.id === thread.peer.id)
+            const lastMessage = thread.lastMessage
+            const lastIsOwn = Boolean(lastMessage && activeIdentityId &&
+              lastMessage.sender?.id === activeIdentityId)
+            const preview = lastMessage
+              ? lastIsOwn
+                ? `You: ${lastMessage.text || (lastMessage.imageUrl ? '📷 Photo' : 'Photo')}`
+                : lastMessage.text || (lastMessage.imageUrl ? '📷 Photo' : 'Photo')
+              : (identityUsername(thread.peer) || '')
+            return (
+              <button
+                className={`chat-thread${isFriendThread ? ' is-friend' : ''}`}
+                key={thread.peer.id}
+                type="button"
+                onClick={() => void loadThread(thread.peer)}
+              >
+                <Avatar identity={thread.peer} className="chat-avatar" />
+                <span className="chat-thread__copy">
+                  <span className="chat-thread__top">
+                    <strong>{identityName(thread.peer)}</strong>
+                    {isFriendThread && (
+                      <span className="chat-thread__friend-badge">Friend</span>
+                    )}
+                  </span>
+                  <small className="chat-thread__preview">
+                    {lastMessage ? preview : (identityUsername(thread.peer) || 'Open conversation')}
                   </small>
-                )}
-                <small>
-                  {thread.lastMessage?.text ||
-                    (thread.lastMessage?.imageUrl ? 'Photo' : 'Open conversation')}
-                </small>
-              </span>
-              <time>{formatTime(thread.lastMessage?.time)}</time>
-            </button>
-          ))}
+                </span>
+                {lastMessage && <time>{formatTime(lastMessage.time)}</time>}
+              </button>
+            )
+          })}
         </div>
       )}
 

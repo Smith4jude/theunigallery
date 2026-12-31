@@ -165,13 +165,19 @@ if (invalidTrustedProxyIp) {
 const trustedProxyIps = new Set(trustedProxyIpValues.map(normalizeIpAddress));
 // Render puts every public request through Cloudflare, which sets a
 // non-forgeable CF-Connecting-IP header (Cloudflare rejects client-supplied
-// copies). Because Render's proxy peers use dynamic internal addresses,
-// TRUSTED_PROXY_IPS cannot be pinned there; set TRUST_PROXY_HEADER instead.
+// copies). Railway's public HTTP edge overwrites X-Real-IP on every request
+// that arrives through the edge (private-network callers in the same
+// environment can set their own headers, so the environment is the trust
+// boundary). Because both providers' proxy peers use dynamic internal
+// addresses, TRUSTED_PROXY_IPS cannot be pinned there; set TRUST_PROXY_HEADER
+// instead.
 const trustedProxyHeader = String(process.env.TRUST_PROXY_HEADER || '')
   .trim()
   .toLowerCase();
-if (trustedProxyHeader && trustedProxyHeader !== 'cf-connecting-ip') {
-  throw new Error('TRUST_PROXY_HEADER must be "cf-connecting-ip" when set.');
+if (trustedProxyHeader &&
+    trustedProxyHeader !== 'cf-connecting-ip' &&
+    trustedProxyHeader !== 'x-real-ip') {
+  throw new Error('TRUST_PROXY_HEADER must be "cf-connecting-ip" or "x-real-ip" when set.');
 }
 const UPLOADS_DIR = process.env.GPC_UPLOADS_DIR
   ? path.resolve(process.env.GPC_UPLOADS_DIR)
@@ -329,13 +335,14 @@ function initiateRefund(referenceId, adminId, refundReason) {
   const itemType = receipt.item_type; // 'booking' or 'unlock'
   let refundEligible = false;
   let refundRuleNote = '';
+  const now = Date.now();
+  let hoursDiff = null;
 
   if (itemType === 'booking') {
     // Bookings: refund if creator cancels OR student cancels >24h ahead
     // LAWYER TO CONFIRM: exact cancellation logic and 24-hour window
     const eventDate = receipt.event_date ? new Date(receipt.event_date) : null;
-    const now = Date.now();
-    const hoursDiff = eventDate ? (now - eventDate) / (1000 * 60 * 60) : null;
+    hoursDiff = eventDate ? (now - eventDate) / (1000 * 60 * 60) : null;
 
     if (receipt.creatorCancelled) {
       refundEligible = true;
@@ -348,6 +355,8 @@ function initiateRefund(referenceId, adminId, refundReason) {
   } else if (itemType === 'unlock') {
     // Unlocks: refund if not as described OR within 24h + NOT downloaded
     // LAWYER TO CONFIRM: photo-not-as-described + download check
+    const eventDate = receipt.event_date ? new Date(receipt.event_date) : null;
+    hoursDiff = eventDate ? (now - eventDate) / (1000 * 60 * 60) : null;
     const downloadStatus = receipt.download_logs ? 'downloaded' : 'not_downloaded';
     if (receipt.refundReason === 'not_as_described') {
       refundEligible = true;
@@ -405,16 +414,14 @@ function initiateRefund(referenceId, adminId, refundReason) {
   }
 
   // Begin single transaction: receipt + entitlement + ledger + audit log
-  return db.transaction(() => {
-    const now = Date.now();
-
+  return db.db.transaction(() => {
     // 1. Mark receipt refunded
     db.updateReceiptStatus({ reference_id: referenceId, payment_status: 'refunded', paid_at: now });
 
     // 2. Remove the unlock entitlement (if unlock item type)
     if (itemType === 'unlock') {
       // Delete the unlock entitlement record
-      db.prepare(`
+      db.db.prepare(`
         DELETE FROM unlock_entitlements
         WHERE payment_reference = ? AND item_type = ? AND item_id = ?
       `).run(referenceId, itemType, receipt.item_id);
@@ -429,7 +436,7 @@ function initiateRefund(referenceId, adminId, refundReason) {
     let reversalEntries = [];
     if (existingLedger && existingLedger.status === 'credited') {
       // Record a debt: reverse the creator_net_minor
-      db.prepare(`
+      db.db.prepare(`
         INSERT INTO creator_ledger (creator_id, reference_id, amount_minor, platform_fee_minor, creator_net_minor, status, created_at)
         VALUES (?, ?, ?, ?, ?, 'reversed', ?)
       `).run(
@@ -448,7 +455,7 @@ function initiateRefund(referenceId, adminId, refundReason) {
     }
 
     // Always add a generic reversal entry for the platform fee
-    db.prepare(`
+    db.db.prepare(`
       INSERT INTO creator_ledger (creator_id, reference_id, amount_minor, platform_fee_minor, creator_net_minor, status, created_at)
       VALUES (?, ?, ?, ?, ?, 'reversed', ?)
     `).run(
@@ -481,7 +488,30 @@ function initiateRefund(referenceId, adminId, refundReason) {
     // else { console.log('Warning: email send failed, refund already committed'); }
 
     return { ok: true, refundEligible, refundRuleNote, auditEntry };
-  });
+  })();
+}
+
+const DISABLED_ROUTE_BODY = Object.freeze({ ok: false, error: 'Not found' });
+function sendDisabledRoute(res) {
+  sendJSON(res, 404, DISABLED_ROUTE_BODY);
+}
+
+function logAuditEvent(action, actorId, meta = {}) {
+  try {
+    const payload = {
+      action,
+      actorId: actorId ?? null,
+      pairingId: meta.pairingId ?? null,
+      bookingId: meta.bookingId ?? null,
+      creatorUserId: meta.creatorUserId ?? null,
+      studentUserId: meta.studentUserId ?? null,
+      by: meta.by ?? null,
+      at: meta.at ?? Date.now(),
+    };
+    console.log('[PAIRING_AUDIT]', JSON.stringify(payload));
+  } catch {
+    // audit logging must not break the request path
+  }
 }
 
 function featureFlagEnabled(name) {
@@ -494,6 +524,58 @@ function requireFeatureEnabled(name) {
   if (!featureFlagEnabled(name)) {
     throw new HttpError(503, 'FEATURE_PAUSED');
   }
+}
+
+// Payment processing is switched off for the free launch. Every paid feature
+// stays in the codebase behind this flag; set paymentsEnabled = 1 to restore.
+function paymentsEnabled() {
+  return featureFlagEnabled('paymentsEnabled');
+}
+
+function fellowCreatorsEnabled() {
+  return featureFlagEnabled('fellowCreatorsEnabled');
+}
+
+function driveEnabled() {
+  return featureFlagEnabled('driveEnabled');
+}
+
+function faceMatchFeatureActive() {
+  return faceMatchEnabled() &&
+    featureFlagEnabled('faceMatchEnabled') &&
+    !geminiBillingBlock();
+}
+
+// Resolve the booking or creator-drive item a checkout request is paying for.
+// Prices are always read from the database, never from the client.
+function findPayableItemById(itemId, itemTypeHint) {
+  const id = Number(itemId);
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  const bookingItem = () => {
+    const booking = db.findBookingById(id);
+    if (!booking) return null;
+    return {
+      type: 'booking',
+      id: booking.id,
+      creator_id: booking.photographer_id,
+      amount_minor: Number(booking.amount_minor || 0),
+      currency: 'GHS',
+    };
+  };
+  const unlockItem = () => {
+    const item = typeof db.findDriveItemById === 'function' ? db.findDriveItemById(id) : null;
+    if (!item) return null;
+    return {
+      type: 'unlock',
+      id: item.id,
+      creator_id: item.owner_id,
+      amount_minor: Number(item.amount_minor || 0),
+      currency: 'GHS',
+    };
+  };
+  if (itemTypeHint === 'booking') return bookingItem();
+  if (itemTypeHint === 'unlock' || itemTypeHint === 'matched_photo') return unlockItem();
+  return bookingItem() || unlockItem();
 }
 
 const RATE_WINDOW_MS = 15 * 60 * 1000;
@@ -592,6 +674,8 @@ for (const removedFile of db.listRetainedModerationFiles(Date.now())) {
 const loginRequestTimes = new Map();
 const loginIdentifierRequestTimes = new Map();
 const registerRequestTimes = new Map();
+const waitlistRequestTimes = new Map();
+const INVITE_GATE_ENABLED = process.env.INVITE_GATE_ENABLED === 'true';
 const friendRequestUserTimes = new Map();
 const friendRequestTargetTimes = new Map();
 const friendRequestIpTimes = new Map();
@@ -607,6 +691,8 @@ const accountDeletionIpRequestTimes = new Map();
 const accountExportUserRequestTimes = new Map();
 const postCreationUserRequestTimes = new Map();
 const pairingClaimAttemptTimes = new Map();
+const pairingClaimAttemptIpTimes = new Map();
+const PAIRING_TOKEN_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const portfolioUploadUserRequestTimes = new Map();
 const matchRequestTimes = new Map();
 const faceMatchScanTimes = new Map();
@@ -986,7 +1072,9 @@ function toAccountUser(user) {
     faceMatchConsentStale: faceMatchConsentState(user.id).stale,
     hidePeopleYouMayKnow: user.hidePeopleYouMayKnow === true ||
       user.hide_pymk === 1,
-    suggestMe: user.suggestMe !== false && user.suggest_me !== 0,
+    suggestMe: user.suggestMe === true || user.suggest_me === 1,
+    pymkPromptAnswered: user.pymkPromptAnswered === true ||
+      user.pymk_prompt_answered === 1,
     personalMapVisible: user.personal_map_visible === 1,
     personalSharingMode: activeIdentityType === 'personal'
       ? personalSharingIsActive ? 'friends' : 'ghost'
@@ -2210,8 +2298,8 @@ function requestHeaderValue(req, name) {
 }
 
 function requestIp(req) {
-  if (trustedProxyHeader === 'cf-connecting-ip') {
-    const clientIp = normalizeIpAddress(req.headers['cf-connecting-ip']);
+  if (trustedProxyHeader) {
+    const clientIp = normalizeIpAddress(req.headers[trustedProxyHeader]);
     if (clientIp) return clientIp;
   }
 
@@ -2597,11 +2685,35 @@ function publicBooking(row) {
   };
 }
 
+function broadcastChatMessage(message) {
+  if (!io || !message) return;
+  const payload = { message: publicMessage(message) };
+  const rooms = new Set();
+  if (Number.isSafeInteger(Number(message.fromId))) {
+    rooms.add(`user:${message.fromId}`);
+  }
+  if (Number.isSafeInteger(Number(message.toId))) {
+    rooms.add(`user:${message.toId}`);
+  }
+  for (const room of rooms) {
+    io.to(room).emit('chat:message', payload);
+  }
+}
+
 function pushMessage(fields) {
-  return db.insertMessage({ ...fields, time: Date.now() });
+  const message = db.insertMessage({ ...fields, time: Date.now() });
+  broadcastChatMessage(message);
+  return message;
 }
 
 function publicMessage(message) {
+  const replyToId = message?.replyToId || null;
+  const replyTo = replyToId
+    ? (() => {
+      const target = db.findMessageById(replyToId);
+      return target ? publicMessage(target) : null;
+    })()
+    : null;
   return {
     id: message.id,
     sender: publicIdentity(message.fromIdentityId),
@@ -2609,6 +2721,7 @@ function publicMessage(message) {
     text: message.text,
     imageUrl: message.imageUrl || null,
     time: message.time,
+    ...(replyTo ? { replyTo } : {}),
   };
 }
 
@@ -2945,7 +3058,7 @@ function createAiMatchMessage(photo, photographer, client) {
   if (db.hasAiMatchMessage(client.id, imageUrl)) return null;
 
   const senderName = photographer.spot || photographer.username || 'Photographer';
-  return db.insertMessage({
+  const message = db.insertMessage({
     fromId: photographer.userId,
     fromIdentityId: photographer.creatorProfileId,
     senderName,
@@ -2958,6 +3071,8 @@ function createAiMatchMessage(photo, photographer, client) {
     aiMatch: true,
     time: Date.now(),
   });
+  broadcastChatMessage(message);
+  return message;
 }
 
 async function runReferenceImageAutoMatch(photo, photographer, clients) {
@@ -3304,6 +3419,10 @@ async function handleRequest(req, res) {
   // session/privacy gates. Signature is HMAC-SHA512 of raw body with
   // PAYSTACK_SECRET_KEY; invalid/missing signature => 401.
   if (req.method === 'POST' && pathname === '/api/payments/webhook') {
+    if (!paymentsEnabled()) {
+      sendDisabledRoute(res);
+      return;
+    }
     const raw = await readRawBody(req);
     const secret = process.env.PAYSTACK_SECRET_KEY || '';
     if (!secret) {
@@ -3321,15 +3440,6 @@ async function handleRequest(req, res) {
     }
     if (!isProduction && secret.startsWith('sk_live_')) {
       sendJSON(res, 503, { ok: false, error: 'Test key not allowed in production' });
-      return;
-    }
-
-    // Check: paymentsEnabled feature flag must be ON
-    const paymentsEnabled = db.prepare(
-      `SELECT 1 FROM feature_flags WHERE name = 'paymentsEnabled' AND enabled = 1`
-    ).get();
-    if (!paymentsEnabled) {
-      sendJSON(res, 503, { ok: false, error: 'Payments currently disabled' });
       return;
     }
 
@@ -3352,29 +3462,29 @@ async function handleRequest(req, res) {
       return;
     }
     if (existing) {
-      // Validate ledger status transition from pending → paid inside a transaction.
-      db.transaction(() => {
-        requireValidLedgerTransition(db, existing.id, existing.payment_status, 'paid');
+      // Validate receipt payment transition -> paid inside a transaction.
+      db.db.transaction(() => {
+        if (!['pending', 'failed'].includes(existing.payment_status)) {
+          throw new HttpError(400, `Invalid receipt status transition from ${existing.payment_status} to paid`);
+        }
 
         const paidAt = Date.now();
         db.updateReceiptStatus({ reference_id: reference, payment_status: 'paid', paid_at: paidAt });
         try {
-          if (db.db && typeof db.db.prepare === 'function') {
-            db.db.prepare(`
-              INSERT OR IGNORE INTO unlock_entitlements (user_id, item_type, item_id, creator_id, paid_at, payment_reference)
-              VALUES (?, ?, ?, ?, ?, ?)
-            `).run(existing.user_id, existing.item_type, existing.item_id, existing.creator_id, paidAt, reference);
-            const commission = calculateCommission(Number(existing.amount_minor || 0));
-            db.db.prepare(`
-              INSERT INTO creator_ledger (creator_id, reference_id, amount_minor, platform_fee_minor, creator_net_minor, status, created_at)
-              VALUES (?, ?, ?, ?, ?, 'credited', ?)
-            `).run(existing.creator_id, reference, Number(existing.amount_minor || 0), commission.platformFeeMinor, commission.creatorNetMinor, paidAt);
-          }
+          db.db.prepare(`
+            INSERT OR IGNORE INTO unlock_entitlements (user_id, item_type, item_id, creator_id, paid_at, payment_reference)
+            VALUES (?, ?, ?, ?, ?, ?)
+          `).run(existing.user_id, existing.item_type, existing.item_id, existing.creator_id, paidAt, reference);
+          const commission = calculateCommission(Number(existing.amount_minor || 0));
+          db.db.prepare(`
+            INSERT INTO creator_ledger (creator_id, receipt_id, reference_id, amount_minor, platform_fee_minor, creator_net_minor, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'credited', ?)
+          `).run(existing.creator_id, existing.id, reference, Number(existing.amount_minor || 0), commission.platformFeeMinor, commission.creatorNetMinor, paidAt);
         } catch (e) {
           console.error('[WEBHOOK] post-payment side effect failed', e?.message || e);
           throw e;
         }
-      });
+      })();
     } else {
       // No prior receipt — this should not happen if the checkout created one,
       // but guard against it gracefully.
@@ -3384,12 +3494,14 @@ async function handleRequest(req, res) {
   }
 
   // Cancel a booking before it is marked complete.
-// Triggers refund rules and notifies the other party.
-// Both student and creator can cancel their own bookings.
-if (req.method === 'POST' && pathname === '/api/booking/cancel') {
-  const user = requireSession(req, true, true);
-  const { referenceId } = body;
-  if (!referenceId) {
+  // Triggers refund rules and notifies the other party.
+  // Both student and creator can cancel their own bookings.
+  if (req.method === 'POST' && pathname === '/api/booking/cancel') {
+    requireSameOriginMutation(req);
+    const user = requireSession(req, true, true);
+    const body = await readJSON(req);
+    const { referenceId } = body;
+    if (!referenceId) {
     sendJSON(res, 400, { ok: false, error: 'Missing reference ID' });
     return;
   }
@@ -3410,7 +3522,7 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
   }
 
   // Wrap cancellation, ledger reversal, and entitlement revocation in one transaction.
-  db.transaction(() => {
+  db.db.transaction(() => {
     const now = Date.now();
 
     // 1. Mark the receipt as cancelled
@@ -3421,7 +3533,7 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
       'SELECT * FROM creator_ledger WHERE reference_id = ? ORDER BY created_at DESC LIMIT 1'
     ).get(referenceId);
     if (existingLedger && existingLedger.status === 'credited') {
-      db.prepare(`
+      db.db.prepare(`
         INSERT INTO creator_ledger (creator_id, reference_id, amount_minor, platform_fee_minor, creator_net_minor, status, created_at)
         VALUES (?, ?, ?, ?, ?, 'reversed', ?)
       `).run(
@@ -3442,7 +3554,7 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
         WHERE payment_reference = ? AND item_type = ? AND item_id = ?
       `).run(referenceId, itemType, receipt.item_id);
     }
-  });
+  })();
 
   // Trigger refund rules logic (LAWYER TO CONFIRM: exact cancellation logic and 24-hour window)
   // Both student and creator can cancel their own bookings.
@@ -3463,6 +3575,10 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
 
 // POST /api/checkout — initialize a Paystack transaction
   if (req.method === 'POST' && pathname === '/api/checkout') {
+    if (!paymentsEnabled()) {
+      sendDisabledRoute(res);
+      return;
+    }
     // Require authentication
     const user = requireSession(req, true, true);
     const body = await readJSON(req);
@@ -3483,7 +3599,7 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
     }
 
     // Look up the item (booking or unlock) to get price details
-    const item = db.findItemById(itemId);
+    const item = findPayableItemById(itemId, body.itemType || body.type);
     if (!item) {
       sendJSON(res, 404, { ok: false, error: 'Item not found' });
       return;
@@ -3498,50 +3614,40 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
     }
 
     // Generate a strong unguessable receipt reference (full base64url, 32 bytes).
-    // This is already collision-resistant; truncation to 16 hex chars is removed.
+    const now = Date.now();
     const idempotencyKey = req.headers['idempotency-key'] || null;
-    let reference;
+    let existingByKey = null;
     if (idempotencyKey) {
-      // Best-effort idempotency: store the reference against the key so retries
-      // produce the same reference. The idempotency_key column must exist in
-      // the receipts table (migration may be needed). If the column is absent,
-      // we fall back to generating a fresh reference.
-      const existingByKey = db.prepare(
-        `SELECT reference_id FROM receipts WHERE idempotency_key = ?`
-      ).get(idempotencyKey);
-      if (existingByKey && existingByKey.reference_id) {
-        reference = existingByKey.reference_id;
-      } else {
-        reference = crypto.randomBytes(32).toString('base64url');
-        // Store the reference against the key for future retries (best-effort).
-        try {
-          db.prepare(
-            `INSERT OR IGNORE INTO receipts (reference_id, user_id, creator_id, item_type, item_id, amount_minor, currency, payment_status, created_at, idempotency_key)
-            VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
-          ).run(reference, user.id, item.creator_id, item.type, itemId, grossMinor, currency, now, idempotencyKey);
-        } catch (e) {
-          // Column may not exist yet; fall through to bare reference generation.
-        }
-      }
-    } else {
-      reference = crypto.randomBytes(32).toString('base64url');
+      existingByKey = db.db.prepare(
+        `SELECT * FROM receipts WHERE idempotency_key = ?`
+      ).get(idempotencyKey) || null;
     }
+    const reference = existingByKey?.reference_id
+      || crypto.randomBytes(32).toString('base64url');
 
-    // Check for existing unpaid receipt with same reference (extremely unlikely)
     const existing = db.findReceiptByReferenceId(reference);
-    if (existing && existing.payment_status !== 'paid') {
-      // Regenerate reference if collision (extremely unlikely)
-      // In practice, 16 hex chars = 64 bits, collision probability is negligible
+    if (existing && !existingByKey) {
       sendJSON(res, 500, { ok: false, error: 'Reference collision, please try again' });
       return;
     }
 
     // Create receipt record (pending payment)
-    const now = Date.now();
-    db.prepare(`
-      INSERT INTO receipts (reference_id, user_id, creator_id, item_type, item_id, amount_minor, currency, payment_status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-    `).run(reference, user.id, item.creator_id, item.type, itemId, grossMinor, currency, now);
+    if (!existing) {
+      db.db.prepare(`
+        INSERT INTO receipts (reference_id, user_id, creator_id, item_type, item_id, amount_minor, currency, payment_method, payment_status, paid_at, created_at, idempotency_key)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'paystack', 'pending', NULL, ?, ?)
+      `).run(
+        reference,
+        user.id,
+        item.creator_id,
+        item.type,
+        itemId,
+        grossMinor,
+        currency,
+        now,
+        idempotencyKey,
+      );
+    }
 
     // Return checkout session for Paystack hosted checkout
     sendJSON(res, 200, {
@@ -3570,6 +3676,10 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
 
   // POST /api/disputes — a student or creator can open a dispute on a receipt
   if (req.method === 'POST' && pathname === '/api/disputes') {
+    if (!paymentsEnabled()) {
+      sendDisabledRoute(res);
+      return;
+    }
     const user = requireSession(req, true, true);
     const body = await readJSON(req);
     const { receiptId, reason } = body;
@@ -3612,10 +3722,10 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
       deadline_at: now + sevenDaysMs,
     });
 
-    // Freeze the creator's ledger entry: move from available_to_withdraw back to held_in_escrow
+    // Freeze the creator's ledger entry: move from available back to held_in_escrow
     const ledgerEntry = db.findLedgerByReceipt(receipt.id);
     if (ledgerEntry) {
-      db.prepare(`
+      db.db.prepare(`
         UPDATE creator_ledger SET status = 'held_in_escrow' WHERE id = ?
       `).run(ledgerEntry.id);
     }
@@ -3626,6 +3736,10 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
 
   // GET /api/disputes — admin-only queue
   if (req.method === 'GET' && pathname === '/api/disputes') {
+    if (!paymentsEnabled()) {
+      sendDisabledRoute(res);
+      return;
+    }
     // Check admin auth
     const user = requireSession(req, true, true);
     if (user.role !== 'admin') {
@@ -3633,8 +3747,8 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
       return;
     }
 
-    const status = query.status; // optional filter
-    const disputes = db.listDisputes(status, user.id);
+    const status = query.status || null; // optional filter
+    const disputes = db.listDisputes(status, null);
 
     sendJSON(res, 200, { ok: true, disputes });
     return;
@@ -3642,6 +3756,10 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
 
   // POST /api/disputes/:id/resolve — admin-only resolution
   if (req.method === 'POST' && pathname.startsWith('/api/disputes/') && pathname.endsWith('/resolve')) {
+    if (!paymentsEnabled()) {
+      sendDisabledRoute(res);
+      return;
+    }
     const user = requireSession(req, true, true);
     if (user.role !== 'admin') {
       sendJSON(res, 403, { ok: false, error: 'Admin access required' });
@@ -3664,13 +3782,36 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
 
     // resolution_type: 'creator_favor' releases frozen funds to available;
     // 'student_favor' triggers refund/review handling.
-    const ok = db.resolveDispute(id, resolution_note, resolution_type);
+    const ok = db.resolveDispute(Number(id), resolution_note, resolution_type);
     if (!ok) {
       sendJSON(res, 404, { ok: false, error: 'Dispute not found' });
       return;
     }
 
     sendJSON(res, 200, { ok: true, id, resolution_note, resolution_type });
+    return;
+  }
+
+  const isDisabledHiddenRoute =
+    (!fellowCreatorsEnabled() && pathname === '/api/suggestions/fellow-creators') ||
+    (!paymentsEnabled() && (
+      pathname === '/api/checkout' ||
+      pathname === '/api/payments/webhook' ||
+      pathname === '/api/receipts' ||
+      pathname.startsWith('/api/receipts/') ||
+      pathname === '/api/creator/ledger' ||
+      pathname === '/api/disputes' ||
+      (pathname.startsWith('/api/disputes/') && pathname.endsWith('/resolve'))
+    )) ||
+    (!driveEnabled() && (pathname === '/api/drive' || pathname.startsWith('/api/drive/'))) ||
+    (!faceMatchFeatureActive() && (
+      pathname === '/match-photo' ||
+      pathname === '/save-face' ||
+      pathname === '/api/face-match/scan'
+    ));
+
+  if (isDisabledHiddenRoute) {
+    sendDisabledRoute(res);
     return;
   }
 
@@ -3802,8 +3943,9 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
     if (pathname === '/api/public-config') {
       sendJSON(res, 200, {
         supportEmail: SUPPORT_EMAIL,
-        faceMatchEnabled: featureFlagEnabled('faceMatchEnabled'),
-        paywallUnlocksEnabled: featureFlagEnabled('paywallUnlocksEnabled'),
+        faceMatchEnabled: faceMatchFeatureActive(),
+        paymentsEnabled: paymentsEnabled(),
+        inviteGateEnabled: INVITE_GATE_ENABLED,
       });
       return;
     }
@@ -3830,6 +3972,10 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
     }
 
     if (pathname === '/api/suggestions/fellow-creators') {
+      if (!fellowCreatorsEnabled()) {
+        sendDisabledRoute(res);
+        return;
+      }
       const user = requireSession(req);
       requireVerifiedEmail(user);
       const creators = db.listFellowCreators(user.id).map((creator) => ({
@@ -3851,26 +3997,22 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
     if (pathname === '/api/suggestions/people') {
       const user = requireSession(req);
       requireVerifiedEmail(user);
-      if (user.hidePeopleYouMayKnow === true) {
-        sendJSON(res, 200, { people: [] });
+      throwIfActionRateLimited(
+        takeActionRateLimit(req, user.id, 'pymk', { perMinute: 30 }),
+        'Too many People you may know requests. Please wait a moment and try again.',
+      );
+      if (user.hidePeopleYouMayKnow === true || user.role === 'admin') {
+        sendJSON(res, 404, { ok: false, error: 'Not found' });
         return;
       }
-      const people = db.listPeopleYouMayKnow(user.id).map((person) => {
-        const account = db.findById(person.userId);
-        const personal = db.findPersonalIdentityByAccountId(person.userId);
-        return {
-          id: person.userId,
-          identityId: personal?.id || null,
-          username: account?.username || '',
-          name: account?.spot || account?.username || 'Student',
-          photoUrl: personal?.profile_photo
-            ? `/identity/${personal.id}/photo`
-            : null,
-          mutualFriends: person.mutualFriends,
-          sharedCreatorCount: person.sharedCreatorCount,
-          sharedEvents: person.sharedEvents,
-        };
-      });
+      const people = db.listPeopleYouMayKnow(user.id).map((person) => ({
+        id: person.id,
+        identityId: person.identityId ?? null,
+        name: person.name,
+        username: person.username,
+        photoUrl: person.photoUrl ?? null,
+        mutualFriends: person.mutualFriends,
+      }));
       sendJSON(res, 200, { people });
       return;
     }
@@ -3902,6 +4044,8 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
 
     const pairPreviewMatch = pathname.match(/^\/api\/pair\/([^/]+)\/preview$/);
     if (pairPreviewMatch) {
+      const viewer = requireSession(req);
+      requireVerifiedEmail(viewer);
       const hash = crypto.createHash('sha256')
         .update(decodeURIComponent(pairPreviewMatch[1]))
         .digest('hex');
@@ -3909,11 +4053,12 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
       if (!pairing) {
         throw new HttpError(404, 'That QR link was not found.');
       }
-      let viewerId = null;
-      try {
-        viewerId = requireSession(req).id;
-      } catch {
-        viewerId = null;
+      const booking = pairing.booking_id ? db.findBookingById(Number(pairing.booking_id)) : null;
+      const isParticipant = viewer.id === pairing.creator_user_id
+        || (Number.isSafeInteger(pairing.student_user_id) && viewer.id === pairing.student_user_id)
+        || (booking && viewer.id === booking.client_id);
+      if (!isParticipant) {
+        throw new HttpError(404, 'That QR link was not found.');
       }
       const status = pairing.revoked_at
         ? 'revoked'
@@ -3922,22 +4067,68 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
           : pairing.expires_at <= Date.now()
             ? 'expired'
             : 'waiting';
+      const creator = pairingCreatorSummary(pairing.creator_user_id);
+      const photoCount = Array.isArray(db.listPairedPosts(pairing.creator_user_id, 200))
+        ? db.listPairedPosts(pairing.creator_user_id, 200).length
+        : 0;
       sendJSON(res, 200, {
         status,
         pairingId: pairing.id,
         expiresAt: pairing.expires_at,
-        claimedByMe: viewerId !== null && pairing.student_user_id === viewerId,
-        creator: pairingCreatorSummary(pairing.creator_user_id),
+        claimedByMe: viewer.id === pairing.student_user_id,
+        creator: { businessName: creator.businessName, photoCount },
       });
+      return;
+    }
+
+    const pairDeleteMatch = pathname.match(/^\/api\/pair\/([0-9]+)\/delete$/);
+    if (pairDeleteMatch && req.method === 'POST') {
+      requireSameOriginMutation(req);
+      const user = requireSession(req);
+      requireVerifiedEmail(user);
+      const pairing = db.findPairingById(Number(pairDeleteMatch[1]));
+      if (!pairing) throw new HttpError(404, 'Not found');
+      const isCreator = user.id === pairing.creator_user_id;
+      const isStudent = Number.isSafeInteger(pairing.student_user_id) && user.id === pairing.student_user_id;
+      if (!isCreator && !isStudent) throw new HttpError(404, 'Not found');
+      const now = Date.now();
+      let changes = 0;
+      if (isCreator) {
+        changes = db.revokePairingForCreator(pairing.id, pairing.creator_user_id, now);
+      } else {
+        // Student deletes their copy: revoke access immediately.
+        changes = db.db.prepare(`
+          UPDATE pairing_tokens
+          SET revoked_at = ?
+          WHERE id = ? AND student_user_id = ? AND revoked_at IS NULL
+        `).run(now, pairing.id, user.id).changes;
+      }
+      if (changes === 1) {
+        logAuditEvent('pairing.deleted', user.id, { pairingId: pairing.id, creatorUserId: pairing.creator_user_id, studentUserId: pairing.student_user_id, by: isCreator ? 'creator' : 'student', at: now });
+      }
+      sendJSON(res, 200, { ok: true, revoked: changes === 1 });
       return;
     }
 
     const pairPhotosMatch = pathname.match(/^\/api\/pair\/([0-9]+)\/photos$/);
     if (pairPhotosMatch) {
       const user = requireSession(req);
+      requireVerifiedEmail(user);
       const pairing = db.findPairingById(Number(pairPhotosMatch[1]));
-      if (!pairing || pairing.revoked_at ||
-          pairing.student_user_id !== user.id) {
+      if (!pairing || pairing.revoked_at) {
+        throw new HttpError(404, 'Paired photos not found.');
+      }
+      const isParticipant = user.id === pairing.creator_user_id
+        || (Number.isSafeInteger(pairing.student_user_id) && user.id === pairing.student_user_id);
+      if (!isParticipant) {
+        throw new HttpError(404, 'Paired photos not found.');
+      }
+      if (pairing.student_user_id
+        && db.areUsersBlocked(pairing.creator_user_id, pairing.student_user_id)) {
+        throw new HttpError(404, 'Paired photos not found.');
+      }
+      if (db.isAccountSuspended(pairing.creator_user_id)
+        || (pairing.student_user_id && db.isAccountSuspended(pairing.student_user_id))) {
         throw new HttpError(404, 'Paired photos not found.');
       }
       const posts = db.listPairedPosts(pairing.creator_user_id, 50);
@@ -3962,13 +4153,16 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
         email: user.email || null,
         emailVerified: isEmailVerified(user),
         ...authMethods,
-        hidePeopleYouMayKnow: user.hidePeopleYouMayKnow === true,
-        suggestMe: user.suggestMe !== false,
+        hidePeopleYouMayKnow: user.hidePeopleYouMayKnow === true ||
+          user.hide_pymk === 1,
+        suggestMe: user.suggestMe === true || user.suggest_me === 1,
+        pymkPromptAnswered: user.pymkPromptAnswered === true ||
+          user.pymk_prompt_answered === 1,
         faceMatchOptIn: hasCurrentFaceMatchConsent(user.id),
         faceMatchConsentStale: faceMatchConsentState(user.id).stale,
         faceMatchConsentAt: db.getFaceMatchState(user.id)?.consentAt || null,
         faceMatchConsentVersion: db.getFaceMatchState(user.id)?.consentVersion || null,
-        faceMatchEnabled: faceMatchEnabled(),
+        faceMatchEnabled: faceMatchFeatureActive(),
         faceMatchScansPerDay: MAX_FACE_MATCH_SCANS_PER_DAY,
         faceMatchPhotosPerSearch: MAX_FACE_MATCH_PHOTOS_PER_SEARCH,
         messagePolicy: creator?.message_policy || 'everyone',
@@ -4558,9 +4752,21 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
       const requester = requireSession(req);
       const identityId = Number(identityPhotoMatch[1]);
       const identity = isValidId(identityId) ? db.findIdentityById(identityId) : null;
+      const target = identity?.identity_type === 'personal'
+        ? db.findById(identity.account_id)
+        : null;
+      const otherOptedInPersonalPhoto = target &&
+        target.id !== requester.id &&
+        target.suggest_me === 1 &&
+        target.role !== 'admin' &&
+        target.email_verified === 1 &&
+        Number.isSafeInteger(target.age_confirmed_at) &&
+        target.age_confirmed_at > 0 &&
+        !db.isAccountSuspended(target.id) &&
+        !db.areUsersBlocked(requester.id, target.id);
       if (!identity || identity.identity_type !== 'personal' ||
           db.isAccountSuspended(identity.account_id) ||
-          identity.account_id !== requester.id) {
+          (identity.account_id !== requester.id && !otherOptedInPersonalPhoto)) {
         throw new HttpError(404, 'Profile photo not found');
       }
       const photo = await readAvatarValue(identity.profile_photo, UPLOADS_DIR);
@@ -5076,6 +5282,24 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
     return;
   }
 
+  if (req.method === 'POST' && pathname === '/api/waitlist') {
+    const ip = requestIp(req);
+    if (!takeRateLimit(waitlistRequestTimes, ip, 10, RATE_WINDOW_MS)) {
+      throw new HttpError(429, 'Too many waitlist requests. Please try again later.');
+    }
+    const body = await readJSON(req);
+    const email = normalizeEmail(body.email);
+    if (!isValidEmail(email)) {
+      throw new HttpError(400, 'Enter a valid email address.');
+    }
+    const roleIntent = body.roleIntent === 'creator' ? 'creator' : 'student';
+    const campusTag = typeof body.campusTag === 'string' ? body.campusTag : '';
+    const referralCode = typeof body.referralCode === 'string' ? body.referralCode : '';
+    db.insertWaitlistEntry({ email, roleIntent, campusTag, referralCode });
+    sendJSON(res, 200, { ok: true, message: "You're on the waitlist. We'll email you when the next wave opens." });
+    return;
+  }
+
   if (req.method === 'POST' && pathname === '/register') {
     if (req.session) {
       throw new HttpError(409, 'Log out before creating another account.');
@@ -5104,6 +5328,7 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
     const password = body.password;
     const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
     const displayName = normalizeProfileDisplayName(body.displayName);
+    const inviteCode = typeof body.inviteCode === 'string' ? body.inviteCode.trim().toUpperCase() : '';
     if (!usernameCheck.ok) {
       throw new HttpError(400, usernameCheck.error);
     }
@@ -5122,8 +5347,17 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
     if (body.role !== undefined) {
       throw new HttpError(400, 'Choose your role after creating your account.');
     }
+    if (INVITE_GATE_ENABLED && !inviteCode) {
+      throw new HttpError(403, 'An invite code is required during this wave. Join the waitlist for the next drop.');
+    }
     if (db.findByUsername(username)) {
       throw new HttpError(409, 'That username is already taken.');
+    }
+    if (INVITE_GATE_ENABLED) {
+      const inviteResult = db.redeemInviteCode({ code: inviteCode, email });
+      if (!inviteResult.ok) {
+        throw new HttpError(inviteResult.status || 403, inviteResult.error || 'Invalid invite code.');
+      }
     }
 
     const passwordHash = await hashPassword(password);
@@ -6143,11 +6377,12 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
     return;
   }
 
-  if (req.method === 'POST' && pathname === '/match-photo' && !faceMatchEnabled()) {
-    throw new HttpError(503, FACE_MATCH_UNAVAILABLE_MESSAGE);
+  if (req.method === 'POST' && pathname === '/match-photo' && !faceMatchFeatureActive()) {
+    sendDisabledRoute(res);
+    return;
   }
 
-  if (req.method === 'POST') {
+  if (req.method === 'POST' || req.method === 'PATCH') {
     const user = requireSession(req);
     if (pathname === '/api/events') {
       requireSameOriginMutation(req);
@@ -6412,7 +6647,7 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
         faceMatchConsentStale: faceMatchConsentState(user.id).stale,
         faceMatchConsentAt: db.getFaceMatchState(user.id)?.consentAt || null,
         faceMatchConsentVersion: db.getFaceMatchState(user.id)?.consentVersion || null,
-        faceMatchEnabled: faceMatchEnabled(),
+        faceMatchEnabled: faceMatchFeatureActive(),
         faceMatchScansPerDay: MAX_FACE_MATCH_SCANS_PER_DAY,
         faceMatchPhotosPerSearch: MAX_FACE_MATCH_PHOTOS_PER_SEARCH,
         messagePolicy: db.findCreatorProfileByUserId(user.id)?.message_policy || 'everyone',
@@ -6819,19 +7054,37 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
 
     if (pathname === '/api/settings/pairing') {
       const creator = requireActiveCreator(req);
+      const body = await readJSON(req).catch(() => ({}));
+      const bookingId = Number(body.bookingId);
+      const booking = Number.isSafeInteger(bookingId) && bookingId > 0
+        ? db.findBookingById(bookingId)
+        : null;
+      if (!booking || booking.photographer_id !== creator.id) {
+        throw new HttpError(404, 'Booking not found.');
+      }
+      if (booking.status !== 'accepted') {
+        throw new HttpError(409, 'Only accepted bookings can be paired.');
+      }
+      const existing = db.findPairingByBookingId(booking.id);
+      if (existing?.claimed_at && !existing.revoked_at) {
+        throw new HttpError(409, 'This student is already connected.');
+      }
       const now = Date.now();
       const token = crypto.randomBytes(32).toString('base64url');
       const code = String(crypto.randomInt(100000, 1000000));
       const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
-      const expiresAt = now + 24 * 60 * 60 * 1000;
+      const expiresAt = now + PAIRING_TOKEN_EXPIRY_MS;
       const pairingId = db.createPairingToken({
         creatorUserId: creator.id,
+        studentUserId: booking.client_id,
+        bookingId: booking.id,
         tokenHash: hash(token),
         codeHash: hash(code),
         createdAt: now,
         expiresAt,
       });
-      sendJSON(res, 200, { ok: true, pairingId, token, code, expiresAt });
+      logAuditEvent('pairing.created', creator.id, { pairingId, bookingId: booking.id, creatorUserId: creator.id, studentUserId: booking.client_id, at: now });
+      sendJSON(res, 200, { ok: true, pairingId, token, code, expiresAt, bookingId: booking.id });
       return;
     }
 
@@ -6840,13 +7093,15 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
       const body = await readJSON(req);
       const now = Date.now();
       let changes = 0;
-      const pairingId = Number(body.pairingId);
+      let pairingId = Number(body.pairingId);
+      if (!(Number.isSafeInteger(pairingId) && pairingId > 0)) {
+        const active = db.findActivePairingForCreator(creator.id);
+        pairingId = active ? active.id : 0;
+      }
       if (Number.isSafeInteger(pairingId) && pairingId > 0) {
         changes = db.revokePairingForCreator(pairingId, creator.id, now);
-      } else {
-        const active = db.findActivePairingForCreator(creator.id);
-        if (active) {
-          changes = db.revokePairingForCreator(active.id, creator.id, now);
+        if (changes === 1) {
+          logAuditEvent('pairing.revoked', creator.id, { pairingId, creatorUserId: creator.id, at: now });
         }
       }
       sendJSON(res, 200, { ok: true, revoked: changes === 1 });
@@ -6854,11 +7109,15 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
     }
 
     if (pathname === '/api/pair/claim') {
+      requireSameOriginMutation(req);
+      const user = requireSession(req);
       requireVerifiedEmail(user);
       if (user.role === 'admin') {
         throw new HttpError(403, 'Admin accounts cannot pair with a creator.');
       }
-      if (!takeRateLimit(pairingClaimAttemptTimes, user.id, 10, 15 * 60 * 1000)) {
+      const ip = requestIp(req);
+      if (!takeRateLimit(pairingClaimAttemptTimes, user.id, 10, 15 * 60 * 1000)
+        || !takeRateLimit(pairingClaimAttemptIpTimes, ip || 'unknown-ip', 20, 15 * 60 * 1000)) {
         throw new HttpError(429, 'Too many pairing attempts. Try again later.');
       }
       const body = await readJSON(req);
@@ -6877,6 +7136,22 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
       if (!pairing) {
         throw new HttpError(404, 'That code or QR link was not found.');
       }
+      if (!Number.isSafeInteger(pairing.booking_id) || pairing.booking_id <= 0) {
+        throw new HttpError(403, 'This pairing must be linked to an accepted booking.');
+      }
+      const booking = db.findBookingById(pairing.booking_id);
+      if (!booking || booking.status !== 'accepted' || booking.photographer_id !== pairing.creator_user_id) {
+        throw new HttpError(403, 'This pairing is not available for claiming.');
+      }
+      if (booking.client_id !== user.id) {
+        throw new HttpError(403, 'Only the booked student can claim this pairing.');
+      }
+      if (db.isAccountSuspended(pairing.creator_user_id) || db.isAccountSuspended(user.id)) {
+        throw new HttpError(403, 'This pairing is not available.');
+      }
+      if (db.areUsersBlocked(pairing.creator_user_id, user.id)) {
+        throw new HttpError(403, 'This pairing is not available.');
+      }
       if (pairing.revoked_at) {
         throw new HttpError(400, 'This QR code was cancelled by the creator.');
       }
@@ -6893,7 +7168,7 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
         throw new HttpError(400, 'This QR code has already been used by another student.');
       }
       if (pairing.student_user_id && pairing.student_user_id !== user.id) {
-        throw new HttpError(400, 'This QR code is for a different student.');
+        throw new HttpError(403, 'This QR code is for a different student.');
       }
       if (pairing.expires_at <= Date.now()) {
         throw new HttpError(400, 'This code has expired. Ask the creator for a new QR code.');
@@ -6904,6 +7179,7 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
       if (db.claimPairing(pairing.id, user.id) !== 1) {
         throw new HttpError(409, 'This QR code was just used. Try again.');
       }
+      logAuditEvent('pairing.claimed', user.id, { pairingId: pairing.id, bookingId: pairing.booking_id, creatorUserId: pairing.creator_user_id, studentUserId: user.id, at: Date.now() });
       sendJSON(res, 200, {
         ok: true,
         alreadyClaimed: false,
@@ -6931,7 +7207,7 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
       const token = crypto.randomBytes(32).toString('base64url');
       const code = String(crypto.randomInt(100000, 1000000));
       const hash = (value) => crypto.createHash('sha256').update(value).digest('hex');
-      const expiresAt = now + 30 * 24 * 60 * 60 * 1000;
+      const expiresAt = now + PAIRING_TOKEN_EXPIRY_MS;
       const pairingId = db.createPairingToken({
         creatorUserId: creator.id,
         studentUserId: booking.client_id,
@@ -6941,21 +7217,96 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
         createdAt: now,
         expiresAt,
       });
-      sendJSON(res, 200, { ok: true, pairingId, token, code, expiresAt });
+      logAuditEvent('pairing.created', creator.id, { pairingId, bookingId: booking.id, creatorUserId: creator.id, studentUserId: booking.client_id, at: now });
+      sendJSON(res, 200, { ok: true, pairingId, token, code, expiresAt, bookingId: booking.id });
       return;
     }
 
     if (pathname === '/api/settings/people-you-may-know') {
+      requireSameOriginMutation(req);
       const body = await readJSON(req);
       const valid = (value) => value === undefined || typeof value === 'boolean';
-      if (!valid(body.hidePeopleYouMayKnow) || !valid(body.suggestMe) ||
-          (body.hidePeopleYouMayKnow === undefined && body.suggestMe === undefined)) {
+      const promptChoice = body.promptChoice ?? body.choice;
+      const hasToggle = body.hidePeopleYouMayKnow !== undefined ||
+        body.suggestMe !== undefined;
+      if (!valid(body.hidePeopleYouMayKnow) || !valid(body.suggestMe)) {
         throw new HttpError(400, 'Choose a People you may know setting to update.');
       }
-      db.updatePeopleYouMayKnowPrefs(user.id, {
-        hidePeopleYouMayKnow: body.hidePeopleYouMayKnow,
-        suggestMe: body.suggestMe,
+      if (promptChoice !== undefined) {
+        if (hasToggle || !['turn_on', 'not_now'].includes(promptChoice)) {
+          throw new HttpError(400, 'Choose whether to turn on People you may know.');
+        }
+        db.updatePeopleYouMayKnowPrefs(user.id, promptChoice === 'turn_on'
+          ? { hidePeopleYouMayKnow: false, suggestMe: true }
+          : { hidePeopleYouMayKnow: true, suggestMe: false });
+      } else {
+        if (!hasToggle) {
+          throw new HttpError(400, 'Choose a People you may know setting to update.');
+        }
+        db.updatePeopleYouMayKnowPrefs(user.id, {
+          hidePeopleYouMayKnow: body.hidePeopleYouMayKnow,
+          suggestMe: body.suggestMe,
+        });
+      }
+      const updated = db.findById(user.id);
+      sendJSON(res, 200, {
+        ok: true,
+        hidePeopleYouMayKnow: updated?.hide_pymk === 1,
+        suggestMe: updated?.suggest_me === 1,
+        pymkPromptAnswered: updated?.pymk_prompt_answered === 1,
       });
+      return;
+    }
+
+    if (pathname === '/api/suggestions/people/reroll') {
+      requireSameOriginMutation(req);
+      requireVerifiedEmail(user);
+      if (user.role === 'admin') {
+        throw new HttpError(403, 'Admin accounts cannot use People you may know.');
+      }
+      throwIfActionRateLimited(
+        takeActionRateLimit(req, user.id, 'pymk', { perMinute: 30 }),
+        'Too many People you may know requests. Please wait a moment and try again.',
+      );
+      if (user.hidePeopleYouMayKnow === true) {
+        throw new HttpError(409, 'Turn on People you may know before re-rolling.');
+      }
+      const result = db.rerollPeopleYouMayKnow(user.id);
+      if (!result.allowed) {
+        throw new HttpError(429, 'You can re-roll People you may know once per day.');
+      }
+      sendJSON(res, 200, {
+        people: result.people.map((person) => ({
+          id: person.id,
+          identityId: person.identityId ?? null,
+          name: person.name,
+          username: person.username,
+          photoUrl: person.photoUrl ?? null,
+          mutualFriends: person.mutualFriends,
+        })),
+      });
+      return;
+    }
+
+    if (pathname === '/api/suggestions/people/not-interested') {
+      requireSameOriginMutation(req);
+      requireVerifiedEmail(user);
+      if (user.role === 'admin') {
+        throw new HttpError(403, 'Admin accounts cannot use People you may know.');
+      }
+      throwIfActionRateLimited(
+        takeActionRateLimit(req, user.id, 'pymk', { perMinute: 30 }),
+        'Too many People you may know requests. Please wait a moment and try again.',
+      );
+      const body = await readJSON(req);
+      const candidateUserId = Number(body.userId ?? body.candidateId ?? body.id);
+      if (!isValidId(candidateUserId) || candidateUserId === user.id) {
+        throw new HttpError(400, 'Choose a valid suggestion.');
+      }
+      if (!db.findById(candidateUserId)) {
+        throw new HttpError(404, 'That person could not be found.');
+      }
+      db.hidePymkCandidateForViewer(user.id, candidateUserId);
       sendJSON(res, 200, { ok: true });
       return;
     }
@@ -7364,6 +7715,10 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
     }
 
     if (pathname === '/save-face') {
+      if (!faceMatchFeatureActive()) {
+        sendDisabledRoute(res);
+        return;
+      }
       requireSameOriginMutation(req);
       const client = requirePersonalIdentity(req);
       const consentState = faceMatchConsentState(client.id);
@@ -7385,6 +7740,26 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
       const referenceImage = await normalizeReferenceImage(
         body.referenceImage === undefined ? body.faceId : body.referenceImage
       );
+      // Check for exactly one face at save time (not on every scan).
+      const referenceImageJpeg = decodeReferenceImage(referenceImage);
+      const faceModel = geminiModel({
+        generationConfig: { responseMimeType: 'application/json' },
+      });
+      let faceCountGenerated;
+      try {
+        faceCountGenerated = await faceModel.generateContent([
+          {
+            text: 'Count the faces in the following image. Return only JSON in the form {"faceCount":<number>}.',
+          },
+          { inlineData: { mimeType: 'image/jpeg', data: referenceImageJpeg.toString('base64') } },
+        ]);
+      } catch (error) {
+        console.error('[SAVE-FACE] Face check failed:', error instanceof Error ? error.name : 'Unknown error');
+        throw new HttpError(502, 'Face check failed. Please try again later.');
+      }
+      if (parseFaceCount(faceCountGenerated.response.text()) !== 1) {
+        throw new HttpError(400, 'Use a selfie that shows exactly one face.');
+      }
       storeFaceReference(client.id, referenceImage);
       sendJSON(res, 200, {
         ok: true,
@@ -7539,8 +7914,9 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
     }
 
     if (pathname === '/match-photo') {
-      if (!faceMatchEnabled()) {
-        throw new HttpError(503, FACE_MATCH_UNAVAILABLE_MESSAGE);
+      if (!faceMatchFeatureActive()) {
+        sendDisabledRoute(res);
+        return;
       }
       requireSameOriginMutation(req);
       const personal = requirePersonalIdentity(req);
@@ -7583,15 +7959,12 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
       const billingBlock = geminiBillingBlock();
       if (billingBlock) throw new HttpError(503, billingBlock);
 
-      let referenceImageData = body.referenceImage === undefined ? body.selfie : body.referenceImage;
-      if (body.useSavedReference === true) {
-        if (body.referenceImage !== undefined || body.selfie !== undefined) {
-          throw new HttpError(400, 'Choose either a saved reference image or a new image');
-        }
-        referenceImageData = db.getReferenceImage(clientId);
-        if (!referenceImageData) {
-          throw new HttpError(400, 'Save a reference image before using it for photo matching');
-        }
+      if (body.referenceImage !== undefined || body.selfie !== undefined) {
+        throw new HttpError(400, 'New images are not accepted. Save a reference image via /save-face first.');
+      }
+      const referenceImageData = db.getReferenceImage(clientId);
+      if (!referenceImageData) {
+        throw new HttpError(400, 'Save a reference image before using it for photo matching.');
       }
       const referenceImage = decodeReferenceImage(referenceImageData);
       let referenceImageJpeg;
@@ -7644,20 +8017,6 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
       } catch (error) {
         console.error('[MATCH] Face check failed:', error instanceof Error ? error.name : 'Unknown error');
         throw new HttpError(502, 'Gemini photo matching failed. Please try again later.');
-      }
-      if (parseFaceCount(faceCountGenerated.response.text()) !== 1) {
-        releaseDailyScanSlot();
-        throw new HttpError(400, 'Use a selfie that shows exactly one face.');
-      }
-
-      if (body.useSavedReference !== true) {
-        const normalizedReference = `data:image/jpeg;base64,${referenceImageJpeg.toString('base64')}`;
-        try {
-          storeFaceReference(clientId, normalizedReference, now);
-        } catch (storeError) {
-          releaseDailyScanSlot();
-          throw storeError;
-        }
       }
       const matches = [];
       for (let index = 0; index < photographerPhotos.length; index += 4) {
@@ -7870,6 +8229,14 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
       }
       db.updateBookingStatus(bookingId, photographer.id, body.status);
       const updated = db.findBookingById(bookingId);
+      // Free launch: create the booking pairing on acceptance so QR/connect works without payment.
+      if (body.status === 'accepted' && !paymentsEnabled() && !db.findPairingByBookingId(bookingId)) {
+        try {
+          createBookingPairing(updated || booking);
+        } catch (pairingError) {
+          console.error('[BOOKINGS] Could not create free pairing token:', pairingError);
+        }
+      }
       const photographerUser = db.findById(photographer.id);
       const photographerName = photographerUser?.spot || photographerUser?.username || 'Photographer';
       if (clientUser) {
@@ -7916,6 +8283,41 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
       sendJSON(res, 200, {
         ok: true,
         booking: publicBooking(db.findBookingById(bookingId)),
+      });
+      return;
+    }
+
+    const editMessageMatch = pathname.match(/^\/messages\/([0-9]+)\/edit$/);
+    if (editMessageMatch) {
+      if (req.method !== 'PATCH') {
+        sendJSON(res, 404, { ok: false, error: 'Not found' });
+        return;
+      }
+      const user = requireMemberIdentity(req);
+      const messageId = Number(editMessageMatch[1]);
+      if (!isValidId(messageId)) {
+        throw new HttpError(400, 'Invalid message id.');
+      }
+      const message = db.findMessageById(messageId);
+      if (!message) {
+        throw new HttpError(404, 'Message not found.');
+      }
+      if (message.fromIdentityId !== user.activeIdentityId) {
+        throw new HttpError(403, 'Only the sender can edit this message.');
+      }
+      if (Date.now() - Number(message.time) > 15 * 60 * 1000) {
+        throw new HttpError(409, 'Messages can only be edited within 15 minutes.');
+      }
+      const body = await readJSON(req);
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text || text.length > 1000) {
+        throw new HttpError(400, 'Message must be between 1 and 1000 characters');
+      }
+      const updated = db.updateMessageText(messageId, text);
+      broadcastChatMessage(updated);
+      sendJSON(res, 200, {
+        ok: true,
+        message: publicMessage(updated),
       });
       return;
     }
@@ -7981,6 +8383,28 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
         }
         imageUrl = `/uploads/${imageMatch[1]}`;
       }
+      let replyToId = null;
+      if (body.replyToId !== undefined && body.replyToId !== null) {
+        const requestedReplyToId = Number(body.replyToId);
+        if (!Number.isSafeInteger(requestedReplyToId) || requestedReplyToId <= 0) {
+          throw new HttpError(400, 'A valid reply target is required.');
+        }
+        const replyTarget = db.findMessageById(requestedReplyToId);
+        if (!replyTarget) {
+          throw new HttpError(404, 'The quoted message was not found.');
+        }
+        const senderIdentityId = senderSessionUser.activeIdentityId;
+        const replyInConversation = (
+          (replyTarget.fromIdentityId === senderIdentityId &&
+            replyTarget.toIdentityId === toIdentityId) ||
+          (replyTarget.fromIdentityId === toIdentityId &&
+            replyTarget.toIdentityId === senderIdentityId)
+        );
+        if (!replyInConversation) {
+          throw new HttpError(400, 'The quoted message must be in this conversation.');
+        }
+        replyToId = requestedReplyToId;
+      }
       const message = db.insertMessage({
         fromId,
         fromIdentityId: senderSessionUser.activeIdentityId,
@@ -7992,8 +8416,10 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
           recipientIdentity.username || recipient.username,
         text: text || (imageUrl ? '📷 Photo' : ''),
         ...(imageUrl ? { imageUrl } : {}),
+        replyToId: replyToId,
         time: Date.now(),
       });
+      broadcastChatMessage(message);
       sendJSON(res, 201, {
         ok: true,
         message: publicMessage(message),
@@ -8032,6 +8458,13 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
   }
 
   // --- Creator Drive routes ---
+  if (pathname === '/api/drive' || pathname.startsWith('/api/drive/')) {
+    if (!driveEnabled()) {
+      sendDisabledRoute(res);
+      return;
+    }
+  }
+
   if (req.method === 'POST' && pathname === '/api/drive/upload') {
     requireSameOriginMutation(req);
     const user = requireSession(req);
@@ -8131,18 +8564,20 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
     const body = await readJSON(req);
     const itemId = Number(body.itemId);
     if (!Number.isFinite(itemId)) throw new HttpError(400, 'itemId is required.');
-    // Paid unlocks stay accessible even while paywallUnlocksEnabled is off;
-    // unpaid requests fall through to requireFeatureEnabled (503) / 402.
-    const hasEntitlement = !!requireEntitlement(user.id, 'matched_photo', itemId, 0);
-    if (hasEntitlement) {
-      const item = db.db.prepare('SELECT id, file_name, owner_id FROM creator_drive_items WHERE id = ?').get(itemId);
-      if (!item) throw new HttpError(404, 'Photo not found.');
-      sendJSON(res, 200, { ok: true, file_name: item.file_name, locked: false, preview_url: `/uploads/${item.file_name}` });
+    if (!driveEnabled()) {
+      sendJSON(res, 404, { ok: false, error: 'Not found' });
       return;
     }
-    requireFeatureEnabled('paywallUnlocksEnabled');
-    const item = db.db ? db.db.prepare('SELECT id, file_name, owner_id FROM creator_drive_items WHERE id = ?').get(itemId) : null;
-    sendJSON(res, 402, { ok: false, locked: true, preview_url: item ? `/uploads/locked/${item.file_name}` : null, error: 'Payment required.' });
+    const item = db.db.prepare('SELECT id, file_name, owner_id FROM creator_drive_items WHERE id = ?').get(itemId);
+    if (!item) throw new HttpError(404, 'Photo not found.');
+    const booking = db.findAcceptedBookingByClientAndPhotographer(user.id, item.owner_id);
+    const pairing = db.findPairingByBookingId(booking ? booking.id : 0);
+    const hasVerifiedMatch = !!(booking && booking.status === 'accepted') || !!(pairing && pairing.student_user_id === user.id && pairing.claimed_at);
+    if (!hasVerifiedMatch) {
+      sendJSON(res, 404, { ok: false, error: 'Not found' });
+      return;
+    }
+    sendJSON(res, 200, { ok: true, file_name: item.file_name, locked: false, preview_url: `/uploads/${item.file_name}` });
     return;
   }
 
@@ -8152,21 +8587,28 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
     const body = await readJSON(req);
     const shootId = Number(body.shootId);
     if (!Number.isFinite(shootId)) throw new HttpError(400, 'shootId is required.');
-    // Paid unlocks stay accessible even while paywallUnlocksEnabled is off;
-    // unpaid requests fall through to requireFeatureEnabled (503) / 402.
-    const hasEntitlement = !!requireEntitlement(user.id, 'shoot', shootId, 0);
-    if (hasEntitlement) {
-      const items = db.db.prepare('SELECT id, file_name FROM creator_drive_items WHERE owner_id = ? ORDER BY id ASC').all(shootId);
-      sendJSON(res, 200, { ok: true, shoot_id: shootId, locked: false, items: items.map((it) => ({ ...it, preview_url: `/uploads/${it.file_name}` })) });
+    if (!driveEnabled()) {
+      sendJSON(res, 404, { ok: false, error: 'Not found' });
       return;
     }
-    requireFeatureEnabled('paywallUnlocksEnabled');
-    const items = db.db ? db.db.prepare('SELECT id, file_name FROM creator_drive_items WHERE owner_id = ? ORDER BY id ASC').all(shootId) : [];
-    sendJSON(res, 402, { ok: false, locked: true, shoot_id: shootId, items: items.map((it) => ({ id: it.id, preview_url: `/uploads/locked/${it.file_name}`, locked: true })), error: 'Payment required.' });
+    const items = db.db.prepare('SELECT id, file_name FROM creator_drive_items WHERE owner_id = ? ORDER BY id ASC').all(shootId);
+    if (items.length === 0) throw new HttpError(404, 'Shoot not found.');
+    const booking = db.findAcceptedBookingByClientAndPhotographer(user.id, shootId);
+    const pairing = db.findPairingByBookingId(booking ? booking.id : 0);
+    const hasVerifiedMatch = !!(booking && booking.status === 'accepted') || !!(pairing && pairing.student_user_id === user.id && pairing.claimed_at);
+    if (!hasVerifiedMatch) {
+      sendJSON(res, 404, { ok: false, error: 'Not found' });
+      return;
+    }
+    sendJSON(res, 200, { ok: true, shoot_id: shootId, locked: false, items: items.map((it) => ({ ...it, preview_url: `/uploads/${it.file_name}` })) });
     return;
   }
 
   if (req.method === 'POST' && pathname === '/api/receipts') {
+    if (!paymentsEnabled()) {
+      sendDisabledRoute(res);
+      return;
+    }
     requireSameOriginMutation(req);
     const user = requireSession(req);
     const body = await readJSON(req);
@@ -8195,6 +8637,10 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
   }
 
   if (req.method === 'GET' && pathname === '/api/receipts') {
+    if (!paymentsEnabled()) {
+      sendDisabledRoute(res);
+      return;
+    }
     const user = requireSession(req);
     const receipts = db.listReceiptsForUser(user.id);
     sendJSON(res, 200, { receipts });
@@ -8203,6 +8649,10 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
 
   const receiptDetailMatch = pathname.match(/^\/api\/receipts\/([^/]+)$/);
   if (req.method === 'GET' && receiptDetailMatch) {
+    if (!paymentsEnabled()) {
+      sendDisabledRoute(res);
+      return;
+    }
     const user = requireSession(req);
     const receipt = db.findReceiptByReferenceId(receiptDetailMatch[1]);
     if (!receipt || Number(receipt.user_id) !== Number(user.id)) {
@@ -8213,6 +8663,10 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
   }
 
   if (req.method === 'GET' && pathname === '/api/creator/ledger') {
+    if (!paymentsEnabled()) {
+      sendDisabledRoute(res);
+      return;
+    }
     const user = requireSession(req);
     let entries = [];
     if (db.db && typeof db.db.prepare === 'function') {
@@ -8223,26 +8677,26 @@ if (req.method === 'POST' && pathname === '/api/booking/cancel') {
   }
 
   if (req.method === 'POST' && pathname === '/api/face-match/scan') {
+    if (!faceMatchFeatureActive()) {
+      sendDisabledRoute(res);
+      return;
+    }
     requireSameOriginMutation(req);
     const user = requirePersonalIdentity(req);
-    requireFeatureEnabled('faceMatchEnabled');
     const body = await readJSON(req, 10 * 1024 * 1024);
     const consents = typeof db.listFaceMatchConsents === 'function' ? db.listFaceMatchConsents(user.id) : [];
     const hasActiveConsent = consents.some((c) => c && c.consent_version === 'v1' && !c.revoked_at);
     if (!hasActiveConsent) {
       throw new HttpError(403, 'FACE_MATCH_CONSENT_REQUIRED');
     }
-    const referenceInput = body?.image || body?.referenceImage || body?.selfie;
-    if (!referenceInput || typeof referenceInput !== 'string') {
-      throw new HttpError(400, 'Provide a photo to scan.');
+    if (body?.image || body?.referenceImage || body?.selfie) {
+      throw new HttpError(400, 'New images are not accepted. Save a reference image via /save-face first.');
     }
-    if (!process.env.GEMINI_API_KEY) {
-      throw new HttpError(503, 'FACE_MATCH_UNAVAILABLE');
+    const referenceImageData = db.getReferenceImage(user.id);
+    if (!referenceImageData) {
+      throw new HttpError(400, 'Save a reference image before using it for photo matching.');
     }
-    const billingBlock = geminiBillingBlock();
-    if (billingBlock) throw new HttpError(503, billingBlock);
-
-    const referenceImage = decodeReferenceImage(referenceInput);
+    const referenceImage = decodeReferenceImage(referenceImageData);
     let referenceJpeg;
     try {
       referenceJpeg = await sharp(referenceImage, { limitInputPixels: 40000000 })

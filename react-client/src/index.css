@@ -10,18 +10,29 @@
   color-scheme: dark;
   font-family: 'DM Sans', 'Montserrat', Inter, system-ui, sans-serif;
   --uni-display-font: 'Plus Jakarta Sans', 'Unbounded', 'Montserrat', system-ui, sans-serif;
-  --uni-background: #0e0e10;
-  --uni-surface: #171719;
-  --uni-surface-raised: #202023;
-  --uni-border: rgba(255, 255, 255, 0.14);
-  --uni-border-strong: rgba(255, 255, 255, 0.28);
-  --uni-fill: rgba(255, 255, 255, 0.08);
-  --uni-accent-text: #ffb36b;
+  /* Warm Obsidian neutrals — tinted slightly warm so they sit under Burnt Ember */
+  --uni-background: #0b0807;
+  --uni-surface: #151110;
+  --uni-surface-raised: #1f1a17;
+  --uni-border: rgba(255, 240, 228, 0.13);
+  --uni-border-strong: rgba(255, 240, 228, 0.27);
+  --uni-fill: rgba(255, 240, 228, 0.075);
+  --uni-grid-line: rgba(255, 240, 228, 0.035);
+  --uni-text: #f7f1ec;
+  --uni-muted: #a89f97;
+  /* Burnt Ember scale — shared with the approved Start & Onboarding preview */
+  --uni-accent: #e66300;          /* Burnt Ember: primary fills, active states */
+  --uni-accent-bright: #ff7b1a;   /* highlight: hover, focus rings, likes */
+  --uni-accent-soft: #ffb27a;     /* accent copy on dark surfaces */
+  --uni-accent-pale: #ffd0b0;     /* subtle warm copy */
+  --uni-accent-deep: #8c3b07;     /* hard shadows, pressed, deep borders */
+  --uni-accent-dark: #2b1204;     /* warm deep surface tint */
+  --uni-accent-ink: #1a0c04;      /* espresso ink on ember fills */
+  --uni-accent-tint: rgba(230, 99, 0, 0.14);
+  --uni-accent-glow: rgba(230, 99, 0, 0.35);
+  --uni-accent-ring: rgba(255, 123, 26, 0.45);
+  --uni-accent-text: #ffb27a;
   --uni-danger-text: #f87171;
-  --uni-grid-line: rgba(255, 255, 255, 0.035);
-  --uni-text: #f5f5f5;
-  --uni-muted: #a1a1aa;
-  --uni-accent: #ff6b00;
   --uni-space-1: 4px;
   --uni-space-2: 8px;
   --uni-space-3: 12px;
@@ -36,7 +47,7 @@
   --uni-text-heading: 18px;
   color: var(--uni-text);
   background: var(--uni-background);
-  --uni-card-background: #171719;
+  --uni-card-background: #151110;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
@@ -53,19 +64,19 @@
 
 :root[data-theme='light'] {
   color-scheme: light;
-  --uni-background: #f3f3f4;
-  --uni-surface: #ffffff;
-  --uni-surface-raised: #ececee;
-  --uni-border: rgba(23, 23, 25, 0.12);
-  --uni-border-strong: rgba(23, 23, 25, 0.24);
-  --uni-fill: rgba(23, 23, 25, 0.06);
-  --uni-accent-text: #c2410c;
+  --uni-background: #f7f2ed;
+  --uni-surface: #fffdfb;
+  --uni-surface-raised: #f0e9e2;
+  --uni-border: rgba(43, 24, 12, 0.12);
+  --uni-border-strong: rgba(43, 24, 12, 0.24);
+  --uni-fill: rgba(43, 24, 12, 0.055);
+  --uni-accent-text: #b84d00;
   --uni-danger-text: #b91c1c;
-  --uni-grid-line: rgba(23, 23, 25, 0.055);
-  --uni-text: #171719;
-  --uni-muted: #52525b;
-  --uni-accent: #ff6b00;
-  --uni-card-background: #ffffff;
+  --uni-grid-line: rgba(43, 24, 12, 0.055);
+  --uni-text: #1c1410;
+  --uni-muted: #6b5c52;
+  --uni-accent: #e66300;
+  --uni-card-background: #fffdfb;
 }
 
 * { box-sizing: border-box; }
@@ -81,7 +92,7 @@ body {
   min-height: 100svh;
   overflow-x: hidden;
   background:
-    radial-gradient(circle at 50% 108%, rgba(255, 107, 0, 0.36) 0%, transparent 62%),
+    radial-gradient(circle at 50% 108%, rgba(230, 99, 0, 0.32) 0%, transparent 62%),
     var(--uni-background);
 }
 
@@ -104,7 +115,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
   overflow: hidden;
   color: var(--uni-text);
   background:
-    radial-gradient(circle at 50% 108%, rgba(255, 107, 0, 0.36) 0%, transparent 62%),
+    radial-gradient(circle at 50% 108%, rgba(230, 99, 0, 0.32) 0%, transparent 62%),
     var(--uni-background);
 }
 
@@ -160,18 +171,18 @@ button, a { -webkit-tap-highlight-color: transparent; }
   border: 0;
   border-radius: 999px;
   background: var(--uni-accent);
-  color: #111;
+  color: #1a0c04;
   font-size: clamp(18px, 5vw, 24px);
   font-weight: 900;
   letter-spacing: -0.02em;
   cursor: pointer;
-  box-shadow: 0 8px 24px rgba(255, 107, 0, 0.35);
-  transition: transform 120ms ease;
+  box-shadow: 0 8px 24px rgba(230, 99, 0, 0.35);
+  transition: transform 120ms ease, filter 120ms ease;
 }
 
 .pill-button:disabled {
-  background: #d1d1d1;
-  color: #3f3f46;
+  background: #d8cfc8;
+  color: #4c4039;
   cursor: not-allowed;
   opacity: 1;
 }
@@ -206,7 +217,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
   width: min(100%, 340px);
   height: 100%;
   object-fit: contain;
-  filter: drop-shadow(0 10px 28px rgba(255, 106, 0, 0.16));
+  filter: drop-shadow(0 10px 28px rgba(230, 99, 0, 0.16));
 }
 
 .uni-splash__message {
@@ -223,7 +234,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
     max(24px, env(safe-area-inset-left));
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   background:
-    radial-gradient(circle at 50% 108%, rgba(255, 107, 0, 0.36) 0%, transparent 62%),
+    radial-gradient(circle at 50% 108%, rgba(230, 99, 0, 0.36) 0%, transparent 62%),
     var(--uni-background);
   color: var(--uni-text);
   text-align: center;
@@ -261,6 +272,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
   -webkit-overflow-scrolling: touch;
 }
 
+/* ── Auth screen entrance animation (safe: visible by default) ── */
 .uni-auth__card {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto auto;
@@ -270,6 +282,33 @@ button, a { -webkit-tap-highlight-color: transparent; }
   min-height: min(780px, calc(100svh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px));
   padding: 24px clamp(18px, 6vw, 28px) calc(32px + env(safe-area-inset-bottom));
   background: var(--uni-card-background);
+  animation: uniAuthEntrance 380ms ease-out backwards;
+}
+
+@keyframes uniAuthEntrance {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.98);
+  }
+}
+
+/* Form elements stagger entrance — visible by default, only animate in */
+.uni-auth__form > * {
+  animation: uniAuthItem 240ms ease-out backwards;
+}
+
+.uni-auth__form > *:nth-child(1) { animation-delay: 0ms; }
+.uni-auth__form > *:nth-child(2) { animation-delay: 60ms; }
+.uni-auth__form > *:nth-child(3) { animation-delay: 120ms; }
+.uni-auth__form > *:nth-child(4) { animation-delay: 180ms; }
+.uni-auth__form > *:nth-child(5) { animation-delay: 240ms; }
+.uni-auth__form > *:nth-child(6) { animation-delay: 300ms; }
+
+@keyframes uniAuthItem {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
 }
 
 .uni-auth:not(.uni-register) .uni-auth__card {
@@ -523,19 +562,19 @@ button, a { -webkit-tap-highlight-color: transparent; }
   margin: 0;
   border: 2px solid var(--uni-muted);
   border-radius: 4px;
-  background: #fff;
+  background: #fffdfb;
   cursor: pointer;
 }
 
 .uni-auth__remember input[type='checkbox']:checked {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 8 3.2 3.2 6.8-7' fill='none' stroke='%23ff6a00' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 8 3.2 3.2 6.8-7' fill='none' stroke='%23e66300' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-position: center;
   background-repeat: no-repeat;
   background-size: 16px;
 }
 
 .uni-auth__remember input[type='checkbox']:focus-visible {
-  outline: 3px solid #ff6a00;
+  outline: 3px solid #e66300;
   outline-offset: 3px;
   box-shadow: 0 0 0 1px #fff;
 }
@@ -574,7 +613,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .uni-auth__notice {
   min-height: 18px;
   margin: 0;
-  color: #ffd2ad;
+  color: var(--uni-accent-text);
   font-size: 12px;
   text-align: center;
 }
@@ -636,10 +675,10 @@ button, a { -webkit-tap-highlight-color: transparent; }
   justify-content: center;
   gap: 12px;
   padding: 10px 16px;
-  border: 1px solid #d6d6d6;
+  border: 1px solid #e2d6cc;
   border-radius: 999px;
-  background: #fff;
-  color: #171717;
+  background: #fffdfb;
+  color: #1c1512;
   font: inherit;
   font-size: 15px;
   font-weight: 700;
@@ -728,7 +767,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
     calc(12px + env(safe-area-inset-top))
     calc(16px + env(safe-area-inset-bottom));
   background:
-    radial-gradient(circle at 50% 108%, rgba(255, 107, 0, 0.36) 0%, transparent 62%),
+    radial-gradient(circle at 50% 108%, rgba(230, 99, 0, 0.36) 0%, transparent 62%),
     var(--uni-background);
 }
 
@@ -813,12 +852,24 @@ button, a { -webkit-tap-highlight-color: transparent; }
   min-height: 44px;
 }
 
+/* Optical alignment: nudge the first text line so it centres on the
+   24px checkbox (margin-top: 1px). line-height is 16.8px, so ~3px
+   puts the text centre within 1px of the checkbox centre. Applies
+   identically to both checkboxes, single-line or wrapped. */
+.uni-register__age-confirmation > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-top: 3px;
+}
+
+/* Links must stay inline with the surrounding text. inline-flex +
+   min-height: 44px inflated the line box and pushed "and" / ".}"
+   below the baseline, misaligning this label vs the age checkbox.
+   The label itself keeps the 44px tap target. */
 .uni-register__age-confirmation a {
-  display: inline-flex;
-  min-height: 44px;
-  align-items: center;
-  padding-inline: 4px;
-  color: #ffd2ad;
+  display: inline;
+  padding-inline: 2px;
+  color: var(--uni-accent-text);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -831,15 +882,15 @@ button, a { -webkit-tap-highlight-color: transparent; }
   min-width: 24px;
   height: 24px;
   margin: 1px 0 0;
-  border: 2px solid #a1a1aa;
+  border: 2px solid #a89f97;
   border-radius: 5px;
   background-color: transparent;
   cursor: pointer;
 }
 
 .uni-register__age-confirmation input:checked {
-  border-color: #ff6a00;
-  background-color: #ff6a00;
+  border-color: #e66300;
+  background-color: #e66300;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3 8 3.2 3.2 6.8-7' fill='none' stroke='%23111' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-position: center;
   background-repeat: no-repeat;
@@ -847,7 +898,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 }
 
 .uni-register__age-confirmation input:focus-visible {
-  outline: 3px solid #ff6a00;
+  outline: 3px solid #e66300;
   outline-offset: 3px;
 }
 
@@ -912,7 +963,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 }
 
 .uni-register__suggestion-button:focus-visible {
-  outline: 3px solid #ff6a00;
+  outline: 3px solid #e66300;
   outline-offset: 2px;
 }
 
@@ -922,6 +973,50 @@ button, a { -webkit-tap-highlight-color: transparent; }
 }
 
 .uni-register__password .uni-input { padding-right: 76px; }
+
+.password-meter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: -4px;
+}
+
+.password-meter .meter-fill {
+  flex: 1 1 auto;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--uni-border);
+  position: relative;
+  overflow: hidden;
+}
+
+.password-meter .meter-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  transition: width 160ms ease, background-color 160ms ease;
+}
+
+.password-meter .meter-fill.weak::after { width: 25%; background: #ef4444; }
+.password-meter .meter-fill.fair::after { width: 50%; background: #f59e0b; }
+.password-meter .meter-fill.strong::after { width: 75%; background: #22c55e; }
+.password-meter .meter-fill.unbreakable::after { width: 100%; background: #16a34a; }
+
+.password-meter .meter-label {
+  flex: 0 0 auto;
+  color: var(--uni-muted);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-transform: capitalize;
+}
+
+.password-meter .meter-fill.weak + .meter-label { color: #ef4444; }
+.password-meter .meter-fill.fair + .meter-label { color: #f59e0b; }
+.password-meter .meter-fill.strong + .meter-label { color: #22c55e; }
+.password-meter .meter-fill.unbreakable + .meter-label { color: #16a34a; }
+
 .uni-register__form input { scroll-margin-block: 16px; }
 
 .uni-register__form > .pill-button {
@@ -1021,7 +1116,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .uni-role__choice.is-selected {
   border-color: var(--uni-accent);
   background: var(--uni-surface);
-  box-shadow: 0 0 0 3px rgba(255, 106, 0, 0.26), 0 10px 30px rgba(255, 106, 0, 0.18);
+  box-shadow: 0 0 0 3px rgba(230, 99, 0, 0.26), 0 10px 30px rgba(230, 99, 0, 0.18);
 }
 
 .uni-role__choice input {
@@ -1059,11 +1154,11 @@ button, a { -webkit-tap-highlight-color: transparent; }
 }
 
 .uni-role__choice:nth-of-type(1) .uni-role__art::before {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath fill='%23ff6a00' stroke='%231a0b04' stroke-width='2' stroke-linejoin='round' d='M4 23 32 9l28 14-28 14L4 23zm8 8v13c0 3 9 9 20 9s20-6 20-9V31L32 42 12 31z'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath fill='%23e66300' stroke='%231a0b04' stroke-width='2' stroke-linejoin='round' d='M4 23 32 9l28 14-28 14L4 23zm8 8v13c0 3 9 9 20 9s20-6 20-9V31L32 42 12 31z'/%3E%3C/svg%3E");
 }
 
 .uni-role__choice:nth-of-type(2) .uni-role__art::before {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath fill='%23ff6a00' stroke='%231a0b04' stroke-width='2' stroke-linejoin='round' d='M10 19h11l5-7h13l5 7h10a6 6 0 0 1 6 6v26a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6V25a6 6 0 0 1 6-6z'/%3E%3Ccircle cx='32' cy='38' r='12' fill='%23fff'/%3E%3Ccircle cx='32' cy='38' r='7' fill='%231a0b04'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath fill='%23e66300' stroke='%231a0b04' stroke-width='2' stroke-linejoin='round' d='M10 19h11l5-7h13l5 7h10a6 6 0 0 1 6 6v26a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6V25a6 6 0 0 1 6-6z'/%3E%3Ccircle cx='32' cy='38' r='12' fill='%23fff'/%3E%3Ccircle cx='32' cy='38' r='7' fill='%231a0b04'/%3E%3C/svg%3E");
 }
 
 .uni-role__label {
@@ -1094,7 +1189,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
   place-items: center;
   border-radius: 50%;
   background: var(--uni-accent);
-  color: #111;
+  color: #1a0c04;
   font-size: 16px;
   font-weight: 900;
 }
@@ -1117,7 +1212,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
 }
 
 .uni-role__form > .pill-button:disabled::after {
-  color: #555;
+  color: inherit;
   content: 'Pick one to continue';
   font-family: 'Montserrat', Inter, system-ui, sans-serif;
   font-size: 12px;
@@ -1207,7 +1302,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
   margin: 0;
   padding: 4px 8px;
   border-radius: 8px;
-  background: #fff;
+  background: #fffdfb;
   color: #7a1b1b;
   font-size: 13px;
 }
@@ -1217,7 +1312,7 @@ button, a { -webkit-tap-highlight-color: transparent; }
   min-height: 52px;
   margin-top: 8px;
   background: var(--uni-accent);
-  color: #111;
+  color: #1a0c04;
   font-size: 16px;
 }
 
@@ -1235,20 +1330,24 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .pill-button:active:not(:disabled) {
   transform: scale(0.95);
   filter: brightness(0.9);
+  transition: transform 120ms ease, filter 120ms ease;
 }
 
 .uni-role__choice:active {
   transform: scale(0.95);
+  transition: transform 120ms ease;
 }
 
 .uni-auth__password-toggle:active:not(:disabled) {
   transform: translateY(-50%) scale(0.95);
   filter: brightness(0.9);
+  transition: transform 120ms ease, filter 120ms ease;
 }
 
 .uni-auth__remember:active {
   transform: scale(0.95);
   filter: brightness(0.9);
+  transition: transform 120ms ease, filter 120ms ease;
 }
 
 .uni-auth__register:active,
@@ -1290,25 +1389,35 @@ button, a { -webkit-tap-highlight-color: transparent; }
 :root[data-theme='light'] body,
 :root[data-theme='light'] .uni-screen {
   background:
-    radial-gradient(circle at 50% 108%, rgba(255, 107, 0, 0.16) 0%, transparent 62%),
+    radial-gradient(circle at 50% 108%, rgba(230, 99, 0, 0.16) 0%, transparent 62%),
     var(--uni-background);
 }
 
 :root[data-theme='light'] .bottom-sheet.comments-sheet {
-  background: #171719;
-  color: #f5f5f5;
+  background: #151110;
+  color: #f7f1ec;
 }
 
 :root[data-theme='light'] .profile-edit-card__error,
 :root[data-theme='light'] .creator-tools__error,
 :root[data-theme='light'] .account-panel__error,
 :root[data-theme='light'] .friends-error,
+:root[data-theme='light'] .post-feed__error,
 :root[data-theme='light'] .settings-google-error {
+  color: #991b1b;
+}
+
+:root[data-theme='light'] .uni-auth__error,
+:root[data-theme='light'] .uni-auth__notice {
   color: #991b1b;
 }
 
 :root[data-theme='light'] .verification-notice__error {
   color: #b91c1c;
+}
+
+:root[data-theme='light'] .friends-notice {
+  color: #15803d;
 }
 
 :root[data-theme='light'] .map-search-retry:focus-visible,
@@ -1317,32 +1426,120 @@ button, a { -webkit-tap-highlight-color: transparent; }
 :root[data-theme='light'] .sharing-control__primary:focus-visible,
 :root[data-theme='light'] .creator-availability-control__actions button:focus-visible,
 :root[data-theme='light'] .creator-availability-control__duration select:focus-visible {
-  outline-color: #c2410c;
+  outline-color: #b84d00;
 }
 
 /* Light and Dark must read differently on the Map: Dark keeps the
    black-to-orange radar scene; White gets the pale version of the
    same gradient (white top to orange bottom) with dark rings. */
 :root[data-theme='light'] .campus-map-bg {
-  background-color: #fff7ee;
+  background-color: #fffdfb;
   background-image:
     linear-gradient(var(--uni-grid-line) 1px, transparent 1px),
     linear-gradient(90deg, var(--uni-grid-line) 1px, transparent 1px),
-    linear-gradient(180deg, #ffffff 0%, #fff3e4 42%, #ffd9ae 72%, #ffb36b 100%);
+    linear-gradient(180deg, #fffdfb 0%, #ffe2ca 42%, #ffd0b0 72%, #ffb27a 100%);
 }
 
 :root[data-theme='light'] .map-radar__ring {
-  border-color: rgba(23, 23, 25, 0.35);
+  border-color: rgba(43, 24, 12, 0.35);
 }
 
 :root[data-theme='light'] .map-radar__ring--inner {
-  border-color: rgba(23, 23, 25, 0.55);
+  border-color: rgba(43, 24, 12, 0.55);
 }
 
 :root[data-theme='light'] .map-radar__pulse {
-  border-color: rgba(23, 23, 25, 0.5);
+  border-color: rgba(43, 24, 12, 0.5);
 }
 
 :root[data-theme='light'] .account-panel__identity-copy .account-panel__username {
   color: var(--uni-muted);
+}
+  
+
+.uni-register__mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+.uni-register__mode-tab {
+  min-height: 44px;
+  border: 1px solid var(--uni-border, rgba(255,255,255,0.25));
+  border-radius: 10px;
+  background: transparent;
+  color: var(--uni-muted, #e7ddd6);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.uni-register__mode-tab.is-active {
+  border-color: #e66300;
+  color: var(--uni-text, #fff);
+  background: rgba(230, 99, 0, 0.12);
+}
+.uni-register__mode-tab:focus-visible {
+  outline: 3px solid #e66300;
+  outline-offset: 2px;
+}
+
+/* ── Universal button press feedback ─────────────────────────
+   Every clickable control visibly reacts on press, even ones
+   without their own :active rule. Uses the independent `scale`
+   and `filter` properties so positioned transforms (e.g.
+   translateY(-50%)) are never clobbered. */
+button:not(:disabled),
+[role='button']:not([aria-disabled='true']),
+summary,
+a[href],
+input[type='checkbox']:not(:disabled),
+input[type='radio']:not(:disabled),
+select:not(:disabled),
+.uni-role__choice,
+.uni-auth__remember,
+.uni-register__mode-tab,
+.sharing-control__option,
+.creator-form__check,
+.find-photos__consent,
+.uni-register__age-confirmation,
+.privacy-acceptance-check,
+.settings-google-reauth {
+  transition:
+    transform 120ms ease,
+    scale 120ms ease,
+    filter 120ms ease,
+    opacity 120ms ease,
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease,
+    box-shadow 120ms ease;
+}
+
+button:not(:disabled):active,
+[role='button']:not([aria-disabled='true']):active,
+summary:active,
+a[href]:active,
+input[type='checkbox']:not(:disabled):active,
+input[type='radio']:not(:disabled):active,
+select:not(:disabled):active,
+.uni-role__choice:active,
+.uni-auth__remember:active,
+.uni-register__mode-tab:active,
+.sharing-control__option:active,
+.creator-form__check:active,
+.find-photos__consent:active,
+.uni-register__age-confirmation:active,
+.privacy-acceptance-check:active,
+.settings-google-reauth:active {
+  scale: 0.95;
+  filter: brightness(0.9);
+}
+
+/* Disabled controls should never look pressed */
+button:disabled,
+[aria-disabled='true'],
+input:disabled,
+select:disabled {
+  cursor: not-allowed;
 }

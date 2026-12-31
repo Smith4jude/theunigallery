@@ -3411,6 +3411,7 @@ async function handleRequest(req, res) {
   const requestUrl = new URL(req.url, 'http://localhost');
   const pathname = requestUrl.pathname;
   const query = requestUrl.searchParams;
+  if (req.method === 'DELETE') console.log('DBG DELETE', pathname);
   const sessionId = parseCookies(req.headers.cookie)[SESSION_COOKIE];
   req.session = sessionId ? db.findSession(sessionId) : null;
   if (sessionId && !req.session) clearSessionCookie(res);
@@ -3421,12 +3422,39 @@ async function handleRequest(req, res) {
 
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Token',
       'Access-Control-Allow-Credentials': 'true',
       'Vary': 'Origin',
     });
     res.end();
+    return;
+  }
+
+  const deleteMessageMatch = pathname.match(/^\/messages\/([0-9]+)$/);
+  if (deleteMessageMatch && req.method === 'DELETE') {
+    requireSameOriginMutation(req);
+    const user = requireMemberIdentity(req);
+    const messageId = Number(deleteMessageMatch[1]);
+    if (!isValidId(messageId)) {
+      throw new HttpError(400, 'Invalid message id.');
+    }
+    const message = db.findMessageById(messageId);
+    if (!message) {
+      throw new HttpError(404, 'Message not found.');
+    }
+    if (message.fromIdentityId !== user.activeIdentityId) {
+      throw new HttpError(403, 'Only the sender can delete this message.');
+    }
+    if (Date.now() - Number(message.time) > 2 * 24 * 60 * 60 * 1000) {
+      throw new HttpError(409, 'Messages can only be deleted within 2 days.');
+    }
+    const removed = db.deleteMessage(messageId);
+    if (!removed) {
+      throw new HttpError(409, 'Message could not be deleted.');
+    }
+    broadcastChatDelete(messageId, message.fromId, message.toId);
+    sendJSON(res, 200, { ok: true, id: messageId });
     return;
   }
 
@@ -4706,6 +4734,7 @@ async function handleRequest(req, res) {
       sendJSON(res, 200, { messages: conversation });
       return;
     }
+
 
     if (pathname === '/ai-matches') {
       const client = requirePersonalIdentity(req);
@@ -8337,31 +8366,6 @@ async function handleRequest(req, res) {
       return;
     }
 
-    const deleteMessageMatch = pathname.match(/^\/messages\/([0-9]+)$/);
-    if (deleteMessageMatch && req.method === 'DELETE') {
-      const user = requireMemberIdentity(req);
-      const messageId = Number(deleteMessageMatch[1]);
-      if (!isValidId(messageId)) {
-        throw new HttpError(400, 'Invalid message id.');
-      }
-      const message = db.findMessageById(messageId);
-      if (!message) {
-        throw new HttpError(404, 'Message not found.');
-      }
-      if (message.fromIdentityId !== user.activeIdentityId) {
-        throw new HttpError(403, 'Only the sender can delete this message.');
-      }
-      if (Date.now() - Number(message.time) > 2 * 24 * 60 * 60 * 1000) {
-        throw new HttpError(409, 'Messages can only be deleted within 2 days.');
-      }
-      const removed = db.deleteMessage(messageId);
-      if (!removed) {
-        throw new HttpError(409, 'Message could not be deleted.');
-      }
-      broadcastChatDelete(messageId, message.fromId, message.toId);
-      sendJSON(res, 200, { ok: true, id: messageId });
-      return;
-    }
 
     if (pathname === '/send-message') {
       const senderSessionUser = requireMemberIdentity(req);

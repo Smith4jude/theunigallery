@@ -29,6 +29,10 @@ function formatTime(timestamp) {
   }).format(date)
 }
 
+// WhatsApp-style top reactions, plus extras for the custom emoji picker.
+const TOP_REACTIONS = ['😂', '❤️', '👍', '😮', '😢', '🙏']
+const EXTRA_REACTIONS = ['🔥', '🎉', '💯', '😍', '😅', '🤔']
+
 function MessageActionButton({ message, isOwnMessage, onReply, onDelete, onEdit, onReport }) {
   const [open, setOpen] = useState(false)
   const copyMessageText = async () => {
@@ -198,6 +202,10 @@ export default function ChatPanel({ user, initialPeer = null }) {
   const [editingMessageId, setEditingMessageId] = useState(null)
   const [editDraft, setEditDraft] = useState('')
   const [reportedMessageId, setReportedMessageId] = useState(null)
+  // Client-side reaction state: messageId -> array of unique emojis.
+  const [messageReactions, setMessageReactions] = useState({})
+  // Message id whose action menu was force-opened (e.g. via long-press/context menu).
+  const [menuOpenForId, setMenuOpenForId] = useState(null)
   const photoInputRef = useRef(null)
   const messageInputRef = useRef(null)
   const threadRef = useRef(null)
@@ -205,6 +213,18 @@ export default function ChatPanel({ user, initialPeer = null }) {
   const activePeerRef = useRef(activePeer)
   const activeIdentityId = user?.activeIdentity?.id
   const isCreator = user?.activeIdentity?.type === 'creator'
+
+  // Client-side reaction state helpers.
+  const toggleMessageReaction = useCallback((messageId, emoji) => {
+    setMessageReactions((prev) => {
+      const current = prev[messageId] || []
+      const next = current.includes(emoji)
+        ? current.filter((e) => e !== emoji)
+        : [...current, emoji]
+      return { ...prev, [messageId]: next }
+    })
+  }, [])
+  const getMessageReactions = useCallback((messageId) => messageReactions[messageId] || [], [messageReactions])
 
   useEffect(() => {
     activePeerRef.current = activePeer

@@ -46,7 +46,7 @@ export default function SharingControl({
       : 'You are hidden from the Map.'
 
   return (
-    <div className={`sharing-control${className ? ` ${className}` : ''}`}>
+    <div className={`sharing-control${active ? ' is-sharing' : ''}${className ? ` ${className}` : ''}`}>
       <p className="sharing-control__status" role="status">{statusText}</p>
       {!active && (
         <fieldset

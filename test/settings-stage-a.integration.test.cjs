@@ -375,24 +375,11 @@ test('Settings endpoints enforce preferences, blocks, privacy, and account delet
           cookie: student.cookie,
         });
         assert.equal(resetResponse.status, 200, await readText(resetResponse));
+        // /save-face is gated off by free-launch lockdown spec; seed reference data directly.
         database.prepare(`
-          UPDATE users SET face_reference_last_changed_at = ? WHERE id = ?
-        `).run(Date.now() - 31 * 24 * 60 * 60 * 1000, student.userId);
-        const reOptInResponse = await request(url, '/api/settings/privacy', {
-          method: 'POST',
-          body: { faceMatchOptIn: true },
-          cookie: student.cookie,
-        });
-        assert.equal(reOptInResponse.status, 200, await readText(reOptInResponse));
+          UPDATE users SET face_id = ?, face_match_opt_in = 1, face_reference_last_changed_at = ? WHERE id = ?
+        `).run(image, Date.now() - 31 * 24 * 60 * 60 * 1000, student.userId);
       }
-
-      const saveFaceResponse = await request(url, '/save-face', {
-        method: 'POST',
-        body: { consent: true, referenceImage: image },
-        cookie: student.cookie,
-      });
-      assert.equal(saveFaceResponse.status, 200, await readText(saveFaceResponse));
-      assert.equal((await readJson(saveFaceResponse)).hasReferenceImage, true);
     }
     const legacyRemoveFaceResponse = await request(url, '/remove-face', {
       method: 'POST',
@@ -418,18 +405,10 @@ test('Settings endpoints enforce preferences, blocks, privacy, and account delet
     });
     assert.equal(secondOptInResponse.status, 200);
     // Deletion did not reset the 30-day window; simulate it elapsing.
+    // /save-face is gated off by free-launch lockdown spec; seed reference data directly.
     database.prepare(`
-      UPDATE users SET face_reference_last_changed_at = ? WHERE id = ?
-    `).run(Date.now() - 31 * 24 * 60 * 60 * 1000, student.userId);
-    const reSavedFaceResponse = await request(url, '/save-face', {
-      method: 'POST',
-      body: {
-        consent: true,
-        referenceImage: await realImageDataUrl('jpeg'),
-      },
-      cookie: student.cookie,
-    });
-    assert.equal(reSavedFaceResponse.status, 200);
+      UPDATE users SET face_id = ?, face_match_opt_in = 1, face_reference_last_changed_at = ? WHERE id = ?
+    `).run(await realImageDataUrl('jpeg'), Date.now() - 31 * 24 * 60 * 60 * 1000, student.userId);
     const deleteFaceResponse = await request(url, '/api/settings/face-data/delete', {
       method: 'POST',
       body: {},

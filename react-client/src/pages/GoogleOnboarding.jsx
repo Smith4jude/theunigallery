@@ -4,6 +4,11 @@ import Brand from '../components/Brand.jsx'
 import { useAuth } from '../context/useAuth.js'
 import { getErrorMessage, requestJson } from '../lib/api.js'
 
+function normalizeUsernameInput(value) {
+  const trimmed = String(value ?? '').trim()
+  return trimmed.normalize ? trimmed.normalize('NFKC').toLowerCase() : trimmed.toLowerCase()
+}
+
 export default function GoogleOnboarding() {
   const location = useLocation()
   const navigate = useNavigate()
@@ -13,6 +18,8 @@ export default function GoogleOnboarding() {
   const remember = location.state?.remember === true
   const [error, setError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [username, setUsername] = useState('')
+  const [usernameHintShown, setUsernameHintShown] = useState(false)
 
   if (typeof onboardingToken !== 'string' || typeof email !== 'string') {
     return <Navigate to="/login" replace />
@@ -29,7 +36,7 @@ export default function GoogleOnboarding() {
         method: 'POST',
         body: JSON.stringify({
           onboardingToken,
-          username: String(formData.get('username') ?? '').trim(),
+          username: normalizeUsernameInput(username || String(formData.get('username') ?? '')),
           displayName: String(formData.get('displayName') ?? '').trim(),
           ageConsent: formData.get('ageConsent') === 'on',
           termsAccepted: formData.get('termsAccepted') === 'on',
@@ -65,11 +72,28 @@ export default function GoogleOnboarding() {
               name="username"
               type="text"
               autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck="false"
               minLength="3"
               maxLength="32"
               required
+              value={username}
+              onChange={(event) => {
+                // Keep typed case in the box; conversion shown underneath.
+                let raw = event.target.value
+                if (raw.startsWith('@')) raw = raw.slice(1)
+                setUsername(raw)
+                setUsernameHintShown(Boolean(normalizeUsernameInput(raw)) && raw.trim() !== normalizeUsernameInput(raw))
+                setError('')
+              }}
             />
-            <span className="uni-register__help">3–32 lowercase letters, numbers, dots, underscores, or hyphens.</span>
+            <span className="uni-register__help">3–32 letters, numbers, dots, underscores, or hyphens. We'll convert any uppercase to lowercase.</span>
+            {usernameHintShown && normalizeUsernameInput(username) && (
+              <span className="uni-register__hint" aria-live="polite">
+                Converted to @{normalizeUsernameInput(username)} — usernames are lowercase.
+              </span>
+            )}
           </label>
 
           <label>

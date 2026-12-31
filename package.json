@@ -3,9 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "engines": {
-    "node": ">=20.9.0"
+    "node": ">=22"
   },
   "scripts": {
+    "build": "npm --prefix react-client install && npm --prefix react-client run build",
     "start": "node server.js",
     "backup": "node backup-database.cjs",
     "test": "node test/run-tests",

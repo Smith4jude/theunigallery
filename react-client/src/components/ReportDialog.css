@@ -33,7 +33,7 @@
   padding: 20px;
   border: 1px solid rgba(255, 255, 255, 0.45);
   border-radius: 24px;
-  background: linear-gradient(155deg, #17120f, #4a2109 75%, #a84305);
+  background: linear-gradient(155deg, #151110 0%, #2b1204 45%, #8c3b07 100%);
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.5);
   color: #fff;
   animation: report-dialog-pop 240ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
@@ -49,7 +49,7 @@
 
 .report-dialog__header p {
   margin: 0 0 5px;
-  color: #ffc294;
+  color: #ffd0b0;
   font-size: 10px;
   font-weight: 800;
   letter-spacing: 0.14em;
@@ -90,8 +90,8 @@
   padding: 11px 12px;
   border: 1px solid rgba(0, 0, 0, 0.15);
   border-radius: 13px;
-  background: #fff;
-  color: #17120f;
+  background: #fffdfb;
+  color: #1c1410;
   font: inherit;
 }
 
@@ -102,14 +102,14 @@
 
 .report-dialog__safety {
   margin: 0;
-  color: #ffe1ca;
+  color: #ffe2ca;
   font-size: 12px;
   line-height: 1.45;
 }
 
 .report-dialog__count {
   justify-self: end;
-  color: #f0d7c6;
+  color: #ffe2ca;
   font-size: 11px;
 }
 
@@ -144,8 +144,8 @@
 }
 
 .report-dialog__submit {
-  background: #ff6a00;
-  color: #17120f;
+  background: #e66300;
+  color: #1a0c04;
 }
 
 .report-dialog button:disabled,
@@ -171,7 +171,7 @@
 .report-sheet button:focus-visible,
 .report-sheet select:focus-visible,
 .report-sheet textarea:focus-visible {
-  outline: 3px solid #ffb36b;
+  outline: 3px solid #ffb27a;
   outline-offset: 3px;
 }
 
@@ -181,8 +181,8 @@
 }
 
 .bottom-sheet.report-sheet {
-  background: var(--uni-surface);
-  color: var(--uni-text);
+  background: #151110;
+  color: #f7f1ec;
 }
 
 .report-sheet .bottom-sheet__close {
@@ -191,19 +191,19 @@
 }
 
 .report-sheet .bottom-sheet__eyebrow {
-  color: #ffc294;
+  color: #ffd0b0;
 }
 
 .report-sheet .report-form label {
-  color: #e4e4e7;
+  color: #e9dfd7;
 }
 
 .report-sheet .report-dialog__safety {
-  color: #ffd2ad;
+  color: #ffd0b0;
 }
 
 .report-sheet .report-dialog__count {
-  color: #a1a1aa;
+  color: #a89f97;
 }
 
 .report-sheet .report-dialog__error {

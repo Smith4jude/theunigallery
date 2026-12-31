@@ -42,8 +42,9 @@ const settingsPayload = {
   faceMatchConsentStale: false,
   messagePolicy: 'everyone',
   notifications: { messages: true, bookings: true, likes: true, comments: true },
-  hidePeopleYouMayKnow: false,
-  suggestMe: true,
+  hidePeopleYouMayKnow: true,
+  suggestMe: false,
+  pymkPromptAnswered: false,
   blockedUsers: [],
   supportEmail: '',
   appVersion: '',
@@ -334,11 +335,8 @@ describe('one settings UI (≡ = Settings)', () => {
     expect(call).toBeTruthy()
   })
 
-  it('student pays (demo) on a booking, then connects and opens shared photos', async () => {
+  it('student connects on a free accepted booking and opens shared photos', async () => {
     renderApp()
-
-    const pay = await screen.findByRole('button', { name: /Verify \(Demo\)/ })
-    fireEvent.click(pay)
 
     const connect = await screen.findByRole('button', { name: /Connect with Creator C Studio/ })
     fireEvent.click(connect)
@@ -346,23 +344,44 @@ describe('one settings UI (≡ = Settings)', () => {
     expect(await screen.findByText('Connected route')).toBeTruthy()
     const payCall = mockFetch.mock.calls.find(([url]) =>
       String(url).includes('/pay-demo'))
-    expect(payCall).toBeTruthy()
+    expect(payCall).toBeFalsy()
     const claimCall = mockFetch.mock.calls.find(([url]) =>
       String(url).includes('/api/pair/claim'))
     expect(JSON.parse(claimCall[1].body)).toEqual({ bookingId: 5 })
   })
 
-  it('lets the user stop being suggested to others in People you may know', async () => {
+  it('keeps People you may know off by default and opts in from Settings', async () => {
     renderApp('/settings?section=privacy')
 
-    const toggle = await screen.findByRole('button', { name: /Suggest me to others on/ })
-    fireEvent.click(toggle)
+    const showToggle = await screen.findByRole('button', {
+      name: /Show people you may know off/,
+    })
+    expect(showToggle.getAttribute('aria-pressed')).toBe('false')
+    const suggestToggle = screen.getByRole('button', {
+      name: /Let others find me through mutual friends off/,
+    })
+    expect(suggestToggle.getAttribute('aria-pressed')).toBe('false')
+    expect(screen.getAllByText(/Off by default/i).length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText(/two or more mutual accepted friends/i)).toBeTruthy()
+
+    fireEvent.click(suggestToggle)
 
     expect(await screen.findByText('People you may know settings saved.')).toBeTruthy()
     const call = mockFetch.mock.calls.find(([url]) =>
       String(url).includes('/api/settings/people-you-may-know'))
     expect(call).toBeTruthy()
-    expect(JSON.parse(call[1].body)).toEqual({ suggestMe: false })
+    expect(JSON.parse(call[1].body)).toEqual({ suggestMe: true })
+    expect(screen.getByRole('button', {
+      name: /Let others find me through mutual friends on/,
+    }).getAttribute('aria-pressed')).toBe('true')
+
+    fireEvent.click(showToggle)
+    await waitFor(() => {
+      const showCall = mockFetch.mock.calls.find(([url, options]) =>
+        String(url).includes('/api/settings/people-you-may-know') &&
+        JSON.parse(options.body).hidePeopleYouMayKnow === false)
+      expect(showCall).toBeTruthy()
+    })
   })
 
   it('lists saved photographers in Settings and removes them', async () => {
@@ -428,6 +447,63 @@ describe('one settings UI (≡ = Settings)', () => {
 
     expect(await screen.findByText('Login route')).toBeTruthy()
     expect(mockLogout).toHaveBeenCalledTimes(1)
+  })
+
+  it('downloads data through a password dialog instead of window.prompt', async () => {
+    const promptSpy = vi.spyOn(window, 'prompt').mockImplementation(() => 'bad')
+    const createObjectURL = vi.fn(() => 'blob:test')
+    const revokeObjectURL = vi.fn()
+    const originalCreate = URL.createObjectURL
+    const originalRevoke = URL.revokeObjectURL
+    URL.createObjectURL = createObjectURL
+    URL.revokeObjectURL = revokeObjectURL
+
+    mockFetch.mockImplementation(async (url, options) => {
+      const target = String(url)
+      if (target.includes('/api/account/export')) {
+        return {
+          ok: true,
+          status: 200,
+          blob: async () => new Blob(['{"ok":true}'], { type: 'application/json' }),
+          json: async () => ({}),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => {
+          if (target.includes('/api/settings/pairing')) return { pairing: null }
+          if (target.includes('/api/saved-creators')) return { creators: [] }
+          if (target.includes('/api/settings')) return settingsPayload
+          if (target.includes('/api/profile/posts')) return { posts: [], count: 0 }
+          return {}
+        },
+      }
+    })
+
+    renderApp('/settings')
+    await screen.findByText('APPEARANCE')
+
+    fireEvent.click(screen.getByRole('button', { name: /Notifications, Legal and About/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Download my data/ }))
+    const dialog = await screen.findByRole('dialog', { name: /Download my data/ })
+    expect(promptSpy).not.toHaveBeenCalled()
+
+    fireEvent.change(within(dialog).getByLabelText('Password'), {
+      target: { value: 'TestPass123!' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Download' }))
+
+    await waitFor(() => {
+      const call = mockFetch.mock.calls.find(([u]) => String(u).includes('/api/account/export'))
+      expect(call).toBeTruthy()
+      expect(JSON.parse(call[1].body)).toEqual({ password: 'TestPass123!' })
+    })
+    expect(await screen.findByText('Your data download has started.')).toBeTruthy()
+
+    URL.createObjectURL = originalCreate
+    URL.revokeObjectURL = originalRevoke
+    promptSpy.mockRestore()
   })
 })
 

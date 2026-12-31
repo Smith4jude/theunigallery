@@ -19,8 +19,8 @@
   overflow: hidden;
   border: 0;
   border-radius: 32px 32px 0 0;
-  background: #fff;
-  color: #18181b;
+  background: #fffdfb;
+  color: #1c1512;
   box-shadow: 0 -18px 48px rgba(0, 0, 0, 0.3);
   animation: bottom-sheet-rise 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
   transition:
@@ -44,7 +44,7 @@
   width: 40px;
   height: 4px;
   border-radius: 999px;
-  background: #d4d4d8;
+  background: #e2d6cc;
   content: '';
 }
 
@@ -67,7 +67,7 @@
 
 .bottom-sheet__eyebrow {
   margin: 0 0 4px;
-  color: #8e3900;
+  color: #8c3b07;
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.12em;
@@ -81,8 +81,8 @@
   place-items: center;
   border: 0;
   border-radius: 50%;
-  background: #f4f4f5;
-  color: #52525b;
+  background: #f4efeb;
+  color: #6b5d54;
   font-size: 26px;
   cursor: pointer;
 }
@@ -97,7 +97,7 @@
 .bottom-sheet input:focus-visible,
 .bottom-sheet textarea:focus-visible,
 .bottom-sheet select:focus-visible {
-  outline: 3px solid #ff6b00;
+  outline: 3px solid #e66300;
   outline-offset: 3px;
 }
 

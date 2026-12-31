@@ -10,7 +10,7 @@
 
 .become-creator-sheet__intro {
   margin: 0;
-  color: #3f3f46;
+  color: #4c4039;
   font-size: 13px;
   line-height: 1.45;
 }
@@ -26,10 +26,10 @@
   align-items: center;
   gap: 10px;
   padding: 8px 10px;
-  border: 1px solid #e4e4e7;
+  border: 1px solid #e9dfd7;
   border-radius: 16px;
-  background: #fff;
-  color: #18181b;
+  background: #fffdfb;
+  color: #1c1512;
 }
 
 .become-creator-sheet__benefit-icon {
@@ -39,8 +39,8 @@
   height: 32px;
   place-items: center;
   border-radius: 50%;
-  background: #ff6b00;
-  color: #111;
+  background: #e66300;
+  color: #1a0c04;
   font-size: 16px;
   font-weight: 900;
 }
@@ -57,7 +57,7 @@
 }
 
 .become-creator-sheet__benefit-copy span {
-  color: #52525b;
+  color: #6b5d54;
   font-size: 12px;
   line-height: 1.4;
   overflow-wrap: anywhere;
@@ -65,7 +65,7 @@
 
 .become-creator-sheet__note {
   margin: 0;
-  color: #52525b;
+  color: #6b5d54;
   font-size: 12px;
   line-height: 1.45;
   text-align: center;
@@ -85,15 +85,15 @@
 
 .become-creator-sheet__cta {
   border: 0;
-  background: linear-gradient(120deg, #ff6b00 0%, #ff8a3d 45%, #ffc46b 100%);
-  color: #111;
+  background: linear-gradient(120deg, #e66300 0%, #ff7b1a 100%);
+  color: #1a0c04;
   font-family: var(--uni-display-font);
 }
 
 .become-creator-sheet__cancel {
-  border: 1px solid #e4e4e7;
-  background: #fff;
-  color: #3f3f46;
+  border: 1px solid #e9dfd7;
+  background: #fffdfb;
+  color: #4c4039;
 }
 
 .become-creator-sheet__cta:active:not(:disabled),

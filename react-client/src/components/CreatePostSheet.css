@@ -4,7 +4,7 @@
   gap: 6px;
   padding: 5px;
   border-radius: 999px;
-  background: #f4f4f5;
+  background: #f4efeb;
 }
 
 .create-post-sheet__tabs button,
@@ -16,7 +16,7 @@
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: #52525b;
+  color: #6b5d54;
   font: inherit;
   font-size: 12px;
   font-weight: 800;
@@ -25,12 +25,12 @@
 
 .create-post-sheet__tabs button.is-active,
 .create-post-form__presets button.is-active {
-  background: #ff6b00;
-  color: #111;
+  background: #e66300;
+  color: #1a0c04;
 }
 
 .create-post-sheet .bottom-sheet__eyebrow {
-  color: #8e3900;
+  color: #8c3b07;
   font-size: 12px;
 }
 
@@ -48,7 +48,7 @@
 .create-post-form > label {
   display: grid;
   gap: 6px;
-  color: #3f3f46;
+  color: #4c4039;
   font-size: 12px;
   font-weight: 800;
 }
@@ -59,10 +59,10 @@
   width: 100%;
   min-height: 44px;
   padding: 11px 12px;
-  border: 1px solid #e4e4e7;
+  border: 1px solid #e9dfd7;
   border-radius: 12px;
-  background: #fafafa;
-  color: #18181b;
+  background: #fbf8f5;
+  color: #1c1512;
   font: inherit;
   font-weight: 500;
 }
@@ -77,13 +77,14 @@
   min-height: 180px;
   place-items: center;
   overflow: hidden;
-  border: 1px dashed #d4d4d8;
+  border: 1px dashed #e2d6cc;
   border-radius: 18px;
-  background: #f4f4f5;
+  background: #f4efeb;
 }
 
 .create-post-form__preview:has(> div) {
-  min-height: 120px;
+  min-height: 180px;
+  padding: 14px 14px 66px;
 }
 
 .create-post-form__preview > img {
@@ -98,13 +99,13 @@
   display: grid;
   justify-items: center;
   gap: 5px;
-  color: #52525b;
+  color: #6b5d54;
 }
 
 .create-post-form__preview > div > span {
   display: grid;
   place-items: center;
-  color: #ff6b00;
+  color: #e66300;
 }
 
 .create-post-form__preview > div > span svg {
@@ -125,11 +126,12 @@
   padding: 0 14px;
   border: 0;
   border-radius: 999px;
-  background: #fff;
-  color: #18181b;
+  background: var(--uni-accent);
+  color: var(--uni-accent-ink);
   font-size: 12px;
   font-weight: 900;
   cursor: pointer;
+  box-shadow: 0 6px 16px rgba(230, 99, 0, 0.28);
 }
 
 .create-post-form__presets {
@@ -142,7 +144,7 @@
 
 .create-post-form__presets legend {
   margin-bottom: 5px;
-  color: #3f3f46;
+  color: #4c4039;
   font-size: 12px;
   font-weight: 800;
 }
@@ -168,7 +170,7 @@
 
 .create-post-form__presets button {
   flex: 0 0 auto;
-  border: 1px solid #e4e4e7;
+  border: 1px solid #e9dfd7;
 }
 
 .create-post-form__option-actions {
@@ -177,12 +179,12 @@
 }
 
 .create-post-form__option-actions button {
-  border: 1px solid #e4e4e7;
+  border: 1px solid #e9dfd7;
 }
 
 .create-post-form__option-actions button:disabled {
-  background: #f4f4f5;
-  color: #52525b;
+  background: #f4efeb;
+  color: #6b5d54;
 }
 
 .create-post-sheet__error {
@@ -196,8 +198,8 @@
   min-height: 48px;
   border: 0;
   border-radius: 999px;
-  background: #ff6b00;
-  color: #111;
+  background: #e66300;
+  color: #1a0c04;
   font-size: 12px;
   font-weight: 900;
   cursor: pointer;
@@ -205,14 +207,14 @@
 
 .create-post-sheet__submit:disabled {
   cursor: not-allowed;
-  background: #e4e4e7;
-  color: #52525b;
+  background: #e9dfd7;
+  color: #6b5d54;
 }
 
 .create-post-sheet button:focus-visible,
 .create-post-form input:focus-visible,
 .create-post-form textarea:focus-visible {
-  outline: 3px solid #ff6b00;
+  outline: 3px solid #e66300;
   outline-offset: 2px;
 }
 
@@ -228,16 +230,16 @@
 }
 
 .create-post-sheet .bottom-sheet__handle {
-  background: rgba(255, 255, 255, 0.24);
+  background: transparent;
 }
 
 .create-post-sheet .bottom-sheet__eyebrow {
-  color: #ffb36b;
+  color: var(--uni-accent-text);
 }
 
 .create-post-sheet .bottom-sheet__close {
   background: var(--uni-surface-raised);
-  color: #fff;
+  color: var(--uni-text);
 }
 
 .create-post-sheet__tabs {
@@ -247,7 +249,7 @@
 .create-post-sheet__tabs button:not(.is-active),
 .create-post-sheet .create-post-form__presets button:not(.is-active),
 .create-post-sheet .create-post-form__option-actions button:not(:disabled) {
-  color: #d4d4d8;
+  color: var(--uni-muted);
 }
 
 .create-post-sheet .create-post-form > label,
@@ -256,14 +258,18 @@
 }
 
 .create-post-sheet .create-post-form__preview {
-  border-color: rgba(255, 255, 255, 0.32);
+  border-color: var(--uni-border-strong);
   background: var(--uni-surface-raised);
 }
 
 .create-post-sheet .create-post-form__preview > div {
-  color: #d4d4d8;
+  color: var(--uni-text);
+}
+
+.create-post-sheet .create-post-form__preview small {
+  color: var(--uni-muted);
 }
 
 .create-post-sheet__error {
-  color: #fca5a5;
+  color: var(--uni-danger-text);
 }

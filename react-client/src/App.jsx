@@ -9,6 +9,7 @@ import AgeConfirmation from './pages/AgeConfirmation.jsx'
 import Splash from './pages/Splash.jsx'
 import Home from './pages/Home.jsx'
 import Register from './Register.jsx'
+import StartFlow from './pages/StartFlow.jsx'
 import RequireRole from './components/RequireRole.jsx'
 import WhoAreYou from './pages/WhoAreYou.jsx'
 import ForgotPassword from './pages/ForgotPassword.jsx'
@@ -31,6 +32,7 @@ function AppRoutes() {
   useEffect(() => {
     const titles = {
       '/': 'TheUniGallery',
+      '/start-flow': 'TheUniGallery — Start Flow',
       '/login': 'TheUniGallery — Login',
       '/confirm-age': 'TheUniGallery — Age confirmation',
       '/accept-privacy': 'TheUniGallery — Privacy Policy update',
@@ -55,6 +57,7 @@ function AppRoutes() {
   return (
     <Routes>
       <Route path="/" element={<Splash />} />
+      <Route path="/start-flow" element={<StartFlow />} />
       <Route path="/login" element={<Login />} />
       <Route path="/register" element={<Register />} />
       <Route path="/privacy-policy" element={<PrivacyPolicy />} />

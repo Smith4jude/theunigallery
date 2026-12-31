@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+﻿import { useEffect, useRef, useState } from 'react'
 import { compressPhotographerPhoto } from '../photographerImageCompression.js'
 import { getErrorMessage, requestJson } from '../lib/api.js'
 import {
@@ -295,10 +295,10 @@ export default function CreatorProfileForm({
           aria-live="polite"
         >
           {nameAvailabilityMessage || (nameAvailability === 'checking'
-            ? 'Checking availability…'
+            ? 'Checking availabilityâ€¦'
             : 'Your name is checked as you type.')}
         </span>
-        <span className="creator-form__help">2–60 characters; must be unique.</span>
+        <span className="creator-form__help">2â€“60 characters; must be unique.</span>
         {fieldErrors.businessName && (
           <span className="creator-form__field-error" role="alert">{fieldErrors.businessName}</span>
         )}
@@ -388,12 +388,8 @@ export default function CreatorProfileForm({
           <span aria-hidden="true">/ hour</span>
         </span>
         <span className="creator-form__help" id="creator-price-help">
-          Optional. Leave empty if you do not want to show a price.
+          Optional. Enter an hourly rate for display. Students contact you directly to arrange payment; TheUniGallery does not process payments.
         </span>
-        <span className="creator-form__help" id="creator-price-help">
-          Optional. Enter an hourly rate for display; students contact you directly to arrange payment.
-        </span>
-        {/* The "demo-only" note has been removed — hourly price is now purely display-only; no payment processor is attached in this release. */}
         {savedPriceOutOfRange && (
           <span className="creator-form__warning" role="alert">
             Your saved hourly price is outside the current range for {profile.category}
@@ -456,7 +452,7 @@ export default function CreatorProfileForm({
             disabled={isPreparingPhoto}
             aria-busy={isPreparingPhoto}
           >
-            {isPreparingPhoto ? 'PREPARING PHOTO…' : 'NEXT'}
+            {isPreparingPhoto ? 'PREPARING PHOTOâ€¦' : 'NEXT'}
           </button>
         ) : (
           <button
@@ -467,7 +463,7 @@ export default function CreatorProfileForm({
               (!profilePhoto && !profile?.profilePhotoUrl)}
             aria-busy={isSaving || isPreparingPhoto}
           >
-            {isPreparingPhoto ? 'PREPARING PHOTO…' : isSaving ? 'SAVING…' : 'SAVE AND CONTINUE'}
+            {isPreparingPhoto ? 'PREPARING PHOTOâ€¦' : isSaving ? 'SAVINGâ€¦' : 'SAVE AND CONTINUE'}
           </button>
         )}
       </div>

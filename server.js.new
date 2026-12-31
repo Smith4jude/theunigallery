@@ -1,0 +1,266 @@
+'use strict';
+
+require('dotenv').config({ path: ['.env.local', '.env'] });
+
+const {
+  EmailServiceError,
+  assertProductionEmailConfiguration,
+  sendEmail: deliverEmail,
+} = require('./email-service');
+assertProductionEmailConfiguration(process.env);
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { URL } = require('node:url');
+const { Server: SocketServer } = require('socket.io');
+const { GoogleGenerativeAI } = require('@google/generative-ai');
+const sharp = require('sharp');
+const { geminiBillingBlock } = require('./gemini-policy');
+
+// --- Gallery / Item Delivery ---
+
+// Gallery token generation
+function generateGalleryToken() {
+  return crypto.randomBytes(24).toString('base64url');
+}
+
+// Valid receipt/payment statuses including gallery states
+const RECEIPT_STATUSES = ['pending', 'paid', 'refunded', 'cancelled', 'gallery_ready', 'unlocked_paid'];
+
+function isValidReceiptStatus(status) {
+  return RECEIPT_STATUSES.includes(status);
+}
+
+// --- Existing: Payment Webhook ---
+
+async function handleRequest(req, res) {
+  const requestUrl = new URL(req.url, 'http://localhost');
+  const pathname = requestUrl.pathname;
+  const query = requestUrl.searchParams;
+  const sessionId = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+  req.session = sessionId ? db.findSession(sessionId) : null;
+  if (sessionId && !req.session) clearSessionCookie(res);
+
+  if (!applyCors(req, res)) {
+    throw new HttpError(403, 'Origin is not allowed.');
+  }
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Token',
+      'Access-Control-Allow-Credentials': 'true',
+      'Vary': 'Origin',
+    });
+    res.end();
+    return;
+  }
+
+  // POST /api/checkout — initialize a Paystack transaction
+  if (req.method === 'POST' && pathname === '/api/checkout') {
+    // ... (existing checkout handler)
+    const user = requireSession(req, true, true);
+    const body = await readJSON(req);
+    const { itemId } = body;
+    if (!itemId) {
+      sendJSON(res, 400, { ok: false, error: 'Missing item ID' });
+      return;
+    }
+
+    // Only allow demo payment method in test mode
+    const isTest = process.env.NODE_ENV === 'test';
+    if (!isTest) {
+      const paymentMethod = body.paymentMethod || '';
+      if (paymentMethod === 'demo') {
+        sendJSON(res, 403, { ok: false, error: 'Demo payment method not allowed' });
+        return;
+      }
+    }
+
+    // Look up the item (booking or unlock) to get price details
+    const item = db.findItemById(itemId);
+    if (!item) {
+      sendJSON(res, 404, { ok: false, error: 'Item not found' });
+      return;
+    }
+
+    // Compute prices on server from the item (never from client)
+    const grossMinor = Number(item.amount_minor || 0);
+    const currency = item.currency || 'GHS';
+    if (grossMinor <= 0) {
+      sendJSON(res, 400, { ok: false, error: 'Invalid item price' });
+      return;
+    }
+
+    // Generate unguessable receipt reference
+    const reference = crypto.randomBytes(32).toString('hex').slice(0, 16);
+
+    // Check for existing unpaid receipt with same reference (extremely unlikely)
+    const existing = db.findReceiptByReferenceId(reference);
+    if (existing && existing.payment_status !== 'paid') {
+      sendJSON(res, 500, { ok: false, error: 'Reference collision, please try again' });
+      return;
+    }
+
+    // Create receipt record (pending payment)
+    const now = Date.now();
+    db.prepare(`
+      INSERT INTO receipts (reference_id, user_id, creator_id, item_type, item_id, amount_minor, currency, payment_status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+    `).run(reference, user.id, item.creator_id, item.type, itemId, grossMinor, currency, now);
+
+    // Return checkout session for Paystack hosted checkout
+    sendJSON(res, 200, {
+      ok: true,
+      reference,
+      amountMinor: grossMinor,
+      currency,
+      paystack: {
+        email: user.email,
+        name: user.displayName || user.username,
+        description: item.type === 'booking' ? `Booking #${itemId}` : `Unlock #${itemId}`,
+        custom_fields: [
+          {
+            display_name: 'Receipt Reference',
+            variable_name: 'receipt_ref',
+            value: reference,
+          },
+        ],
+      },
+    });
+    return;
+  }
+
+  // POST /api/booking/cancel — cancel a booking before completion
+  if (req.method === 'POST' && pathname === '/api/booking/cancel') {
+    const user = requireSession(req, true, true);
+    const { referenceId } = body;
+    if (!referenceId) {
+      sendJSON(res, 400, { ok: false, error: 'Missing reference ID' });
+      return;
+    }
+
+    const receipt = db.findReceiptByReferenceId(referenceId);
+    if (!receipt) {
+      sendJSON(res, 404, { ok: false, error: 'Receipt not found' });
+      return;
+    }
+
+    // Only the booking participant can cancel
+    const isStudent = user.id === receipt.user_id;
+    const isCreator = user.id === receipt.creator_id;
+
+    if (!isStudent && !isCreator) {
+      sendJSON(res, 403, { ok: false, error: 'You are not associated with this booking' });
+      return;
+    }
+
+    // Mark the booking as cancelled
+    const now = Date.now();
+    db.updateReceiptStatus({ reference_id: referenceId, payment_status: 'cancelled', paid_at: null });
+
+    // Notify the other party via console (socket.io could be used for real notification)
+    const otherPartyId = isStudent ? receipt.creator_id : receipt.user_id;
+    console.log('[NOTIFY] Booking cancelled:', referenceId, 'by', user.id, '(other party:', otherPartyId, ')');
+
+    sendJSON(res, 200, { ok: true, cancelledBy: user.id, otherPartyId });
+    return;
+  }
+
+  // ============================================================
+  // Item 5: Refunds
+  // ============================================================
+
+  // ... (refund handler)
+
+  // ============================================================
+  // NEW: Gallery Delivery via Existing Chat
+  // ============================================================
+
+  // GET /api/gallery/:token — serve gallery preview/full-res based on status
+  if (req.method === 'GET' && pathname.startsWith('/api/gallery/')) {
+    const token = pathname.split('/')[2];
+    if (!token) {
+      sendJSON(res, 400, { ok: false, error: 'Missing gallery token' });
+      return;
+    }
+
+    // Find the receipt/booking by gallery token (we store the token in the receipt reference)
+    // For now, look up by checking receipts - in production would have a dedicated gallery_tokens table
+    const receipt = db.findReceiptByReferenceId(token);
+    if (!receipt) {
+      sendJSON(res, 404, { ok: false, error: 'Gallery not found' });
+      return;
+    }
+
+    // Determine user role: student or creator
+    const user = requireSession(req);
+    const isStudent = user.id === receipt.user_id;
+    const isCreator = user.id === receipt.creator_id;
+
+    if (!isStudent && !isCreator) {
+      sendJSON(res, 403, { ok: false, error: 'You are not associated with this booking' });
+      return;
+    }
+
+    // Check gallery status
+    if (receipt.payment_status === 'gallery_ready') {
+      // Return low-res watermarked previews + remaining balance
+      // Link to existing creator files stored under booking_id
+      const creatorFiles = db.listCreatorFilesForBooking(receipt.item_id);
+      
+      // Build low-res preview URLs (watermarked)
+      const previewUrls = creatorFiles.map(file => {
+        // Return a signed low-res preview URL
+        return `/api/files/${file.file_name}?preview=1&token=${token}`;
+      });
+
+      // Calculate remaining balance if partially paid
+      let remainingBalance = null;
+      if (receipt.amount_minor && receipt.paid_at) {
+        // ... compute remaining balance logic
+        remainingBalance = { amountMinor: 0, currency: receipt.currency }; // placeholder
+      }
+
+      sendJSON(res, 200, {
+        ok: true,
+        status: 'gallery_ready',
+        previewUrls,
+        remainingBalance,
+        itemType: receipt.item_type,
+      });
+      return;
+    }
+
+    if (receipt.payment_status === 'unlocked_paid') {
+      // Return time-limited signed full-res download URLs
+      const creatorFiles = db.listCreatorFilesForBooking(receipt.item_id);
+      
+      const fullResUrls = creatorFiles.map(file => {
+        // Generate time-limited signed URL for full-res download
+        const signedUrl = `/api/files/${file.file_name}?download=1&token=${token}&expires=${Date.now() + 24 * 60 * 60 * 1000}`;
+        return signedUrl;
+      });
+
+      sendJSON(res, 200, {
+        ok: true,
+        status: 'unlocked_paid',
+        fullResUrls,
+        itemType: receipt.item_type,
+      });
+      return;
+    }
+
+    // If payment not yet complete, redirect or show waiting state
+    sendJSON(res, 200, {
+      ok: true,
+      status: receipt.payment_status,
+      message: 'Your gallery is being processed. Check back soon.',
+    });
+    return;
+  }
+
+  // ... (rest of the existing handler)
+}

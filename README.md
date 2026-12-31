@@ -138,6 +138,15 @@ Render's proxy peers use dynamic internal addresses, so `TRUSTED_PROXY_IPS` cann
 
 The `CF-Connecting-IP` header is trustworthy only for requests that arrived through Cloudflare. If the app is also called over Render's private network, those callers can set the header themselves; do not expose IP-scoped limits to them.
 
+### Railway
+
+Railway's public HTTP edge overwrites `X-Real-IP` on every request it forwards (caller-supplied copies are replaced, not appended). Railway's proxy peers have no stable published range, so `TRUSTED_PROXY_IPS` cannot be pinned there. On Railway:
+
+- Set `TRUST_PROXY_HEADER=x-real-ip` and leave `TRUSTED_PROXY_IPS` empty.
+- Keep one replica only, attach a persistent volume, and point `GPC_DATA_DIR`, `GPC_DB_PATH`, and `GPC_UPLOADS_DIR` at it (for example `/data`, `/data/gpc.db`, `/data/uploads`).
+- Treat the Railway environment as the trust boundary: private-network callers (`*.railway.internal`) skip the edge and can set their own forwarding headers, so do not put untrusted services in the same environment or expose the listener through a raw TCP proxy.
+- Keep `NODE_ENV=production` so session cookies carry `Secure`, and set `APP_BASE_URL` to the exact public HTTPS origin.
+
 ## Disk-backed deployment (render.yaml)
 
 `render.yaml` is a proposal only; it is not deployed from this repository. It defines a web service on a paid compute plan (persistent disks require a paid plan), with `numInstances: 1`, a disk mounted at `/var/data`, and the environment variables `GPC_DATA_DIR=/var/data`, `GPC_DB_PATH=/var/data/gpc.db`, and `GPC_UPLOADS_DIR=/var/data/uploads`.
@@ -167,7 +176,7 @@ Rotation: each successful backup deletes older backup folders so only the newest
 
 ## Proxy header diagnostic
 
-The server does not trust `CF-Connecting-IP` or `X-Forwarded-For` unless `TRUST_PROXY_HEADER=cf-connecting-ip` (Render) or `TRUSTED_PROXY_IPS` (exact proxy peers) is set.
+The server does not trust `CF-Connecting-IP`, `X-Real-IP`, or `X-Forwarded-For` unless `TRUST_PROXY_HEADER=cf-connecting-ip` (Render), `TRUST_PROXY_HEADER=x-real-ip` (Railway), or `TRUSTED_PROXY_IPS` (exact proxy peers) is set.
 
 For the diagnostic, open `/admin` while signed in as an admin, then enter `ADMIN_TOKEN` in the password field. Call `GET /admin/proxy-diagnostic` with the admin session cookie and the `X-Admin-Token` header. The response contains only:
 
@@ -183,7 +192,7 @@ No other request or user data is returned. To test what Render/Cloudflare pass t
 - **Creator setup:** Business name and profile photo are required. Categories are Photographer, Videographer, Event, Portrait, and Landscape. Bio and equipment (Camera body, Prime lens, Zoom lens, Lighting, Tripod, Drone) are optional.
 - **Public identity:** Creator cards, map results, and Creator posts expose the Creator business name, Creator photo, category, and separate Creator-profile ID—not personal account details.
 - **Booking requests:** When a Creator accepts bookings, students can submit an event date, time, and details. Requests appear in the Creator profile, where they can be accepted or declined. After an accepted booking's scheduled time in Ghana, the Creator can mark it complete; both parties then see the completed status. The server enforces verified-email, active-Creator, ownership, and timing requirements.
-- **Payments / paywall:** Creator gallery unlocks are paid marketplace features (demo + Paystack webhook flow). Locked previews use blurred/watermarked access until unlocked; receipts/entitlements are recorded server-side. Commission/ledger logic applies per product rules (currently 20% platform fee in code). Keep payment provider secrets in environment variables only.
+- **Free launch (payments off):** Creator gallery photos and bookings are free to use right now. Booking requests are arranged directly between student and creator (no in-app payment step). Payment/paywall infrastructure (Paystack webhook/checkout, receipts/ledger/entitlements/commission) remains in the code behind the `paymentsEnabled` feature flag for a future paid launch; keep provider secrets in environment variables only.
 
 ## Community feed
 

@@ -1,0 +1,112 @@
+/* ── Start Flow subtle plain-CSS motion ────────────────────────── */
+.start-flow {
+  position: relative;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(circle at 50% 108%, rgba(230, 99, 0, 0.18) 0%, transparent 50%),
+    var(--uni-background);
+  color: var(--uni-text);
+  overflow: hidden;
+}
+
+.start-flow__hero,
+.start-flow__title,
+.start-flow__subtitle,
+.start-flow__brand {
+  text-align: center;
+  margin: 0 auto;
+}
+
+.start-flow__brand {
+  width: 48px;
+  margin: 24px auto 16px;
+  place-self: center;
+}
+
+.start-flow__title {
+  font-size: 32px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  margin-bottom: 8px;
+}
+
+.start-flow__subtitle {
+  font-size: 16px;
+  color: var(--uni-muted);
+  margin-bottom: 24px;
+  line-height: 1.5;
+}
+
+.pill-button.start-flow__get-started {
+  margin: 0 12px;
+}
+
+.start-flow__stage {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.start-flow__stage[aria-hidden="false"] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* role choices + blurb get a tiny slide-in on appear */
+.uni-role__choices {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.uni-role__choice {
+  transition: transform 180ms ease-out;
+  transform: translateY(4px);
+}
+
+.uni-role__choice.is-selected {
+  transform: translateY(0) scale(1.02);
+}
+
+.uni-role__blurb {
+  transition: opacity 120ms ease-out,
+    transform 120ms ease-out;
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.uni-role__choice.is-selected .uni-role__blurb {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* skip button */
+.start-flow__skip {
+  margin-top: 8px;
+  background: transparent;
+  border: 1px solid var(--uni-border);
+  color: var(--uni-text);
+}
+
+/* completed screen */
+.start-flow__completed {
+  padding: 48px 24px;
+  text-align: center;
+}
+
+.start-flow__completed h1 {
+  font-size: 28px;
+  margin-bottom: 12px;
+}
+
+.start-flow__completed p {
+  color: var(--uni-muted);
+  margin-bottom: 24px;
+  font-size: 16px;
+}

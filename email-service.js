@@ -85,11 +85,14 @@ function productionEmailConfigurationErrors(env = process.env) {
     errors.push('EMAIL_FROM must contain one valid sender address.');
   } else if (address) {
     const domain = address.slice(address.lastIndexOf('@') + 1);
-    if (domain === 'resend.dev' || domain.endsWith('.resend.dev') ||
+    const allowTestSender = env.ALLOW_TEST_EMAIL_SENDER === 'true';
+    if ((domain === 'resend.dev' || domain.endsWith('.resend.dev') ||
         RESERVED_TEST_DOMAINS.has(domain) ||
         [...RESERVED_TEST_DOMAINS].some((testDomain) =>
-          domain.endsWith(`.${testDomain}`))) {
-      errors.push('EMAIL_FROM must not use a test sender or test domain.');
+          domain.endsWith(`.${testDomain}`)))) {
+      if (!allowTestSender) {
+        errors.push('EMAIL_FROM must not use a test sender or test domain. Set ALLOW_TEST_EMAIL_SENDER=true to temporarily allow resend.dev for testing.');
+      }
     } else if ([...FREE_EMAIL_DOMAINS].some((freeDomain) =>
       domain === freeDomain || domain.endsWith(`.${freeDomain}`))) {
       errors.push('EMAIL_FROM must use a non-free-mail domain.');

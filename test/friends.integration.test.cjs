@@ -453,6 +453,7 @@ test('Friends API enforces personal-only privacy, actions, blocks, limits, and m
         'friendshipId',
         'hasAvatarPhoto',
         'otherUserId',
+        'peerId',
         'username',
       ]);
       assert.doesNotMatch(JSON.stringify(item), /email|phone|location|identity|role/i);

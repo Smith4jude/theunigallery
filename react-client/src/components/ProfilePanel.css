@@ -13,9 +13,7 @@
   overscroll-behavior-y: contain;
   border: 0;
   border-radius: inherit;
-  background:
-    radial-gradient(circle at 50% 108%, rgba(255, 107, 0, 0.22) 0%, transparent 62%),
-    var(--uni-background);
+  background: var(--uni-background);
   box-shadow: none;
   color: var(--uni-text);
   font-size: 12px;
@@ -59,9 +57,9 @@
   min-width: 44px;
   height: 44px;
   place-items: center;
-  border: 1px solid var(--uni-border-strong);
+  border: 0;
   border-radius: 50%;
-  background: var(--uni-fill);
+  background: transparent;
   color: var(--uni-text);
   font-size: 21px;
   cursor: pointer;
@@ -76,51 +74,101 @@
   transform: scale(0.96);
 }
 
+/* IG/Snap profile header: flat, no card box. Orange = avatar ring only here. */
 .account-panel__identity {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
-  padding: 14px;
-  border: 1px solid var(--uni-border);
-  border-radius: 22px;
-  background: linear-gradient(165deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02)), var(--uni-surface);
+  padding: 6px 2px 0;
   color: var(--uni-text);
+}
+
+.account-panel__identity-main {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-width: 0;
 }
 
 .account-panel__avatar-wrap {
-  grid-column: 1;
-  grid-row: 1;
+  position: relative;
+  flex: 0 0 auto;
 }
 
 .account-panel__avatar-button {
-  display: grid;
-  min-width: 64px;
-  min-height: 72px;
-  justify-items: center;
-  align-content: center;
-  gap: 4px;
-  padding: 2px;
+  position: relative;
+  display: block;
+  padding: 0;
   border: 0;
-  border-radius: 12px;
+  border-radius: 50%;
   background: transparent;
   color: var(--uni-text);
-  font-size: 12px;
-  font-weight: 800;
   cursor: pointer;
 }
 
-.account-panel__change-photo {
+/* Solid orange ring — no shade clash. */
+.account-panel__avatar-ring {
+  display: block;
+  padding: 3px;
+  border-radius: 50%;
+  background: #e66300;
+}
+
+.account-panel__avatar-badge {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  display: grid;
+  width: 27px;
+  height: 27px;
+  place-items: center;
+  border: 2px solid var(--uni-background);
+  border-radius: 50%;
+  background: #e66300;
+  color: #1a0c04;
+  pointer-events: none;
+}
+
+.account-panel__stats {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  min-width: 0;
+  text-align: center;
+}
+
+.account-panel__stat {
+  display: grid;
+  gap: 1px;
+  justify-items: center;
+  min-width: 0;
+  padding: 4px 2px;
+  color: var(--uni-text);
+}
+
+.account-panel__stat strong {
   display: inline-flex;
-  min-height: 44px;
   align-items: center;
-  padding: 0 14px;
-  border: 1px solid var(--uni-accent);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--uni-accent-text);
-  font-size: 12px;
+  font-size: 16px;
   font-weight: 900;
+  line-height: 1.2;
+}
+
+.account-panel__stat > span {
+  color: var(--uni-muted);
+  font-size: 12px;
+}
+
+.account-panel__stat-button {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.account-panel__stat-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .account-panel__photo-input {
@@ -134,34 +182,32 @@
 }
 
 .identity-avatar {
-  width: 48px;
-  min-width: 48px;
-  height: 48px;
-  border: 2px solid #ff6b00;
-  font-size: 18px;
+  width: 80px;
+  min-width: 80px;
+  height: 80px;
+  border: 3px solid var(--uni-background);
+  font-size: 26px;
 }
 
-.account-panel .identity-avatar.user-avatar--student {
-  border-color: #ff6b00;
+.account-panel .identity-avatar.user-avatar--student,
+.account-panel .identity-avatar.user-avatar--creator {
+  border-color: var(--uni-background);
 }
 
 .account-panel .identity-avatar.user-avatar--fallback {
-  background: #ff6b00;
-  color: #111;
+  background: #e66300;
+  color: #1a0c04;
 }
 
 .account-panel__identity-copy {
   display: grid;
-  grid-column: 2;
-  grid-row: 1;
   min-width: 0;
-  align-content: center;
-  gap: 3px;
+  gap: 2px;
 }
 
 .account-panel__identity-copy strong {
   overflow: hidden;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 900;
   color: var(--uni-text);
   text-overflow: ellipsis;
@@ -175,9 +221,9 @@
 }
 
 .account-panel__identity-copy .account-panel__username {
-  color: #d4d4d8;
-  font-size: 12px;
-  font-weight: 700;
+  color: var(--uni-muted);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .account-panel__identity-copy p {
@@ -194,33 +240,9 @@
   gap: 8px;
 }
 
-.account-panel__friends-chip {
-  display: inline-flex;
-  min-width: 44px;
-  min-height: 44px;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding: 0 14px;
-  border: 1px solid var(--uni-border-strong);
-  border-radius: 999px;
-  background: var(--uni-fill);
-  color: var(--uni-text);
-  font-family: var(--uni-display-font);
-  font-size: 12px;
-  font-weight: 900;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-.account-panel__friends-chip > span:last-child {
-  color: var(--uni-accent-text);
-  font-size: 16px;
-}
-
-.account-panel__friends-chip:disabled {
-  opacity: 0.55;
+/* Friends is now the middle IG stat (see .account-panel__stat-button). */
+.account-panel__friends-badge {
+  margin-left: 5px;
 }
 
 .account-panel__friends-badge {
@@ -244,16 +266,17 @@
   line-height: 1.4;
 }
 
+/* IG segmented-button look: neutral fill, square-ish corners. */
 .account-panel__edit-button {
   flex: 1;
   min-height: 44px;
   padding: 0 14px;
   border: 0;
-  border-radius: 999px;
-  background: #ff6a00;
-  color: #111;
-  font-size: 12px;
-  font-weight: 900;
+  border-radius: 10px;
+  background: var(--uni-surface-raised);
+  color: var(--uni-text);
+  font-size: 14px;
+  font-weight: 800;
   cursor: pointer;
 }
 
@@ -262,8 +285,8 @@
   padding: 0 16px;
   border: 0;
   border-radius: 999px;
-  background: #ff6a00;
-  color: #111;
+  background: #e66300;
+  color: #1a0c04;
   font-family: var(--uni-display-font);
   font-size: 12px;
   font-weight: 900;
@@ -294,15 +317,15 @@
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: #d4d4d8;
+  color: #e2d6cc;
   font-size: 12px;
   font-weight: 900;
   cursor: pointer;
 }
 
 .profile-identity-toggle__segments button.is-active {
-  background: #ff6a00;
-  color: #111;
+  background: #e66300;
+  color: #1a0c04;
 }
 
 .account-panel__switcher {
@@ -337,8 +360,8 @@
 }
 
 .account-panel__switcher button.is-selected {
-  background: #ff6a00;
-  color: #111;
+  background: #e66300;
+  color: #1a0c04;
 }
 
 .account-panel__switcher button:disabled:not(.is-selected) {
@@ -349,17 +372,16 @@
 .account-panel__primary { width: 100%; }
 
 .account-panel__primary {
-  background: #ff6a00;
-  color: #111;
+  border: 0;
+  background: #e66300;
+  color: #1a0c04;
 }
 
 .personal-profile-actions {
   display: grid;
   gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--uni-border);
-  border-radius: 22px;
-  background: linear-gradient(165deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02)), var(--uni-surface);
+  padding: 14px 2px 2px;
+  border-top: 1px solid var(--uni-border);
 }
 
 .personal-profile-actions p {
@@ -377,10 +399,8 @@
 .become-creator-card {
   display: grid;
   gap: 11px;
-  padding: 14px;
-  border: 1px solid var(--uni-border);
-  border-radius: 22px;
-  background: linear-gradient(165deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02)), var(--uni-surface);
+  padding: 14px 2px 2px;
+  border-top: 1px solid var(--uni-border);
   color: var(--uni-text);
 }
 
@@ -426,14 +446,22 @@
   line-height: 1.4;
 }
 
-.profile-edit-card,
-.profile-content-card {
+.profile-edit-card {
   display: grid;
   gap: 10px;
   padding: 14px;
   border: 1px solid var(--uni-border);
-  border-radius: 22px;
-  background: linear-gradient(165deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02)), var(--uni-surface);
+  border-radius: 16px;
+  background: var(--uni-surface);
+  color: var(--uni-text);
+}
+
+/* Flat IG-style section: hairline divider instead of a boxed card. */
+.profile-content-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px 2px 2px;
+  border-top: 1px solid var(--uni-border);
   color: var(--uni-text);
 }
 
@@ -480,7 +508,7 @@
 
 .profile-edit-card input:focus-visible,
 .profile-edit-card textarea:focus-visible {
-  outline: 3px solid #a74200;
+  outline: 3px solid #ff7b1a;
   outline-offset: 2px;
 }
 
@@ -516,8 +544,9 @@
 }
 
 .profile-edit-card__actions .profile-edit-card__save {
-  background: #ff6a00;
-  color: #111;
+  border: 0;
+  background: #e66300;
+  color: #1a0c04;
 }
 
 .profile-content-card__empty {
@@ -525,6 +554,20 @@
   justify-items: center;
   gap: 8px;
   text-align: center;
+}
+
+.profile-content-card__empty::before {
+  display: grid;
+  width: 56px;
+  height: 56px;
+  place-items: center;
+  border: 1.5px solid var(--uni-border-strong);
+  border-radius: 50%;
+  color: var(--uni-accent-text);
+  content: '+';
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .profile-content-card__empty p {
@@ -557,9 +600,9 @@
 }
 
 .profile-map-sharing__row > button.is-active {
-  border-color: #ff6a00;
-  background: #ff6a00;
-  color: #111;
+  border-color: #e66300;
+  background: #e66300;
+  color: #1a0c04;
 }
 
 .profile-map-sharing__row > button:disabled {
@@ -620,17 +663,17 @@
   width: 26px;
   height: 26px;
   border-radius: 50%;
-  background: #a1a1aa;
+  background: #a89f97;
   transition: transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 .profile-switch.is-on {
-  border-color: #ff6a00;
-  background: #ff6a00;
+  border-color: #e66300;
+  background: #e66300;
 }
 
 .profile-switch.is-on span {
-  background: #111;
+  background: #1a0c04;
   transform: translateX(10px);
 }
 
@@ -660,7 +703,7 @@
   height: 52px;
   place-items: center;
   border-radius: 16px;
-  background: linear-gradient(145deg, #ff9a45, #ff6a00);
+  background: linear-gradient(145deg, #e66300, #ff7b1a);
   font-size: 25px;
 }
 
@@ -693,10 +736,8 @@
 .creator-tools__section {
   display: grid;
   gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--uni-border);
-  border-radius: 22px;
-  background: linear-gradient(165deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02)), var(--uni-surface);
+  padding: 14px 2px 2px;
+  border-top: 1px solid var(--uni-border);
   color: var(--uni-text);
 }
 
@@ -707,8 +748,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 14px;
-  border-radius: 16px;
+  padding: 10px 2px;
 }
 
 .profile-bookings--compact h3 {
@@ -773,9 +813,9 @@
 }
 
 .availability-toggle.is-on {
-  border-color: #ff6a00;
-  background: #ff6a00;
-  color: #111;
+  border-color: #e66300;
+  background: #e66300;
+  color: #1a0c04;
 }
 
 .creator-tools__upload input {
@@ -791,7 +831,7 @@
 .profile-post-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 7px;
+  gap: 3px;
 }
 
 .profile-post-grid img {
@@ -799,7 +839,7 @@
   width: 100%;
   height: auto;
   aspect-ratio: 1;
-  border-radius: 12px;
+  border-radius: 4px;
   background: var(--uni-surface-raised);
   object-fit: cover;
 }
@@ -843,7 +883,7 @@
   align-items: center;
   justify-content: center;
   padding: 0 16px;
-  border: 1px solid rgba(255, 179, 107, 0.45);
+  border: 1px solid rgba(255, 178, 122, 0.45);
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.06);
   color: var(--uni-accent-text);
@@ -900,7 +940,7 @@
   margin: 0;
   overflow: hidden;
   border-radius: 12px;
-  background: #21160f;
+  background: var(--uni-surface-raised);
 }
 
 .portfolio-grid img {
@@ -947,7 +987,7 @@
 
 .booking-card p {
   margin: 0;
-  color: #d4d4d8;
+  color: #e2d6cc;
   line-height: 1.4;
 }
 
@@ -986,7 +1026,7 @@
   aspect-ratio: 1;
   padding: 8px;
   border-radius: 10px;
-  background: #fff;
+  background: #fffdfb;
 }
 
 .booking-card__qr p {
@@ -1018,7 +1058,7 @@
 }
 
 .account-panel__notice {
-  background: rgba(255, 106, 0, 0.18);
+  background: rgba(230, 99, 0, 0.18);
   color: var(--uni-text);
 }
 
@@ -1028,8 +1068,8 @@
   padding: 0 14px;
   border: 0;
   border-radius: 999px;
-  background: #ff6a00;
-  color: #111;
+  background: #e66300;
+  color: #1a0c04;
   font-family: var(--uni-display-font);
   font-size: 12px;
   font-weight: 900;
@@ -1038,7 +1078,7 @@
 
 .account-panel button:focus-visible,
 .creator-tools__upload:focus-within {
-  outline: 3px solid #ff6a00;
+  outline: 3px solid #e66300;
   outline-offset: 3px;
 }
 
@@ -1054,24 +1094,17 @@
   cursor: not-allowed;
 }
 
-/* Gen-Z accent: neon orange gradient on the primary action buttons */
-.account-panel__edit-button,
-.account-panel__switch-profile,
-.account-panel__primary,
-.account-panel__secondary,
-.profile-edit-card__actions .profile-edit-card__save,
-.availability-toggle.is-on,
-.profile-map-sharing__row > button.is-active {
-  background: linear-gradient(120deg, #ff6b00 0%, #ff8a3d 45%, #ffc46b 100%);
-}
+/* IG/Snap rule: one solid orange for primary actions and selected states.
+   No light-peach gradients, so buttons stop clashing on dark mode.
+   Edit profile stays neutral (IG segmented button), handled above. */
 
 .verification-notice {
   display: grid;
   gap: 8px;
   padding: 12px;
-  border: 1px solid rgba(255, 106, 0, 0.5);
+  border: 1px solid rgba(230, 99, 0, 0.5);
   border-radius: 16px;
-  background: rgba(255, 106, 0, 0.13);
+  background: rgba(230, 99, 0, 0.13);
 }
 
 .verification-notice p { margin: 0; }
@@ -1121,7 +1154,7 @@
 
 .verification-notice__link:focus-visible,
 .verification-notice__button:focus-visible {
-  outline: 3px solid #ff6a00;
+  outline: 3px solid #e66300;
   outline-offset: 3px;
 }
 

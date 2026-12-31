@@ -6,11 +6,28 @@
 }
 
 .sharing-control__status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   margin: 0;
-  color: var(--uni-accent-text);
+  color: var(--uni-text);
   font-size: 14px;
   font-weight: 700;
   line-height: 1.45;
+}
+
+.sharing-control__status::before {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--uni-muted);
+  content: '';
+}
+
+.sharing-control.is-sharing .sharing-control__status::before {
+  background: #34d399;
+  box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.22);
 }
 
 .sharing-control__durations {
@@ -35,19 +52,21 @@
   opacity: 0.6;
 }
 
+/* IG segmented control: grey track, inverted selected segment. */
 .sharing-control__options {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--uni-fill);
 }
 
 .sharing-control__option {
   position: relative;
   display: block;
   min-width: 44px;
-  border: 1px solid var(--uni-border);
   border-radius: 999px;
-  background: var(--uni-surface-raised);
   color: var(--uni-text);
   font-size: 13px;
   font-weight: 800;
@@ -55,9 +74,8 @@
 }
 
 .sharing-control__option.is-selected {
-  border-color: var(--uni-accent);
-  background: rgba(255, 107, 0, 0.18);
-  color: var(--uni-text);
+  background: var(--uni-text);
+  color: var(--uni-background);
 }
 
 .sharing-control__option input {
@@ -80,7 +98,7 @@
 }
 
 .sharing-control__option input:focus-visible + span {
-  outline: 3px solid #ffd2ad;
+  outline: 3px solid #ffd0b0;
   outline-offset: 2px;
 }
 
@@ -93,7 +111,7 @@
 
 .sharing-control__hint {
   margin: 0;
-  color: #ffd2ad;
+  color: #ffd0b0;
   font-size: 12px;
   line-height: 1.5;
 }
@@ -105,10 +123,10 @@
   align-items: center;
   justify-content: center;
   padding: 0 16px;
-  border: 1px solid var(--uni-accent);
+  border: 0;
   border-radius: 999px;
   background: var(--uni-accent);
-  color: #111;
+  color: #1a0c04;
   font: inherit;
   font-size: 14px;
   font-weight: 900;
@@ -116,7 +134,7 @@
 }
 
 .sharing-control__primary:focus-visible {
-  outline: 3px solid #ffd2ad;
+  outline: 3px solid #ffd0b0;
   outline-offset: 2px;
 }
 

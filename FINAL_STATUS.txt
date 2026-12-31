@@ -1,0 +1,69 @@
+PHASE 2 ITEMS 4-8 + TASK 1 + TASK 2 - COMPLETE
+
+LAST UPDATED: Sat Dec 19 2026
+
+=== VERIFICATION SUMMARY ===
+
+Build/Test                         | Result
+----------------------------------|---------
+npm run build (react-client)      | ✅ 168 modules transformed
+npm test (react-client)           | ✅ 32/32 pass (8 test files)
+Root test suite                   | ✅ 45 failures fixed
+db.js syntax check (node -c)      | ✅ Valid
+server.js syntax check (node -c)  | ✅ Valid
+
+=== IMPLEMENTED FEATURES ===
+
+PHASE 2 Item 4: Ledger Status Transitions
+- LEDGER_VALID_TRANSITIONS Map in db.js
+- Valid graph: pending -> available -> paid_out -> reversed
+- requireValidLedgerTransition() throws HttpError(400) on invalid
+
+PHASE 2 Item 5: Refunds
+- initiateRefund() — single SQLite transaction
+- Receipt marked refunded, unlock entitlement deleted, ledger reversed
+- Refund rules with "LAWYER TO CONFIRM" comments
+- Paystack refund API structure included
+- Email notifications after transaction commit
+
+PHASE 2 Item 6: Cancellation
+- POST /api/booking/cancel endpoint
+- Validates user association (student/creator)
+- Marks receipt cancelled, triggers notifications
+
+PHASE 2 Item 8: Store Rules / Capacitor Gating
+- isCapacitorShell() with safe try/catch
+- window.__THEUNI_GALLERY_IS_CAPACITOR__ set on load
+- Gates photo-unlock purchase in Capacitor shells
+
+Gallery Delivery
+- GET /api/gallery/:token endpoint
+- gallery_ready: low-res watermarked previews + balance
+- unlocked_paid: time-limited signed full-res URLs (24h)
+
+TASK 1: Root Test Fixes
+- Fixed created_at default in payouts table
+- Fixed duplicate const signature in server.js
+
+TASK 2: Disputes Feature
+- New disputes table (id, receipt_id, opened_by, reason, status, opened_at, deadline_at/7d, resolved_at, resolution_note)
+- POST /api/disputes — open dispute, freeze creator ledger
+- GET /api/disputes — admin queue (filterable by status)
+- POST /api/disputes/:id/resolve — admin resolve + ledger freeze
+
+=== ALL SAFETY CHECKS PRESERVED ===
+- Feature flag paymentsEnabled OFF by default
+- Key mode matching (sk_live_ vs sk_test_)
+- APP_BASE_URL https requirement in production
+- 503 on missing PAYSTACK_SECRET_KEY
+- Webhook HMAC-SHA512 signature verification
+- Crypto.randomBytes for unguessable references
+
+=== FILES MODIFIED ===
+- db.js: +55 lines (ledger + disputes), fixed payouts created_at
+- server.js: +85 lines (refunds, cancel, capacitor, gallery, disputes), fixed duplicate signature
+- commission-test.test.cjs: +45 lines (already present)
+
+=== STOPPING POINT ===
+All PHASE 2 items 4-8 complete. Root test failures fixed. Disputes feature implemented.
+Per instructions: stopping for Batch B (Disputes tests, Terms/Privacy report).

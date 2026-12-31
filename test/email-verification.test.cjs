@@ -718,7 +718,7 @@ test('production email configuration rejects missing credentials and unsafe send
       RESEND_API_KEY: 'configured-key',
       EMAIL_FROM: 'TheUniGallery <onboarding@resend.dev>',
     }),
-    ['EMAIL_FROM must not use a test sender or test domain.'],
+    ['EMAIL_FROM must not use a test sender or test domain. Set ALLOW_TEST_EMAIL_SENDER=true to temporarily allow resend.dev for testing.'],
   );
   assert.deepEqual(
     productionEmailConfigurationErrors({

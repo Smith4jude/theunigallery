@@ -18,7 +18,7 @@
 
 .creator-availability-control__status span,
 .creator-availability-control__muted {
-  color: var(--uni-muted, #c4c4c7);
+  color: var(--uni-muted, #d3c8bf);
 }
 
 .creator-availability-control__duration {
@@ -59,8 +59,8 @@
 }
 
 .creator-availability-control__primary {
-  background: #ff6a00;
-  color: #111;
+  background: #e66300;
+  color: #1a0c04;
 }
 
 .creator-availability-control__secondary {

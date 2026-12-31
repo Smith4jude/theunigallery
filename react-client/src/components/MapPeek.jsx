@@ -6,8 +6,10 @@ import Avatar from './Avatar.jsx'
 import BottomSheet from './BottomSheet.jsx'
 import './MapPeek.css'
 
+const VISIBLE_RADAR_BANDS = new Set([50, 100, 200])
+
 function bandLabel(band) {
-  return Number.isFinite(band) ? `Within ${band} m` : 'Distance hidden'
+  return VISIBLE_RADAR_BANDS.has(band) ? `Within ${band} m` : 'Distance hidden'
 }
 
 export default function MapPeek({

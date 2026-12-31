@@ -1,5 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "ignorePatterns": ["src/pages/Register.proto.jsx"],
   "plugins": ["react", "oxc"],
   "rules": {
     "react/rules-of-hooks": "error",

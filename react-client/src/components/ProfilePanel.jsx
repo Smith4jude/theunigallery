@@ -6,11 +6,10 @@ import Avatar from './Avatar.jsx'
 import BottomSheet from './BottomSheet.jsx'
 import { useOverlayBackHandler } from '../lib/useOverlayBackHandler.js'
 import CreatorAvailabilityControls from './CreatorAvailabilityControls.jsx'
-import SharingControl from './SharingControl.jsx'
 import SwitchProfileSheet from './SwitchProfileSheet.jsx'
 import { compressPostPhoto } from '../photographerImageCompression.js'
 import { getErrorMessage, requestJson } from '../lib/api.js'
-import { CURRENCY_SYMBOL } from '../config.js'
+import { CURRENCY_SYMBOL, PAYMENTS_ENABLED } from '../config.js'
 import './ProfilePanel.css'
 
 function normalizeDisplayName(value) {
@@ -44,6 +43,7 @@ async function fetchCreatorData() {
 export default function ProfilePanel({
   user,
   pendingFriendRequests = 0,
+  friendCount = null,
   onCreatePost,
   onIdentityChanged,
 }) {
@@ -104,6 +104,12 @@ export default function ProfilePanel({
   const showEmptyBookings = Boolean(user?.emailVerified &&
     personalBookingsLoadedIdentity === activeIdentity?.id &&
     !personalBookingsError && bookings.length === 0)
+  const postsCount = profilePosts.identityId === activeIdentity?.id
+    ? (Number.isInteger(profilePosts.count) ? profilePosts.count : posts.length)
+    : 0
+  const bookingsLoaded = isCreator
+    ? creatorDataLoadedIdentity === activeIdentity?.id
+    : personalBookingsLoadedIdentity === activeIdentity?.id
 
   useEffect(() => {
     if (!activeIdentity?.id) return
@@ -228,26 +234,6 @@ export default function ProfilePanel({
       setActionNotice(available ? 'Your Creator availability was updated.' : 'You are hidden from the Map.')
     } catch (error) {
       setActionError(getErrorMessage(error, 'Could not update availability.'))
-    } finally {
-      setBusyAction('')
-    }
-  }
-
-  async function updatePersonalSharing(mode, duration) {
-    setActionError('')
-    setActionNotice('')
-    setBusyAction('sharing')
-    try {
-      await requestJson('/api/map-sharing', {
-        method: 'POST',
-        body: JSON.stringify({ mode, ...(duration ? { duration } : {}) }),
-      })
-      await onIdentityChanged?.()
-      setActionNotice(mode === 'friends'
-        ? 'Friends sharing is on.'
-        : 'Sharing is off. Nobody can see you on the map.')
-    } catch (error) {
-      setActionError(getErrorMessage(error, 'Could not update map sharing.'))
     } finally {
       setBusyAction('')
     }
@@ -477,31 +463,78 @@ export default function ProfilePanel({
       </header>
 
       <section className="account-panel__identity" aria-label="Profile details">
-        <div className="account-panel__avatar-wrap">
-          <button
-            aria-label={isUploadingPhoto ? 'Uploading profile photo' : 'Change photo'}
-            className="account-panel__avatar-button"
-            disabled={isUploadingPhoto}
-            onClick={() => photoInputRef.current?.click()}
-            type="button"
-          >
-            <Avatar
-              className="identity-avatar"
-              name={displayName}
-              photoUrl={displayPhoto}
-              role={isCreator ? 'creator' : 'student'}
+        <div className="account-panel__identity-main">
+          <div className="account-panel__avatar-wrap">
+            <button
+              aria-label={isUploadingPhoto ? 'Uploading profile photo' : 'Change photo'}
+              className="account-panel__avatar-button"
+              disabled={isUploadingPhoto}
+              onClick={() => photoInputRef.current?.click()}
+              type="button"
+            >
+              <span className="account-panel__avatar-ring">
+                <Avatar
+                  className="identity-avatar"
+                  name={displayName}
+                  photoUrl={displayPhoto}
+                  role={isCreator ? 'creator' : 'student'}
+                />
+              </span>
+              <span className="account-panel__avatar-badge" aria-hidden="true">
+                <svg height="15" viewBox="0 0 24 24" width="15">
+                  <path
+                    d="M4 8.5A1.5 1.5 0 0 1 5.5 7h1.7l1.6-2.2A1 1 0 0 1 9.6 4.3h4.8a1 1 0 0 1 .8.5L16.8 7h1.7A1.5 1.5 0 0 1 20 8.5v8A1.5 1.5 0 0 1 18.5 18h-13A1.5 1.5 0 0 1 4 16.5v-8Z"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                  />
+                  <circle cx="12" cy="12.6" fill="none" r="3.2" stroke="currentColor" strokeWidth="1.8" />
+                </svg>
+              </span>
+              <span className="sr-only">{isUploadingPhoto ? 'Uploading…' : 'Change photo'}</span>
+            </button>
+            <input
+              ref={photoInputRef}
+              accept="image/jpeg,image/png,image/webp"
+              aria-label="Upload profile photo"
+              className="account-panel__photo-input"
+              disabled={isUploadingPhoto}
+              onChange={(event) => void changeProfilePhoto(event)}
+              type="file"
             />
-            <span className="account-panel__change-photo">{isUploadingPhoto ? 'Uploading…' : 'Change photo'}</span>
-          </button>
-          <input
-            ref={photoInputRef}
-            accept="image/jpeg,image/png,image/webp"
-            aria-label="Upload profile photo"
-            className="account-panel__photo-input"
-            disabled={isUploadingPhoto}
-            onChange={(event) => void changeProfilePhoto(event)}
-            type="file"
-          />
+          </div>
+          <div className="account-panel__stats" aria-label="Profile summary">
+            <div className="account-panel__stat">
+              <strong>{postsCount}</strong>
+              <span>Posts</span>
+            </div>
+            <button
+              aria-describedby={!isCreator ? undefined : 'friends-personal-hint'}
+              aria-label={!isCreator && pendingFriendRequests > 0
+                ? `Friends, ${pendingFriendRequests} pending friend request${pendingFriendRequests === 1 ? '' : 's'}`
+                : 'Friends'}
+              className="account-panel__friends-chip account-panel__stat account-panel__stat-button"
+              disabled={isCreator}
+              onClick={() => navigate('/friends')}
+              type="button"
+            >
+              <strong>
+                {Number.isInteger(friendCount) ? friendCount : '—'}
+                {!isCreator && pendingFriendRequests > 0 && (
+                  <span className="account-panel__friends-badge">
+                    <span aria-hidden="true">
+                      {pendingFriendRequests > 99 ? '99+' : pendingFriendRequests}
+                    </span>
+                  </span>
+                )}
+              </strong>
+              <span>Friends</span>
+            </button>
+            <div className="account-panel__stat">
+              <strong>{bookingsLoaded ? bookings.length : '—'}</strong>
+              <span>Bookings</span>
+            </div>
+          </div>
         </div>
         <div className="account-panel__identity-copy">
           <strong>{displayName}</strong>
@@ -513,26 +546,6 @@ export default function ProfilePanel({
           {profileBio && <p>{profileBio}</p>}
         </div>
         <div className="account-panel__identity-actions">
-          <button
-            aria-describedby={!isCreator ? undefined : 'friends-personal-hint'}
-            aria-label={!isCreator && pendingFriendRequests > 0
-              ? `Friends, ${pendingFriendRequests} pending friend request${pendingFriendRequests === 1 ? '' : 's'}`
-              : 'Friends'}
-            className="account-panel__friends-chip"
-            disabled={isCreator}
-            onClick={() => navigate('/friends')}
-            type="button"
-          >
-            <span>Friends</span>
-            {!isCreator && pendingFriendRequests > 0 && (
-              <span className="account-panel__friends-badge">
-                <span aria-hidden="true">
-                  {pendingFriendRequests > 99 ? '99+' : pendingFriendRequests}
-                </span>
-              </span>
-            )}
-            <span aria-hidden="true">›</span>
-          </button>
           <button
             className="account-panel__edit-button"
             onClick={beginProfileEdit}
@@ -731,7 +744,9 @@ export default function ProfilePanel({
                     : 'Booking requests are turned off.'}
                 </p>
                 <p className="creator-tools__muted">
-                  Creators set their own prices. Payment is arranged directly between you and the creator. TheUniGallery does not process payments.
+                  {PAYMENTS_ENABLED
+                    ? 'Creators set their own prices. Payment is arranged directly between you and the creator. TheUniGallery does not process payments.'
+                    : 'Creators set their own prices. Payment is arranged directly between you and the creator. TheUniGallery does not process payments.'}
                 </p>
               </div>
               <button
@@ -772,12 +787,12 @@ export default function ProfilePanel({
                     see your paired photos.
                   </p>
                 )}
-                {booking.paymentStatus !== 'paid' && booking.pairing?.status !== 'claimed' && (
+                {PAYMENTS_ENABLED && booking.paymentStatus !== 'paid' && booking.pairing?.status !== 'claimed' && (
                   <p className="booking-card__hint">
                     Awaiting student verification (demo) — the QR code generates after they verify.
                   </p>
                 )}
-                {booking.paymentStatus === 'paid' && booking.pairing?.status === 'waiting' && (
+                {(!PAYMENTS_ENABLED || booking.paymentStatus === 'paid') && booking.pairing?.status !== 'claimed' && booking.status === 'accepted' && (
                   <>
                     <div className="booking-card__actions">
                       <button
@@ -850,18 +865,6 @@ export default function ProfilePanel({
         </div>
       ) : (
         <>
-          <section className="creator-tools__section profile-map-sharing">
-            <h3>Map sharing</h3>
-            <SharingControl
-              busy={busyAction === 'sharing'}
-              emailVerified={user?.emailVerified === true}
-              expiresAt={user?.personalSharingExpiresAt}
-              mode={user?.personalSharingMode}
-              onStart={(duration) => void updatePersonalSharing('friends', duration)}
-              onStop={() => void updatePersonalSharing('ghost')}
-            />
-          </section>
-
           <section className="profile-content-card" aria-label="My posts">
             <h3>My posts</h3>
             {postsError && <p className="creator-tools__error" role="alert">{postsError}</p>}
@@ -933,7 +936,7 @@ export default function ProfilePanel({
                     <p>{booking.details}</p>
                   </>
                 )}
-                {booking.paymentStatus !== 'paid' && booking.pairing?.status !== 'claimed' && (
+                {PAYMENTS_ENABLED && booking.paymentStatus !== 'paid' && booking.pairing?.status !== 'claimed' && (
                   <>
                     <div className="booking-card__actions">
                       <button
@@ -951,7 +954,7 @@ export default function ProfilePanel({
                     </p>
                   </>
                 )}
-                {booking.paymentStatus === 'paid' && booking.pairing?.status === 'waiting' && (
+                {(!PAYMENTS_ENABLED || booking.paymentStatus === 'paid') && booking.pairing?.status !== 'claimed' && booking.status === 'accepted' && (
                   <div className="booking-card__actions">
                     <button
                       disabled={busyAction === `pairing-${booking.id}`}

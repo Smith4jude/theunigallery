@@ -17,7 +17,7 @@
   border-radius: 46px;
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.65);
   background:
-    radial-gradient(circle at 50% 108%, rgba(255, 107, 0, 0.22) 0%, transparent 62%),
+    radial-gradient(circle at 50% 108%, rgba(230, 99, 0, 0.22) 0%, transparent 62%),
     var(--uni-background);
   color: var(--uni-text);
   font-size: 12px;
@@ -141,7 +141,7 @@
   border: 1px solid var(--uni-accent);
   border-radius: 999px;
   background: var(--uni-accent);
-  color: #111;
+  color: #1a0c04;
   font: inherit;
   font-weight: 800;
   text-align: center;
@@ -183,8 +183,8 @@
   height: 40px;
   place-items: center;
   border-radius: 50%;
-  background: #ff6a00;
-  color: #17110e;
+  background: #e66300;
+  color: #1a0c04;
   font-weight: 900;
 }
 
@@ -242,7 +242,7 @@
 .friends-screen button:focus-visible,
 .friends-screen input:focus-visible,
 .friends-screen a:focus-visible {
-  outline: 3px solid #ff6a00;
+  outline: 3px solid #e66300;
   outline-offset: 3px;
 }
 

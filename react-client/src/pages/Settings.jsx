@@ -106,6 +106,13 @@ export default function Settings() {
   const [pairingBusy, setPairingBusy] = useState(false)
   const [isFaceConsentOpen, setIsFaceConsentOpen] = useState(false)
   const [faceConfirmAction, setFaceConfirmAction] = useState(null)
+  const [isExportDialogOpen, setIsExportDialogOpen] = useState(false)
+  const [exportPassword, setExportPassword] = useState('')
+  const [exportError, setExportError] = useState('')
+  const [featureFlags, setFeatureFlags] = useState({
+    faceMatchEnabled: false,
+    paywallUnlocksEnabled: false,
+  })
 
   useEffect(() => {
     if (!creatorActive) return undefined
@@ -128,6 +135,20 @@ export default function Settings() {
         )
       })
       .catch(() => { if (active) setSavedCreators([]) })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    requestJson('/api/public-config')
+      .then((config) => {
+        if (!active || !config) return
+        setFeatureFlags({
+          faceMatchEnabled: config.faceMatchEnabled === true,
+          paywallUnlocksEnabled: config.paywallUnlocksEnabled === true,
+        })
+      })
+      .catch(() => {})
     return () => { active = false }
   }, [])
 
@@ -322,8 +343,8 @@ export default function Settings() {
       const session = await refreshSession()
       if (!session.authenticated) throw new Error('Could not refresh your settings.')
       setActionNotice(allowGeminiPhotoMatching
-        ? 'Gemini photo matching is on. Clients can search your gallery with Visual Match.'
-        : 'Gemini photo matching is off. Clients can no longer search your gallery.')
+        ? 'Gemini photo matching is on. New uploads may be checked automatically for consented clients, and clients can use Visual Match on your gallery.'
+        : 'Gemini photo matching is off. New uploads will not be auto-matched and clients can no longer search your gallery.')
     } catch (error) {
       setActionError(getErrorMessage(error, 'Could not update Gemini photo matching.'))
     } finally {
@@ -342,7 +363,7 @@ export default function Settings() {
       })
       setSettings((current) => ({ ...current, faceMatchOptIn: data.faceMatchOptIn }))
       setActionNotice(faceMatchOptIn
-        ? 'Face matching is on.'
+        ? 'Visual match is on. Your saved reference photo may be used for matching, including automatic checks when new creator photos are uploaded.'
         : 'Find my photos is off. Your saved reference photo and AI-match results were deleted.')
       return true
     } catch (error) {
@@ -388,15 +409,27 @@ export default function Settings() {
     }
   }
 
-  async function downloadMyData() {
+  function openExportDialog() {
     setActionError('')
     setActionNotice('')
+    setExportError('')
+    setExportPassword('')
+    setIsExportDialogOpen(true)
+  }
+
+  async function handleExportSubmit(password) {
+    if (settings?.passwordLoginEnabled && !password.trim()) {
+      setExportError('Enter your password to download your data.')
+      return
+    }
+    setActionError('')
+    setActionNotice('')
+    setExportError('')
     setPendingAction('export')
     try {
-      let exportPassword = null
+      let body = {}
       if (settings?.passwordLoginEnabled) {
-        exportPassword = window.prompt('Enter your password to download your data')
-        if (!exportPassword) return
+        body = { password }
       } else {
         const { code, state } = await requestGoogleAuthorizationCode('export')
         await completeGoogleAuthorization({ code, state })
@@ -406,7 +439,7 @@ export default function Settings() {
         credentials: 'same-origin',
         cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(exportPassword ? { password: exportPassword } : {}),
+        body: JSON.stringify(body),
       })
       if (!response.ok) {
         const data = await response.json().catch(() => null)
@@ -421,9 +454,13 @@ export default function Settings() {
       link.click()
       link.remove()
       URL.revokeObjectURL(url)
+      setIsExportDialogOpen(false)
+      setExportPassword('')
       setActionNotice('Your data download has started.')
     } catch (error) {
-      setActionError(getErrorMessage(error, 'Could not download your data.'))
+      const message = getErrorMessage(error, 'Could not download your data.')
+      setExportError(message)
+      setActionError(message)
     } finally {
       setPendingAction('')
     }
@@ -946,7 +983,7 @@ export default function Settings() {
                     action={(
                       <button
                         className="settings-link-pill"
-                        onClick={() => navigate('/home', { state: { openProfile: true } })}
+                        onClick={() => navigate('/home', { state: { openSharing: true } })}
                         type="button"
                       >
                         Map sharing
@@ -960,15 +997,15 @@ export default function Settings() {
                 <section className="settings-card" aria-labelledby="settings-pymk-title">
                   <p className="settings-card__eyebrow" id="settings-pymk-title">PEOPLE YOU MAY KNOW</p>
                   <SettingsRow
-                    detail="When off, the People you may know rail is hidden from your Discover."
+                    detail="Off by default. When on, Discover can show people you may know using only mutual accepted friends — two or more mutuals are required. Your location, radar, events, bookings, and creator connections are never used. Turn this off to hide the rail."
                     action={(
                       <button
-                        aria-label={`Show people you may know ${settings.hidePeopleYouMayKnow === true ? 'off' : 'on'}`}
-                        aria-pressed={settings.hidePeopleYouMayKnow !== true}
-                        className={`settings-switch${settings.hidePeopleYouMayKnow === true ? '' : ' is-on'}`}
+                        aria-label={`Show people you may know ${settings.hidePeopleYouMayKnow === false ? 'on' : 'off'}`}
+                        aria-pressed={settings.hidePeopleYouMayKnow === false}
+                        className={`settings-switch${settings.hidePeopleYouMayKnow === false ? ' is-on' : ''}`}
                         disabled={pendingAction === 'people-you-may-know'}
                         onClick={() => void updatePeopleYouMayKnow({
-                          hidePeopleYouMayKnow: settings.hidePeopleYouMayKnow !== true,
+                          hidePeopleYouMayKnow: settings.hidePeopleYouMayKnow === false,
                         })}
                         type="button"
                       >
@@ -979,15 +1016,15 @@ export default function Settings() {
                     Show people you may know
                   </SettingsRow>
                   <SettingsRow
-                    detail="When off, other students will not see you in their People you may know. Your location, friends, and bookings stay private either way."
+                    detail="Off by default. When on, other students can see your name, profile photo, and mutual-friend count when you share two or more mutual accepted friends. Only mutual friends are used — never your location, radar, events, bookings, or creator connections."
                     action={(
                       <button
-                        aria-label={`Suggest me to others ${settings.suggestMe === false ? 'off' : 'on'}`}
-                        aria-pressed={settings.suggestMe !== false}
-                        className={`settings-switch${settings.suggestMe === false ? '' : ' is-on'}`}
+                        aria-label={`Let others find me through mutual friends ${settings.suggestMe === true ? 'on' : 'off'}`}
+                        aria-pressed={settings.suggestMe === true}
+                        className={`settings-switch${settings.suggestMe === true ? ' is-on' : ''}`}
                         disabled={pendingAction === 'people-you-may-know'}
                         onClick={() => void updatePeopleYouMayKnow({
-                          suggestMe: settings.suggestMe === false,
+                          suggestMe: settings.suggestMe !== true,
                         })}
                         type="button"
                       >
@@ -995,7 +1032,7 @@ export default function Settings() {
                       </button>
                     )}
                   >
-                    Suggest me to others
+                    Let others find me through mutual friends
                   </SettingsRow>
                 </section>
 
@@ -1022,7 +1059,7 @@ export default function Settings() {
                       Show me on the map
                     </SettingsRow>
                     <SettingsRow
-                      detail="Clients can search your public gallery with Visual Match. Your photos are sent to Google's Gemini service for matching."
+                      detail="When on, eligible clients can use Visual Match on your public gallery, and new uploads may be checked automatically in the background against saved reference photos from clients who consented. Your photos are sent to Google Gemini for matching."
                       action={(
                         <button
                           aria-label={`Gemini photo matching ${user?.allowGemini ? 'on' : 'off'}`}
@@ -1132,41 +1169,43 @@ export default function Settings() {
                   </section>
                 )}
 
-                <section className="settings-card" aria-labelledby="settings-face-match">
-                  <p className="settings-card__eyebrow" id="settings-face-match">VISUAL MATCH</p>
-                  <SettingsRow
-                    detail="Visual Match compares your saved reference photo with photos Digital Creators uploaded, using Google Gemini. Matching can be wrong. Turn it off or delete your reference image any time to delete the reference photo and results."
-                    action={(
-                      <button
-                        aria-label={`Visual match ${settings.faceMatchOptIn ? 'on' : 'off'}`}
-                        aria-pressed={settings.faceMatchOptIn === true}
-                        className={`settings-switch${settings.faceMatchOptIn ? ' is-on' : ''}`}
-                        disabled={pendingAction === 'face-match'}
-                        onClick={handleFaceMatchToggle}
-                        type="button"
-                      >
-                        <span />
-                      </button>
+                {featureFlags.faceMatchEnabled && (
+                  <section className="settings-card" aria-labelledby="settings-face-match">
+                    <p className="settings-card__eyebrow" id="settings-face-match">VISUAL MATCH</p>
+                    <SettingsRow
+                      detail="When on, Visual Match can run automatically in the background when Digital Creators upload new photos, and when you use Find My Photos. Your saved reference photo is compared with eligible uploaded creator photos using Google Gemini. Matches can be wrong. Turn it off or delete your reference image any time to delete the reference photo and results."
+                      action={(
+                        <button
+                          aria-label={`Visual match ${settings.faceMatchOptIn ? 'on' : 'off'}`}
+                          aria-pressed={settings.faceMatchOptIn === true}
+                          className={`settings-switch${settings.faceMatchOptIn ? ' is-on' : ''}`}
+                          disabled={pendingAction === 'face-match'}
+                          onClick={handleFaceMatchToggle}
+                          type="button"
+                        >
+                          <span />
+                        </button>
+                      )}
+                    >
+                      Visual match
+                    </SettingsRow>
+                    {settings.faceMatchConsentStale && (
+                      <p className="settings-help" role="status">
+                        Your saved consent is for an older version, so Visual
+                        Match is off. Your reference photo is kept but is not
+                        used until you agree again.
+                      </p>
                     )}
-                  >
-                    Visual match
-                  </SettingsRow>
-                  {settings.faceMatchConsentStale && (
-                    <p className="settings-help" role="status">
-                      Your saved consent is for an older version, so Visual
-                      Match is off. Your reference photo is kept but is not
-                      used until you agree again.
-                    </p>
-                  )}
-                  <button
-                    className="settings-outline-button settings-outline-button--danger"
-                    disabled={pendingAction === 'face-data'}
-                    onClick={() => setFaceConfirmAction('delete')}
-                    type="button"
-                  >
-                    {pendingAction === 'face-data' ? 'Deleting…' : 'Delete my reference image'}
-                  </button>
-                </section>
+                    <button
+                      className="settings-outline-button settings-outline-button--danger"
+                      disabled={pendingAction === 'face-data'}
+                      onClick={() => setFaceConfirmAction('delete')}
+                      type="button"
+                    >
+                      {pendingAction === 'face-data' ? 'Deleting…' : 'Delete my reference image'}
+                    </button>
+                  </section>
+                )}
 
                 <section className="settings-card" aria-labelledby="settings-blocked-title">
                   <p className="settings-card__eyebrow" id="settings-blocked-title">BLOCKED USERS</p>
@@ -1243,7 +1282,7 @@ export default function Settings() {
                   <button
                     className="settings-link-row"
                     disabled={pendingAction === 'export'}
-                    onClick={() => void downloadMyData()}
+                    onClick={openExportDialog}
                     type="button"
                   >
                     {pendingAction === 'export' ? 'Preparing download…' : 'Download my data'}
@@ -1541,6 +1580,63 @@ export default function Settings() {
                 {googleActionBusy ? 'Wait…' : 'Link'}
               </button>
             )}
+          </div>
+        </ModalDialog>
+      )}
+      {isExportDialogOpen && (
+        <ModalDialog
+          busy={pendingAction === 'export'}
+          describedBy="export-data-body"
+          labelledBy="export-data-title"
+          onClose={() => {
+            if (pendingAction === 'export') return
+            setIsExportDialogOpen(false)
+            setExportError('')
+            setExportPassword('')
+          }}
+        >
+          <h2 className="modal-dialog__title" id="export-data-title">Download my data</h2>
+          <div className="modal-dialog__body" id="export-data-body">
+            <p>Download a copy of your TheUniGallery data as a JSON file.</p>
+            {settings?.passwordLoginEnabled ? (
+              <label className="settings-field" htmlFor="export-data-password">
+                <span>Password</span>
+                <input
+                  id="export-data-password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={exportPassword}
+                  onChange={(event) => setExportPassword(event.target.value)}
+                  disabled={pendingAction === 'export'}
+                />
+              </label>
+            ) : (
+              <p>You&apos;ll confirm with Google before your data is downloaded.</p>
+            )}
+            {exportError && <p className="settings-error" role="alert">{exportError}</p>}
+          </div>
+          <div className="modal-dialog__actions">
+            <button
+              className="modal-dialog__button"
+              disabled={pendingAction === 'export'}
+              onClick={() => {
+                setIsExportDialogOpen(false)
+                setExportError('')
+                setExportPassword('')
+              }}
+              type="button"
+            >
+              Cancel
+            </button>
+            <button
+              className="modal-dialog__button modal-dialog__button--primary"
+              disabled={pendingAction === 'export' ||
+                (Boolean(settings?.passwordLoginEnabled) && !exportPassword.trim())}
+              onClick={() => void handleExportSubmit(exportPassword)}
+              type="button"
+            >
+              {pendingAction === 'export' ? 'Preparing download…' : 'Download'}
+            </button>
           </div>
         </ModalDialog>
       )}

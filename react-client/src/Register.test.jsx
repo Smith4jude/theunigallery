@@ -62,19 +62,19 @@ describe('Register', () => {
       expect(screen.getByText('@alex_rivera is available')).toBeTruthy()
       expect(submit.disabled).toBe(false)
     }, { timeout: 2000 })
-    expect(String(mockFetch.mock.calls[0][0])).toContain(
-      '/api/username-availability?name=alex_rivera',
-    )
+    expect(mockFetch.mock.calls.some(([url]) =>
+      String(url).includes('/api/username-availability?name=alex_rivera'))).toBe(true)
   })
 
-  it('normalizes typed usernames to lowercase and checks them live', async () => {
+  it('keeps typed case in the box, shows lowercase conversion below, and checks it live', async () => {
     renderRegister()
 
     const username = screen.getByRole('textbox', { name: /Username/ })
     fireEvent.change(username, { target: { value: 'Alex' } })
 
-    expect(username.value).toBe('alex')
-    expect(screen.getByText('Usernames are lowercase. We changed it for you.')).toBeTruthy()
+    // Typed case stays visible; conversion underneath is what is checked.
+    expect(username.value).toBe('Alex')
+    expect(screen.getByText('Converted to @alex — usernames are lowercase.')).toBeTruthy()
 
     await waitFor(() => {
       expect(screen.getByText('@alex is available')).toBeTruthy()

@@ -115,6 +115,7 @@ async function startApp({ faceMatchEnabled, geminiBaseUrl }) {
       GPC_UPLOADS_DIR: uploadsDirectory,
       APP_BASE_URL: url,
       NODE_ENV: 'test',
+      PAYMENTS_ENABLED: 'true',
       EMAIL_PROVIDER: 'mock',
       RESEND_API_KEY: '',
       EMAIL_FROM: '',
@@ -237,6 +238,10 @@ test('Find My Photos enforces flag, consent, one face, limits, filtering and del
   try {
     try {
       await waitForServer(app.url, app.child, app.getOutput);
+      // Spec: faceMatch feature active only when env is true AND DB flag is on.
+      const _db = new Database(app.databasePath);
+      _db.prepare("INSERT INTO feature_flags(name,enabled,updated_at,updated_by) VALUES('faceMatchEnabled',1,?,NULL) ON CONFLICT(name) DO UPDATE SET enabled=1, updated_at=excluded.updated_at").run(Date.now());
+      _db.close();
     } catch (error) {
       if (app.child.exitCode === null &&
           app.getOutput().includes('TheUniGallery server running on port')) {
@@ -311,7 +316,6 @@ test('Find My Photos enforces flag, consent, one face, limits, filtering and del
       body: {
         creatorId: creatorIdentityId,
         consent: true,
-        referenceImage: selfie,
         ...extra,
       },
     });
@@ -347,19 +351,29 @@ test('Find My Photos enforces flag, consent, one face, limits, filtering and del
     assert.ok(Number.isSafeInteger(faceState.face_match_consent_at));
     assert.equal(faceState.face_id, '');
 
-    // (d) exactly one face is required, and a rejected selfie is not stored.
+    // (d) exactly one face is required at save time, and a rejected selfie is not stored.
     fs.writeFileSync(controlPath, JSON.stringify({
       faceCount: 2, mode: 'match', matchedFileName: 'photo_1045.jpg',
     }));
-    const twoFaces = await scan(studentCookie);
+    const twoFaces = await request(app.url, '/save-face', {
+      method: 'POST',
+      cookie: studentCookie,
+      body: { consent: true, referenceImage: selfie },
+    });
     assert.equal(twoFaces.status, 400);
     assert.match((await readJson(twoFaces)).error || '', /exactly one face/);
     assert.equal(readFaceState(app.databasePath, 'facematchstudent').face_id, '');
 
-    // A valid scan stores the reference photo and caps the gallery at 40.
+    // A valid save stores the reference photo; a valid scan uses it.
     fs.writeFileSync(controlPath, JSON.stringify({
       faceCount: 1, mode: 'match', matchedFileName: 'photo_1045.jpg',
     }));
+    const saveRes = await request(app.url, '/save-face', {
+      method: 'POST',
+      cookie: studentCookie,
+      body: { consent: true, referenceImage: selfie },
+    });
+    assert.equal(saveRes.status, 200, await readText(saveRes));
     const firstScan = await scan(studentCookie);
     assert.equal(firstScan.status, 200, await readText(firstScan.clone()));
     const firstBody = await readJson(firstScan);
@@ -374,13 +388,17 @@ test('Find My Photos enforces flag, consent, one face, limits, filtering and del
     assert.match(faceState.face_id, /^data:image\/jpeg;base64,/);
     assert.ok(Number.isSafeInteger(faceState.face_reference_updated_at));
 
-    // The same selfie may be reused; a different one cannot replace it yet.
+    // The same selfie may be reused; a different one cannot replace it yet (save-face enforces 30-day limit).
     assert.equal((await scan(studentCookie)).status, 200);
-    const changedSelfie = await scan(studentCookie, { referenceImage: differentSelfie });
-    assert.equal(changedSelfie.status, 400);
-    const changedSelfieError = (await readJson(changedSelfie)).error || '';
-    assert.match(changedSelfieError, /30 days/);
-    assert.match(changedSelfieError, /again on/);
+    const changedSave = await request(app.url, '/save-face', {
+      method: 'POST',
+      cookie: studentCookie,
+      body: { consent: true, referenceImage: differentSelfie },
+    });
+    assert.equal(changedSave.status, 400);
+    const changedSaveError = (await readJson(changedSave)).error || '';
+    assert.match(changedSaveError, /30 days/);
+    assert.match(changedSaveError, /again on/);
 
     // Consent for an older legal version counts as off: no save, no match,
     // and the stored reference photo is kept but never used while stale.
@@ -637,8 +655,8 @@ test('Find My Photos route is unavailable while FACE_MATCH_ENABLED is off', asyn
       method: 'POST',
       body: { creatorId: 1, consent: true, referenceImage: 'data:image/jpeg;base64,AAAA' },
     });
-    assert.equal(response.status, 503);
-    assert.match((await readJson(response)).error || '', /not available/);
+    assert.equal(response.status, 404);
+    assert.deepEqual(await readJson(response), { ok: false, error: 'Not found' });
   } finally {
     await stopApp(app);
   }

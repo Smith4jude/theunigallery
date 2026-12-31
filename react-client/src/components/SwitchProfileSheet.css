@@ -11,16 +11,16 @@
   align-items: center;
   gap: 10px;
   padding: 10px;
-  border: 1px solid #e4e4e7;
+  border: 1px solid #e9dfd7;
   border-radius: 16px;
-  background: #fff;
-  color: #18181b;
+  background: #fffdfb;
+  color: #1c1512;
   text-align: left;
   cursor: pointer;
 }
 
 .switch-profile-row.is-active {
-  border-color: #ff6b00;
+  border-color: #e66300;
   background: #fff7ed;
 }
 
@@ -45,20 +45,20 @@
 }
 
 .switch-profile-row__copy strong { font-size: 12px; }
-.switch-profile-row__copy span { color: #71717a; font-size: 12px; }
+.switch-profile-row__copy span { color: #80726a; font-size: 12px; }
 
 .switch-profile-row__active {
-  color: #c2410c;
+  color: #8c3b07;
   font-size: 12px;
   font-weight: 900;
 }
 
 .switch-profile-edit {
   min-height: 44px;
-  border: 1px solid #e4e4e7;
+  border: 1px solid #e9dfd7;
   border-radius: 999px;
-  background: #fff;
-  color: #3f3f46;
+  background: #fffdfb;
+  color: #4c4039;
   font-size: 12px;
   font-weight: 900;
   cursor: pointer;
@@ -66,7 +66,7 @@
 
 .switch-profile-sheet__note {
   margin: 0;
-  color: #71717a;
+  color: #80726a;
   font-size: 12px;
   text-align: center;
 }

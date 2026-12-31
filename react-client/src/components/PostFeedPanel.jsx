@@ -7,6 +7,7 @@ import FaceMatchConsentDialog from './FaceMatchConsentDialog.jsx'
 import BottomSheet from './BottomSheet.jsx'
 import ModalDialog from './ModalDialog.jsx'
 import ReportDialog from './ReportDialog.jsx'
+import { PAYMENTS_ENABLED } from '../config.js'
 import './PostFeedPanel.css'
 
 // One filter strip for Discover. Content tabs (For you, Nearby, Events,
@@ -62,6 +63,7 @@ function formatCommentAge(value) {
 export default function PostFeedPanel({
   user,
   onCreatePost,
+  onSessionRefresh,
   refreshTrigger = 0,
 }) {
   const navigate = useNavigate()
@@ -97,6 +99,15 @@ export default function PostFeedPanel({
   const [pymkBusyId, setPymkBusyId] = useState(null)
   const [pymkConfirmPerson, setPymkConfirmPerson] = useState(null)
   const [pymkConfirmError, setPymkConfirmError] = useState('')
+  const [pymkPromptAnswered, setPymkPromptAnswered] = useState(
+    user?.pymkPromptAnswered === true,
+  )
+  const [pymkHidden, setPymkHidden] = useState(user?.hidePeopleYouMayKnow !== false)
+  const [pymkPromptBusy, setPymkPromptBusy] = useState(false)
+  const [pymkPromptError, setPymkPromptError] = useState('')
+  const [pymkRerolled, setPymkRerolled] = useState(false)
+  const [pymkRerollBusy, setPymkRerollBusy] = useState(false)
+  const [pymkRerollError, setPymkRerollError] = useState('')
   const [savedCreatorIds, setSavedCreatorIds] = useState([])
   const [saveBusyId, setSaveBusyId] = useState(null)
   const [fellowCreators, setFellowCreators] = useState([])
@@ -109,8 +120,10 @@ export default function PostFeedPanel({
   const [isFaceConsentClosing, setIsFaceConsentClosing] = useState(false)
   const [faceMatchNotice, setFaceMatchNotice] = useState('')
   const [featureFlags, setFeatureFlags] = useState({
-    faceMatchEnabled: true,
-    paywallUnlocksEnabled: true,
+    faceMatchEnabled: false,
+    paywallUnlocksEnabled: false,
+    driveEnabled: false,
+    fellowCreatorsEnabled: false,
   })
   const discoverFilterRefs = useRef([])
   const feedListRef = useRef(null)
@@ -249,8 +262,10 @@ export default function PostFeedPanel({
       .then((config) => {
         if (!active || !config) return
         setFeatureFlags({
-          faceMatchEnabled: config.faceMatchEnabled !== false,
-          paywallUnlocksEnabled: config.paywallUnlocksEnabled !== false,
+          faceMatchEnabled: config.faceMatchEnabled === true,
+          paywallUnlocksEnabled: config.paywallUnlocksEnabled === true,
+          driveEnabled: config.driveEnabled === true,
+          fellowCreatorsEnabled: config.fellowCreatorsEnabled === true,
         })
       })
       .catch(() => {})
@@ -688,16 +703,81 @@ export default function PostFeedPanel({
   }
 
   function suggestedReason(person) {
-    const parts = []
-    if (person.mutualFriends >= 2) {
-      parts.push('2+ mutual friends')
-    } else if (person.mutualFriends === 1) {
-      parts.push('1 mutual friend')
+    const count = Number(person.mutualFriends) || 0
+    return `${count} mutual ${count === 1 ? 'friend' : 'friends'}`
+  }
+
+  async function answerPymkPrompt(choice) {
+    if (pymkPromptBusy) return
+    setPymkPromptError('')
+    setPymkPromptBusy(true)
+    try {
+      const data = await requestJson('/api/settings/people-you-may-know', {
+        method: 'POST',
+        body: JSON.stringify({ promptChoice: choice }),
+      })
+      const turnedOn = choice === 'turn_on'
+      setPymkPromptAnswered(true)
+      setPymkHidden(typeof data?.hidePeopleYouMayKnow === 'boolean'
+        ? data.hidePeopleYouMayKnow
+        : !turnedOn)
+      if (turnedOn) {
+        setPymkRerolled(false)
+        setPymkRerollError('')
+      }
+      if (typeof onSessionRefresh === 'function') {
+        try {
+          await onSessionRefresh()
+        } catch {
+          // The choice is already saved and reflected locally.
+        }
+      }
+    } catch (promptError) {
+      setPymkPromptError(getErrorMessage(promptError, 'Could not save your choice.'))
+    } finally {
+      setPymkPromptBusy(false)
     }
-    if (person.sharedEvents?.length > 0) {
-      parts.push(`Going to ${person.sharedEvents[0]}`)
+  }
+
+  async function rerollSuggestedPeople() {
+    if (pymkRerollBusy || pymkRerolled) return
+    setPymkRerollError('')
+    setPymkRerollBusy(true)
+    try {
+      const data = await requestJson('/api/suggestions/people/reroll', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      })
+      const fresh = Array.isArray(data.people) ? data.people : []
+      setPymkPeople(fresh)
+      setPymkRequested((current) =>
+        current.filter((id) => fresh.some((person) => person.id === id)))
+      setPymkRerolled(true)
+    } catch (rerollError) {
+      if (rerollError?.status === 429) setPymkRerolled(true)
+      setPymkRerollError(getErrorMessage(rerollError, 'Could not re-roll suggestions.'))
+    } finally {
+      setPymkRerollBusy(false)
     }
-    return parts.join(' · ')
+  }
+
+  async function dismissSuggestedPerson(person) {
+    setActionError('')
+    setPymkBusyId(person.id)
+    try {
+      await requestJson('/api/suggestions/people/not-interested', {
+        method: 'POST',
+        body: JSON.stringify({ userId: person.id }),
+      })
+      setPymkPeople((current) =>
+        current.filter((candidate) => candidate.id !== person.id))
+      setPymkRequested((current) =>
+        current.filter((id) => id !== person.id))
+    } catch (dismissError) {
+      setActionError(getErrorMessage(dismissError, 'Could not hide that suggestion.'))
+    } finally {
+      setPymkBusyId(null)
+    }
   }
 
   async function addSuggestedPerson(person) {
@@ -771,6 +851,7 @@ export default function PostFeedPanel({
   }
 
   function savePhotographerButton(identity) {
+    if (!featureFlags.driveEnabled) return null
     if (!identity?.businessName || identity.id === user?.activeIdentity?.id) return null
     const saved = savedCreatorIds.includes(identity.id)
     return (
@@ -850,7 +931,17 @@ export default function PostFeedPanel({
   }
 
   useEffect(() => {
-    if (user?.emailVerified !== true || user?.hidePeopleYouMayKnow === true) return undefined
+    if (user?.pymkPromptAnswered === true) setPymkPromptAnswered(true)
+    if (typeof user?.hidePeopleYouMayKnow === 'boolean') {
+      setPymkHidden(user.hidePeopleYouMayKnow)
+    }
+  }, [user?.id, user?.pymkPromptAnswered, user?.hidePeopleYouMayKnow])
+
+  useEffect(() => {
+    if (user?.emailVerified !== true || pymkHidden) {
+      setPymkPeople([])
+      return undefined
+    }
     let active = true
     requestJson('/api/suggestions/people')
       .then((data) => {
@@ -858,7 +949,7 @@ export default function PostFeedPanel({
       })
       .catch(() => { if (active) setPymkPeople([]) })
     return () => { active = false }
-  }, [user?.emailVerified, user?.hidePeopleYouMayKnow])
+  }, [user?.emailVerified, user?.id, pymkHidden])
 
   useEffect(() => {
     if (user?.emailVerified !== true) return undefined
@@ -1023,7 +1114,7 @@ export default function PostFeedPanel({
           {'Visual Match is paused for maintenance. You can still delete your reference image in Settings.'}
         </p>
       )}
-      {!featureFlags.paywallUnlocksEnabled && (
+      {PAYMENTS_ENABLED && !featureFlags.paywallUnlocksEnabled && (
         <p className="post-feed__banner" role="status">
           {'Payments are paused. Your existing unlocks are still available.'}
         </p>
@@ -1175,10 +1266,22 @@ export default function PostFeedPanel({
           <section className="pymk" aria-label="People you may know">
             <div className="pymk__header">
               <h3>People you may know</h3>
+              <button
+                className="pymk__reroll"
+                disabled={pymkRerollBusy || pymkRerolled}
+                onClick={() => void rerollSuggestedPeople()}
+                type="button"
+              >
+                {pymkRerolled ? 'Re-rolled today' : pymkRerollBusy ? 'Re-rolling…' : 'Re-roll'}
+              </button>
             </div>
+            {pymkRerollError && (
+              <p className="pymk__error" role="alert">{pymkRerollError}</p>
+            )}
             <div className="pymk__rail">
               {pymkPeople.map((person) => {
                 const requested = pymkRequested.includes(person.id)
+                const busy = pymkBusyId === person.id
                 return (
                   <article className="pymk__card" key={person.id}>
                     <Avatar
@@ -1190,35 +1293,46 @@ export default function PostFeedPanel({
                     <strong>{person.name}</strong>
                     <span className="pymk__username">@{person.username}</span>
                     <span className="pymk__reason">{suggestedReason(person)}</span>
-                    <button
-                      aria-label={requested
-                        ? `Request sent to ${person.name}. Activate to remove.`
-                        : undefined}
-                      className={requested ? 'pymk__card-button--sent' : undefined}
-                      disabled={pymkBusyId === person.id}
-                      onClick={() => {
-                        if (requested) {
-                          setPymkConfirmError('')
-                          setPymkConfirmPerson(person)
-                        } else {
-                          void addSuggestedPerson(person)
-                        }
-                      }}
-                      type="button"
-                    >
-                      {requested
-                        ? 'Request sent'
-                        : pymkBusyId === person.id
-                          ? 'Adding…'
-                          : 'Add'}
-                    </button>
+                    <div className="pymk__actions">
+                      <button
+                        aria-label={requested
+                          ? `Request sent to ${person.name}. Activate to remove.`
+                          : undefined}
+                        className={requested ? 'pymk__card-button--sent' : undefined}
+                        disabled={busy}
+                        onClick={() => {
+                          if (requested) {
+                            setPymkConfirmError('')
+                            setPymkConfirmPerson(person)
+                          } else {
+                            void addSuggestedPerson(person)
+                          }
+                        }}
+                        type="button"
+                      >
+                        {requested
+                          ? 'Request sent'
+                          : busy
+                            ? 'Adding…'
+                            : 'Add'}
+                      </button>
+                      <button
+                        aria-label={`Not interested in ${person.name}`}
+                        className="pymk__dismiss"
+                        disabled={busy}
+                        onClick={() => void dismissSuggestedPerson(person)}
+                        type="button"
+                      >
+                        Not interested
+                      </button>
+                    </div>
                   </article>
                 )
               })}
             </div>
           </section>
         )}
-        {fellowCreators.length > 0 && activeTab === 'for-you' && roleFilter === 'all' && (
+        {featureFlags.fellowCreatorsEnabled && fellowCreators.length > 0 && activeTab === 'for-you' && roleFilter === 'all' && (
           <section className="pymk" aria-label="Fellow creators">
             <div className="pymk__header">
               <h3>Fellow Creators</h3>
@@ -1851,6 +1965,54 @@ export default function PostFeedPanel({
           }}
           onClose={closeFaceConsent}
         />
+      )}
+      {user?.emailVerified === true && user?.role !== 'admin' &&
+        pymkPromptAnswered !== true && (
+        <BottomSheet
+          eyebrow="PEOPLE YOU MAY KNOW"
+          onClose={() => {
+            if (!pymkPromptBusy) void answerPymkPrompt('not_now')
+          }}
+          title="Find people through mutual friends"
+        >
+          <div className="pymk-prompt">
+            <p>
+              People you may know uses only mutual accepted friends. Someone is
+              suggested only when you share two or more mutual friends.
+            </p>
+            <p>
+              When this is on, your name, profile photo, and mutual-friend count
+              are shown on suggestion cards. Nothing else is used or shown — not
+              your location, events, bookings, or creator connections.
+            </p>
+            <p>
+              You can change both settings at any time in Settings.
+            </p>
+            {pymkPromptError && (
+              <p className="pymk-prompt__error" role="alert">{pymkPromptError}</p>
+            )}
+            <div className="pymk-prompt__actions">
+              <button
+                aria-busy={pymkPromptBusy}
+                className="pymk-prompt__button pymk-prompt__button--secondary"
+                disabled={pymkPromptBusy}
+                onClick={() => void answerPymkPrompt('not_now')}
+                type="button"
+              >
+                Not now
+              </button>
+              <button
+                aria-busy={pymkPromptBusy}
+                className="pymk-prompt__button pymk-prompt__button--primary"
+                disabled={pymkPromptBusy}
+                onClick={() => void answerPymkPrompt('turn_on')}
+                type="button"
+              >
+                Turn on
+              </button>
+            </div>
+          </div>
+        </BottomSheet>
       )}
       {reportedPhotoFileName && (
         <ReportDialog

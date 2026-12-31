@@ -35,7 +35,7 @@ export function applyThemePreference(preference, { persist = true } = {}) {
   root.dataset.themePreference = safePreference
   document
     .querySelector('meta[name="theme-color"]')
-    ?.setAttribute('content', resolved === 'light' ? '#ffffff' : '#111111')
+    ?.setAttribute('content', resolved === 'light' ? '#f7f2ed' : '#0b0807')
   if (persist) {
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, safePreference)

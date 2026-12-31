@@ -41,7 +41,7 @@ function usernameFormatError(normalized) {
     return 'Username must be 3–32 characters.'
   }
   if (/[^a-z0-9_.-]/.test(normalized)) {
-    return 'Use only lowercase letters, numbers, dots, underscores, or hyphens.'
+    return 'Use only letters, numbers, dots, underscores, or hyphens.'
   }
   return ''
 }
@@ -60,10 +60,31 @@ function Register() {
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [googleBusy, setGoogleBusy] = useState(false)
   const [googleError, setGoogleError] = useState('')
+  const [mode, setMode] = useState('register')
+  const [inviteCode, setInviteCode] = useState('')
+  const [waitlistEmail, setWaitlistEmail] = useState('')
+  const [waitlistRoleIntent, setWaitlistRoleIntent] = useState('student')
+  const [waitlistCampusTag, setWaitlistCampusTag] = useState('')
+  const [waitlistBusy, setWaitlistBusy] = useState(false)
+  const [waitlistNotice, setWaitlistNotice] = useState('')
+  const [waitlistError, setWaitlistError] = useState('')
+  const [inviteGateEnabled, setInviteGateEnabled] = useState(false)
 
-  const [passwordStrength, setPasswordStrength] = useState('weak')
+  useEffect(() => {
+    let active = true
+    fetch(`${API_BASE}/api/public-config`, { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return
+        const enabled = data.inviteGateEnabled === true
+        setInviteGateEnabled(enabled)
+        if (!enabled) setMode('register')
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [])
 
-  const [theme, setTheme] = useState('light')
+  const [passwordStrength, setPasswordStrength] = useState('')
 
   const [displayName, setDisplayName] = useState('')
   const [username, setUsername] = useState('')
@@ -90,6 +111,11 @@ function Register() {
 
   function handlePasswordChange(e) {
     const value = e.target.value
+    if (!value) {
+      // No password entered yet — show no strength rating at all.
+      setPasswordStrength('')
+      return
+    }
     let strength = 'weak'
     if (value.length >= 8) strength = 'fair'
     if (value.length >= 12 && /[0-9]/.test(value)) strength = 'strong'
@@ -162,12 +188,13 @@ function Register() {
   }
 
   function handleUsernameChange(event) {
+    // Keep the user's typed case in the box; the lowercase conversion is
+    // shown underneath and is what gets checked/submitted.
     let raw = event.target.value
     if (raw.startsWith('@')) raw = raw.slice(1)
-    raw = raw.trim()
     const normalized = normalizeUsernameInput(raw)
-    setUsername(normalized)
-    setUsernameHintShown(Boolean(raw) && raw !== raw.toLowerCase())
+    setUsername(raw)
+    setUsernameHintShown(Boolean(normalized) && raw.trim() !== normalized)
     setError('')
     scheduleUsernameCheck(normalized)
   }
@@ -178,6 +205,40 @@ function Register() {
     setUsernameHintShown(false)
     setError('')
     scheduleUsernameCheck(normalized)
+  }
+
+  async function handleWaitlistSubmit(event) {
+    event.preventDefault()
+    setWaitlistError('')
+    setWaitlistNotice('')
+    const email = waitlistEmail.trim().toLowerCase()
+    if (!isValidEmail(email)) {
+      setWaitlistError('Enter a valid email address.')
+      return
+    }
+    setWaitlistBusy(true)
+    try {
+      const response = await fetch(`${API_BASE}/api/waitlist`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email,
+          roleIntent: waitlistRoleIntent,
+          campusTag: waitlistCampusTag,
+        }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        setWaitlistError(data.error || 'Could not join the waitlist. Please try again.')
+        return
+      }
+      setWaitlistNotice(data.message || "You're on the waitlist. We'll email you when the next wave opens.")
+    } catch {
+      setWaitlistError('Could not connect to server.')
+    } finally {
+      setWaitlistBusy(false)
+    }
   }
 
   async function handleSubmit(event) {
@@ -318,14 +379,82 @@ function Register() {
 
   const suggestedUsername = username ? null : buildSuggestionFromDisplayName(displayName)
   const usernameIsAvailable = status === 'available' && Boolean(username)
+  const normalizedUsername = normalizeUsernameInput(username)
 
   return (
     <main className="uni-screen uni-auth uni-register">
       <section className="glass-card uni-auth__card uni-register__card">
         <Brand />
-        <form className="uni-register__form" onSubmit={handleSubmit}>
+        <form className="uni-register__form" onSubmit={mode === 'waitlist' ? handleWaitlistSubmit : handleSubmit}>
           <h1>CREATE YOUR ACCOUNT</h1>
           <p className="uni-register__intro">Join TheUniGallery.</p>
+          {inviteGateEnabled && (
+          <div className="uni-register__mode-tabs" role="tablist" aria-label="Registration options">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'register'}
+              className={`uni-register__mode-tab${mode === 'register' ? ' is-active' : ''}`}
+              onClick={() => { setMode('register'); setWaitlistError(''); setWaitlistNotice(''); }}
+            >
+              I have an invite
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'waitlist'}
+              className={`uni-register__mode-tab${mode === 'waitlist' ? ' is-active' : ''}`}
+              onClick={() => { setMode('waitlist'); setError(''); setNotice(''); }}
+            >
+              Join waitlist
+            </button>
+          </div>
+          )}
+          {mode === 'waitlist' ? (
+            <fieldset className="uni-register__group">
+              <legend>Join the waitlist</legend>
+              <label>
+                <span>Email</span>
+                <input
+                  className="uni-input"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={waitlistEmail}
+                  onChange={(event) => setWaitlistEmail(event.target.value)}
+                />
+              </label>
+              <label>
+                <span>I am joining as</span>
+                <select
+                  className="uni-input"
+                  value={waitlistRoleIntent}
+                  onChange={(event) => setWaitlistRoleIntent(event.target.value)}
+                >
+                  <option value="student">Student</option>
+                  <option value="creator">Digital Creator</option>
+                </select>
+              </label>
+              <label>
+                <span>Campus (optional)</span>
+                <input
+                  className="uni-input"
+                  type="text"
+                  maxLength="80"
+                  value={waitlistCampusTag}
+                  onChange={(event) => setWaitlistCampusTag(event.target.value)}
+                  placeholder="e.g. KNUST"
+                />
+              </label>
+              {waitlistError && <div className="uni-auth__error" role="alert">{waitlistError}</div>}
+              {waitlistNotice && <div className="uni-auth__notice" role="status">{waitlistNotice}</div>}
+              <button className="btn-primary uni-auth__submit" type="submit" disabled={waitlistBusy}>
+                {waitlistBusy ? 'Joining...' : 'JOIN WAITLIST'}
+              </button>
+              <p className="uni-auth__hint">We&apos;ll let you know when the next wave opens.</p>
+            </fieldset>
+          ) : (
+          <>
 
           <fieldset className="uni-register__group">
             <legend>About you</legend>
@@ -367,11 +496,11 @@ function Register() {
                 />
               </label>
               <span className="uni-register__help" id="register-username-help">
-                3–32 lowercase letters, numbers, dots, underscores, or hyphens. You can't change your username later.
+                3–32 letters, numbers, dots, underscores, or hyphens. We'll convert any uppercase to lowercase. You can't change your username later.
               </span>
-              {usernameHintShown && (
+              {usernameHintShown && normalizedUsername && (
                 <span className="uni-register__hint" id="username-hint" aria-live="polite">
-                  Usernames are lowercase. We changed it for you.
+                  Converted to @{normalizedUsername} — usernames are lowercase.
                 </span>
               )}{status !== 'ready' && statusMessage && (
                 <p
@@ -422,6 +551,21 @@ function Register() {
 
           <fieldset className="uni-register__group">
             <legend>Sign-in details</legend>
+            {inviteGateEnabled && (
+            <label>
+              <span>Invite code <span className="uni-register__help">(required during wave launches)</span></span>
+              <input
+                className="uni-input"
+                name="inviteCode"
+                type="text"
+                autoComplete="off"
+                maxLength="64"
+                value={inviteCode}
+                onChange={(event) => setInviteCode(event.target.value.toUpperCase())}
+                placeholder="e.g. WAVE1-200"
+              />
+            </label>
+            )}
             <label>
               <span>Email</span>
               <input
@@ -450,10 +594,12 @@ function Register() {
               </span>
               <span className="uni-register__help">Use at least 8 characters.</span>
             </label>
-            <div className="password-meter">
-              <div className={`meter-fill ${passwordStrength}`} />
-              <span className="meter-label">{passwordStrength}</span>
-            </div>
+            {passwordStrength && (
+              <div className="password-meter" aria-live="polite">
+                <div className={`meter-fill ${passwordStrength}`} />
+                <span className="meter-label">{passwordStrength}</span>
+              </div>
+            )}
           </fieldset>
 
           <label className="uni-register__age-confirmation">
@@ -478,13 +624,9 @@ function Register() {
           >
             {isSubmitting ? 'CREATING ACCOUNT...' : 'CREATE ACCOUNT'}
           </button>
+          </>
+          )}
         </form>
-        <div className="uni-register__theme-choice">
-          <p>Pick your vibe:</p>
-          <button value="neon" onClick={() => setTheme('neon')} className="theme-btn">Neon</button>
-          <button value="pastel" onClick={() => setTheme('pastel')} className="theme-btn">Pastel</button>
-          <button value="dark" onClick={() => setTheme('dark')} className="theme-btn">Dark</button>
-        </div>
         <div className="uni-register__social-section">
           <p className="uni-auth__notice" role="status">{notice}</p>
           <div className="uni-register__social-divider"><span>or</span></div>

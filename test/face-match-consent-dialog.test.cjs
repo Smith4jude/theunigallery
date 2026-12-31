@@ -25,12 +25,14 @@ test('consent dialog covers storage, comparison, Gemini, retention, errors and d
 
   const text = read('react-client/src/lib/faceMatchConsentText.js');
   assert.match(text, /one reference photo/);
-  assert.match(text, /Digital Creators uploaded/);
+  assert.match(text, /Digital Creators (have )?uploaded/);
+  assert.match(text, /automatically in the background when Digital Creators upload new photos/);
   assert.match(text, /Google Gemini/);
   assert.match(text, /kept until/);
   assert.match(text, /can be wrong/);
   assert.match(text, /Delete my reference image/);
-  assert.match(text, /\[placeholder/);
+  assert.doesNotMatch(text, /\[placeholder/);
+  assert.match(text, /LAWYER TO CONFIRM/);
 });
 
 test('the same consent dialog gates turning face matching on in Settings and the sheet', () => {

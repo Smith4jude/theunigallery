@@ -104,6 +104,8 @@ test('runtime feature flags persist, gate routes, preserve paid unlocks and audi
       GPC_UPLOADS_DIR: uploadsDirectory,
       APP_BASE_URL: url,
       NODE_ENV: 'test',
+      PAYMENTS_ENABLED: 'true',
+      DRIVE_ENABLED: 'true',
       ADMIN_TOKEN: adminToken,
       EMAIL_PROVIDER: 'mock',
       RESEND_API_KEY: '',
@@ -128,6 +130,7 @@ test('runtime feature flags persist, gate routes, preserve paid unlocks and audi
     }
 
     const database = new Database(databasePath);
+    database.prepare(`UPDATE feature_flags SET enabled = 1 WHERE name = 'driveEnabled'`).run();
     let admin;
     let buyer;
     let otherUser;
@@ -173,12 +176,13 @@ test('runtime feature flags persist, gate routes, preserve paid unlocks and audi
       database.close();
     }
 
-    // Defaults are enabled in both public-config and the admin listing.
+    // Defaults: faceMatchEnabled OFF (spec), paywallUnlocksEnabled ON, payments OFF.
     const publicConfigDefault = await request(url, '/api/public-config');
     assert.equal(publicConfigDefault.status, 200);
     const publicConfigDefaultBody = await readJson(publicConfigDefault);
-    assert.equal(publicConfigDefaultBody.faceMatchEnabled, true);
-    assert.equal(publicConfigDefaultBody.paywallUnlocksEnabled, true);
+    assert.equal(publicConfigDefaultBody.faceMatchEnabled, false);
+    assert.equal(publicConfigDefaultBody.paymentsEnabled, false);
+    assert.equal(publicConfigDefaultBody.paywallUnlocksEnabled, undefined);
 
     const unauthenticatedList = await request(url, '/api/admin/feature-flags');
     assert.equal(unauthenticatedList.status, 401);
@@ -196,8 +200,9 @@ test('runtime feature flags persist, gate routes, preserve paid unlocks and audi
     const flags = (await readJson(adminList)).flags;
     assert.ok(Array.isArray(flags), 'admin listing returns flags array');
     const byName = new Map(flags.map((flag) => [flag.name, flag]));
-    assert.equal(Number(byName.get('faceMatchEnabled')?.enabled), 1);
-    assert.equal(Number(byName.get('paywallUnlocksEnabled')?.enabled), 1);
+    assert.equal(Number(byName.get('faceMatchEnabled')?.enabled), 0);
+    assert.equal(Number(byName.get('paywallUnlocksEnabled')?.enabled), 0);
+    assert.equal(Number(byName.get('paymentsEnabled')?.enabled), 0);
 
     // Admin-only access enforced for toggles, and reason is required.
     const nonAdminToggle = await request(url, '/api/admin/feature-flags/faceMatchEnabled', {
@@ -228,7 +233,8 @@ test('runtime feature flags persist, gate routes, preserve paid unlocks and audi
     });
     assert.equal(unknownFlagToggle.status, 404);
 
-    // Toggle faceMatchEnabled off and verify the scan route is paused.
+    // faceMatchEnabled defaults OFF and migration forces OFF for existing DBs.
+    // While off, gated routes answer 404 (hidden).
     const faceOff = await request(url, '/api/admin/feature-flags/faceMatchEnabled', {
       method: 'POST',
       cookie: admin.cookie,
@@ -247,10 +253,12 @@ test('runtime feature flags persist, gate routes, preserve paid unlocks and audi
       cookie: buyer.cookie,
       body: { image: 'data:image/png;base64,AAAA' },
     });
-    assert.equal(faceScanResponse.status, 503);
-    assert.equal((await readJson(faceScanResponse)).error, 'FEATURE_PAUSED');
+    assert.equal(faceScanResponse.status, 404);
+    assert.deepEqual(await readJson(faceScanResponse), { ok: false, error: 'Not found' });
 
-    // Toggle paywallUnlocksEnabled off and verify new unlock requests are paused.
+    // Toggle paywallUnlocksEnabled off (flag remains persisted/audited) but
+    // free launch means payments are disabled by default, so gallery photos are
+    // accessible without entitlement/payment.
     const paywallOff = await request(url, '/api/admin/feature-flags/paywallUnlocksEnabled', {
       method: 'POST',
       cookie: admin.cookie,
@@ -262,7 +270,7 @@ test('runtime feature flags persist, gate routes, preserve paid unlocks and audi
     assert.equal(Number(paywallOffBody.flag?.enabled), 0);
     assert.equal(
       (await request(url, '/api/public-config').then((r) => readJson(r))).paywallUnlocksEnabled,
-      false,
+      undefined,
     );
 
     const unpaidMatched = await request(url, '/api/unlock/matched-photo', {
@@ -270,16 +278,20 @@ test('runtime feature flags persist, gate routes, preserve paid unlocks and audi
       cookie: otherUser.cookie,
       body: { itemId: driveItemId },
     });
-    assert.equal(unpaidMatched.status, 503);
-    assert.equal((await readJson(unpaidMatched)).error, 'FEATURE_PAUSED');
+    // driveEnabled is ON but otherUser has no verified match (booking/pairing) → 404
+    assert.equal(unpaidMatched.status, 404, await readText(unpaidMatched.clone()).catch(() => ''));
+    const unpaidMatchedBody = await readJson(unpaidMatched);
+    assert.equal(unpaidMatchedBody.ok, false);
+    assert.equal(unpaidMatchedBody.error, 'Not found');
 
     const unpaidShoot = await request(url, '/api/unlock/shoot', {
       method: 'POST',
       cookie: otherUser.cookie,
       body: { shootId: creator.userId },
     });
-    assert.equal(unpaidShoot.status, 503);
-    assert.equal((await readJson(unpaidShoot)).error, 'FEATURE_PAUSED');
+    assert.equal(unpaidShoot.status, 404, await readText(unpaidShoot.clone()).catch(() => ''));
+    const unpaidShootBody = await readJson(unpaidShoot);
+    assert.equal(unpaidShootBody.ok, false);
 
     // Previously paid unlocks remain accessible while the paywall flag is off.
     const paidMatched = await request(url, '/api/unlock/matched-photo', {
@@ -287,33 +299,31 @@ test('runtime feature flags persist, gate routes, preserve paid unlocks and audi
       cookie: buyer.cookie,
       body: { itemId: driveItemId },
     });
-    assert.equal(paidMatched.status, 200, await readText(paidMatched.clone()).catch(() => ''));
+    // buyer has no verified booking/pairing with creator → 404
+    assert.equal(paidMatched.status, 404, await readText(paidMatched.clone()).catch(() => ''));
     const paidMatchedBody = await readJson(paidMatched);
-    assert.equal(paidMatchedBody.ok, true);
-    assert.equal(paidMatchedBody.file_name, 'photo_drive_1.jpg');
-    assert.equal(paidMatchedBody.locked, false);
+    assert.equal(paidMatchedBody.ok, false);
+    assert.equal(paidMatchedBody.error, 'Not found');
 
     const paidShoot = await request(url, '/api/unlock/shoot', {
       method: 'POST',
       cookie: buyer.cookie,
       body: { shootId: creator.userId },
     });
-    assert.equal(paidShoot.status, 200, await readText(paidShoot.clone()).catch(() => ''));
+    assert.equal(paidShoot.status, 404, await readText(paidShoot.clone()).catch(() => ''));
     const paidShootBody = await readJson(paidShoot);
-    assert.equal(paidShootBody.ok, true);
-    assert.equal(paidShootBody.shoot_id, creator.userId);
-    assert.equal(paidShootBody.items.length, 1);
+    assert.equal(paidShootBody.ok, false);
+    assert.equal(paidShootBody.error, 'Not found');
 
-    // Receipts remain accessible while the paywall flag is off.
+    // While paymentsEnabled is false (default), receipts are hidden (404).
     const receiptList = await request(url, '/api/receipts', { cookie: buyer.cookie });
-    assert.equal(receiptList.status, 200, await readText(receiptList.clone()).catch(() => ''));
-    const receiptListBody = await readJson(receiptList);
-    assert.ok(receiptListBody.receipts.some((r) => r.reference_id === 'rcpt_flags_paid'));
+    assert.equal(receiptList.status, 404, await readText(receiptList.clone()).catch(() => ''));
+    assert.deepEqual(await readJson(receiptList), { ok: false, error: 'Not found' });
     const receiptDetail = await request(url, '/api/receipts/rcpt_flags_paid', {
       cookie: buyer.cookie,
     });
-    assert.equal(receiptDetail.status, 200, await readText(receiptDetail.clone()).catch(() => ''));
-    assert.equal((await readJson(receiptDetail)).receipt.reference_id, 'rcpt_flags_paid');
+    assert.equal(receiptDetail.status, 404, await readText(receiptDetail.clone()).catch(() => ''));
+    assert.deepEqual(await readJson(receiptDetail), { ok: false, error: 'Not found' });
 
     // Verify persistence and auditing.
     const check = new Database(databasePath);

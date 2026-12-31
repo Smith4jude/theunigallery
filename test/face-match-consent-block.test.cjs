@@ -159,17 +159,18 @@ test('consent revoked removes face reference', () => {
 
   // Mock setReferenceImage
   const refImage = { id: 1, reference_image: 'some-image.jpg', updated_at: null };
+  const before = Date.now();
   revokeConsent(1, consents, (data) => {
     refImage.reference_image = data.reference_image;
     refImage.updated_at = data.updated_at;
   });
+  const after = Date.now();
 
-  const now = Date.now();
-  assert.strictEqual(consents[0].revoked_at, now);
+  assert.ok(consents[0].revoked_at >= before && consents[0].revoked_at <= after);
   assert.strictEqual(consents[0].consent_version, '');
   assert.strictEqual(consents[0].consented_at, null);
   assert.strictEqual(refImage.reference_image, '');
-  assert.strictEqual(refImage.updated_at, now);
+  assert.strictEqual(refImage.updated_at, consents[0].revoked_at);
 });
 
 test('face match consent version v1 is current', () => {

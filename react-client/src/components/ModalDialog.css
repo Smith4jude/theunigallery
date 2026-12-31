@@ -17,7 +17,7 @@
   padding: 20px;
   border: 1px solid var(--uni-border-strong, rgba(255, 255, 255, 0.35));
   border-radius: 16px;
-  background: var(--uni-surface, #17120f);
+  background: var(--uni-surface, #151110);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
   color: var(--uni-text, #fff);
   font-size: 14px;
@@ -67,7 +67,7 @@
 }
 
 .modal-dialog:focus-visible {
-  outline: 3px solid #ff6a00;
+  outline: 3px solid #e66300;
   outline-offset: 2px;
 }
 
@@ -81,7 +81,7 @@
 .modal-dialog__body {
   display: grid;
   gap: 10px;
-  color: var(--uni-muted, #d6d3d1);
+  color: var(--uni-muted, #e7ddd6);
   font-size: 14px;
   line-height: 1.5;
 }
@@ -113,9 +113,9 @@
 }
 
 .modal-dialog__button--primary {
-  border-color: #ff6b00;
-  background: #ff6b00;
-  color: #111;
+  border-color: #e66300;
+  background: #e66300;
+  color: #1a0c04;
 }
 
 .modal-dialog__button--danger {
@@ -125,7 +125,7 @@
 }
 
 .modal-dialog__button:focus-visible {
-  outline: 3px solid #ff6a00;
+  outline: 3px solid #e66300;
   outline-offset: 2px;
 }
 

@@ -65,6 +65,13 @@ function mapStudentForDisplay(student) {
   }
 }
 
+function refreshSelectedUser(selected, foundUsers) {
+  if (!selected) return null
+  const fresh = foundUsers.find((nearbyUser) => nearbyUser.id === selected.id)
+  if (fresh) return fresh
+  return selected.gone === true ? selected : { id: selected.id, gone: true }
+}
+
 function overlaps(first, second) {
   return first.left < second.right &&
     first.right > second.left &&
@@ -239,7 +246,9 @@ export default function MapPage() {
   const [isChatOpen, setIsChatOpen] = useState(false)
   const [isFeedOpen, setIsFeedOpen] = useState(false)
   const [isCreateOpen, setIsCreateOpen] = useState(false)
-  const [isSharingOpen, setIsSharingOpen] = useState(false)
+  const [isSharingOpen, setIsSharingOpen] = useState(
+    () => Boolean(location.state?.openSharing),
+  )
   const [feedRefreshKey, setFeedRefreshKey] = useState(0)
   const [chatPeer, setChatPeer] = useState(null)
   const [bookingCreator, setBookingCreator] = useState(null)
@@ -399,9 +408,7 @@ export default function MapPage() {
           ...data.students.filter(isRadarStudent).map(mapStudentForDisplay),
         ]
         setCreators(foundUsers)
-        setSelectedUser((selected) => selected?.businessName
-          ? foundUsers.find((nearbyUser) => nearbyUser.id === selected.id) || null
-          : selected)
+        setSelectedUser((selected) => refreshSelectedUser(selected, foundUsers))
         radarRadiusRef.current = data.radiusUsed || 200
         if (shouldShowMapSearchFeedback({
           isSearchResult: true,
@@ -477,9 +484,7 @@ export default function MapPage() {
         ...data.students.filter(isRadarStudent).map(mapStudentForDisplay),
       ]
       setCreators(foundUsers)
-      setSelectedUser((selected) => selected?.businessName
-        ? foundUsers.find((nearbyUser) => nearbyUser.id === selected.id) || null
-        : selected)
+      setSelectedUser((selected) => refreshSelectedUser(selected, foundUsers))
       radarRadiusRef.current = data.radius
       if (!isSearchResult) return
       if (foundUsers.length) {
@@ -690,6 +695,9 @@ export default function MapPage() {
         setLocationNotice('Radar paused while the app is in the background.')
         setIsSearching(false)
       } else if (locationConsentRef.current) {
+        setLocationNotice((notice) => (
+          notice === 'Radar paused while the app is in the background.' ? '' : notice
+        ))
         startWatchRef.current?.()
       }
     }
@@ -1193,7 +1201,7 @@ export default function MapPage() {
             onClick={() => setIsFeedOpen(true)}
             type="button"
           >
-            No one nearby yet — see people you may know in Discover
+            No one nearby yet — see people you may know in Discover (mutual friends only, not your location)
           </button>
         )}
         {sharingError && !isSharingOpen && (
@@ -1277,7 +1285,22 @@ export default function MapPage() {
         <p className="map-notice" role="status">{availabilityNotice || notice}</p>
       )}
 
-      {selectedUser && (
+      {selectedUser?.gone === true ? (
+        <section
+          aria-label="Selected person status"
+          className="map-peek map-peek--gone"
+          role="status"
+        >
+          <p className="map-peek__gone-text">{"They're no longer nearby"}</p>
+          <button
+            className="map-peek__close map-peek__close--label"
+            onClick={() => setSelectedUser(null)}
+            type="button"
+          >
+            Close
+          </button>
+        </section>
+      ) : selectedUser && (
         <MapPeek
           key={selectedUser.id}
           target={selectedUser}
@@ -1309,6 +1332,7 @@ export default function MapPage() {
       {isProfileOpen && (
         <ProfilePanel
           user={user}
+          friendCount={friendCount}
           pendingFriendRequests={pendingFriendRequestCount}
           onCreatePost={() => setIsCreateOpen(true)}
           onIdentityChanged={handleIdentityChanged}
@@ -1326,6 +1350,7 @@ export default function MapPage() {
         <PostFeedPanel
           user={user}
           onCreatePost={(tab = 'photo') => setIsCreateOpen(tab)}
+          onSessionRefresh={refreshSession}
           refreshTrigger={feedRefreshKey}
         />
       )}

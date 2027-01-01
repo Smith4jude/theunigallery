@@ -685,6 +685,7 @@ export default function MapPage() {
 
     function handleVisibilityChange() {
       if (document.visibilityState === 'hidden') {
+        if (!locationConsentRef.current && watchIdRef.current === null) return
         if (watchIdRef.current !== null && navigator.geolocation) {
           navigator.geolocation.clearWatch(watchIdRef.current)
           watchIdRef.current = null
@@ -694,11 +695,13 @@ export default function MapPage() {
         socket.emit('location:pause')
         setLocationNotice('Radar paused while the app is in the background.')
         setIsSearching(false)
-      } else if (locationConsentRef.current) {
+      } else {
         setLocationNotice((notice) => (
           notice === 'Radar paused while the app is in the background.' ? '' : notice
         ))
-        startWatchRef.current?.()
+        if (locationConsentRef.current) {
+          startWatchRef.current?.()
+        }
       }
     }
 

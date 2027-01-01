@@ -1087,7 +1087,10 @@ export default function MapPage() {
               selectedAvatarRef.current = event.currentTarget
               setNotice('')
               setIsProfileOpen(false)
-              setSelectedUser((selected) => selected?.id === user.id ? null : user)
+              // Tapping an avatar always keeps that person's info open. Repeated
+              // taps must not toggle the peek card away; close it with ×, Esc,
+              // or by tapping the map background.
+              setSelectedUser(user)
             }}
             type="button"
           >

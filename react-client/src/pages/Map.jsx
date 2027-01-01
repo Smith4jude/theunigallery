@@ -1143,7 +1143,22 @@ export default function MapPage() {
             onClick={() => setIsSharingOpen(true)}
             type="button"
           >
-            <span className="map-hidden-chip__dot" aria-hidden="true" />
+            <svg
+              aria-hidden="true"
+              className="map-hidden-chip__eye"
+              fill="none"
+              height="16"
+              viewBox="0 0 24 24"
+              width="16"
+            >
+              <path
+                d="M3 3l18 18M10.58 10.58a2 2 0 102.83 2.83M9.88 5.09A9.77 9.77 0 0112 4.86c5 0 9.27 3.11 11 7.5a11.83 11.83 0 01-4.13 5.19M6.61 6.61A11.82 11.82 0 001 12.36c1.73 4.39 6 7.5 11 7.5a9.77 9.77 0 005.12-1.45"
+                stroke="currentColor"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="1.8"
+              />
+            </svg>
             <span>Hidden</span>
             <span className="map-hidden-chip__action">Change</span>
           </button>

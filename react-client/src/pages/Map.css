@@ -527,6 +527,11 @@
   background: #a89f97;
 }
 
+.map-hidden-chip__eye {
+  flex: 0 0 16px;
+  color: #a89f97;
+}
+
 .map-hidden-chip__action {
   color: var(--uni-accent-text);
   text-decoration: underline;

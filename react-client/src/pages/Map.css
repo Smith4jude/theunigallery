@@ -771,6 +771,7 @@
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
+  animation: map-search-feedback-fade 300ms ease 5.4s forwards;
 }
 
 .map-search-retry {
@@ -800,7 +801,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .map-find-status--transient,
-  .map-search-feedback--transient {
+  .map-search-feedback--transient,
+  .map-pymk-hint {
     animation: none;
   }
 }

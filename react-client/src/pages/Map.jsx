@@ -240,6 +240,7 @@ export default function MapPage() {
   const [pendingFriendRequests, setPendingFriendRequests] = useState(0)
   const [friendCount, setFriendCount] = useState(null)
   const [radarSearchCompleted, setRadarSearchCompleted] = useState(false)
+  const [showPymkHint, setShowPymkHint] = useState(false)
   const [isProfileOpen, setIsProfileOpen] = useState(
     () => Boolean(location.state?.openProfile),
   )
@@ -320,6 +321,19 @@ export default function MapPage() {
     }, 30000)
     return () => window.clearInterval(intervalId)
   }, [refreshPendingFriendRequests, user?.activeIdentity?.type, user?.emailVerified])
+
+  useEffect(() => {
+    // A zero-result search gets a short, self-dismissing suggestion instead of
+    // a permanent banner under the filters. It re-arms on the next empty search
+    // and hides immediately when someone is found or a new search starts.
+    if (!radarSearchCompleted || isSearching || creators.length > 0) {
+      setShowPymkHint(false)
+      return undefined
+    }
+    setShowPymkHint(true)
+    const timeout = window.setTimeout(() => setShowPymkHint(false), 6000)
+    return () => window.clearTimeout(timeout)
+  }, [radarSearchCompleted, isSearching, creators.length])
 
   useEffect(() => {
     function handleVisibilityChange() {
@@ -1216,10 +1230,13 @@ export default function MapPage() {
             </button>
           </div>
         )}
-        {radarSearchCompleted && visibleUsers.length === 0 && !isSearching && (
+        {showPymkHint && visibleUsers.length === 0 && !isSearching && (
           <button
             className="map-pymk-hint"
-            onClick={() => setIsFeedOpen(true)}
+            onClick={() => {
+              setShowPymkHint(false)
+              setIsFeedOpen(true)
+            }}
             type="button"
           >
             No one nearby yet — see people you may know in Discover (mutual friends only, not your location)
